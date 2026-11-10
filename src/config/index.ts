@@ -1,3 +1,5 @@
+import { FIXED_FEE_REV } from "@services/OwnerOffer";
+
 export const NATIVE_TOKEN_DECIMALS_AMOUNT: number = 8;
 
 // A transfer to a new address costs 683,747 phlo on the cost-accounted node.
@@ -31,6 +33,8 @@ export const CURRENT_STORAGE_VERSION: number = 1;
 export const BASELINE_STORAGE_VERSION: number = 1;
 
 export const ASI_WALLET_KEYFILE_VERSION: number = 1;
+export const MAX_KEYFILE_ACCOUNTS: number = 1000;
+export const MAX_KEYFILE_ACCOUNT_NAME_LENGTH: number = 128;
 
 export const ExportFormat = {
     JSON: "json",
@@ -55,7 +59,7 @@ export const TRANSACTIONS_CSV_HEADERS: string[] = [
 
 export const GasFee = {
     MIN: 170000n,
-    MAX: 250000n,
+    MAX: BigInt(DEFAULT_PHLO_LIMIT) * BigInt(DEFAULT_PHLO_PRICE) + BigInt(FIXED_FEE_REV),
 };
 
 export const DEPLOY_STATUS_POLLING_TIMEOUT: number = 3 * 60 * 1000;
@@ -73,3 +77,5 @@ export type RequirePassword =
 export const DEFAULT_AUTO_LOCK_MS: number = 15 * 60 * 1000;
 
 export const DEFAULT_DRAIN_TIMEOUT_MS: number = 10 * 1000;
+export const SUBMISSION_SETTLE_TIMEOUT_MS: number =
+    DEFAULT_REQUEST_TIMEOUT + DEFAULT_DRAIN_TIMEOUT_MS;
