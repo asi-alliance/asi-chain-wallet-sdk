@@ -49,6 +49,7 @@ export { default as KeysManager } from "./KeysManager";
 export * from "./Mnemonic";
 export { default as Mnemonic } from "./Mnemonic";
 export {
+    FIXED_FEE_REV,
     OwnerOfferError,
     createOwnerDirectOffer,
     decodeResourcePolicyHex,
