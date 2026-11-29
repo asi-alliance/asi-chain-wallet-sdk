@@ -2305,16 +2305,17 @@ in the adapter graph.
 ```ts
 enum NodeApiProfile {
     SCALA = "scala", // legacy f1r3node
-    RUST = "rust",   // new f1r3node, the API of node #881 and later
+    RUST = "rust",   // current f1r3node, the API of node #881 and later
 }
 
 enum NodeApiProfileStability {
     STABLE = "stable",
     EXPERIMENTAL = "experimental",
+    LEGACY = "legacy",
 }
 
-const DEFAULT_NODE_API_PROFILE: NodeApiProfile;      // SCALA
-const NODE_API_PROFILES: NodeApiProfile[];
+const DEFAULT_NODE_API_PROFILE: NodeApiProfile;      // RUST
+const NODE_API_PROFILES: NodeApiProfile[];           // [RUST, SCALA]
 
 interface INodeApiProfileDescriptor {
     profile: NodeApiProfile;
@@ -2327,21 +2328,25 @@ const NODE_API_PROFILE_DESCRIPTORS: Record<NodeApiProfile, INodeApiProfileDescri
 ```
 
 The profile identifies the *implementation*, not its maturity: `STABLE` /
-`EXPERIMENTAL` in the profile name would go stale the day Rust ships and would
-leave no name for a third profile. Maturity is a descriptor attribute instead, and
-the playground reads its select label and badge from there.
+`EXPERIMENTAL` / `LEGACY` in the profile name would go stale and would leave no
+name for a third profile. Maturity is a descriptor attribute instead, and the
+playground reads its select label and badge from there. The descriptors mark
+`rust` as `STABLE` and the older `scala` implementation as `LEGACY`;
+`EXPERIMENTAL` remains available for future profiles.
 
-The `rust` profile targets the Rust node with the uint256 API of node #881 and
-later: the phlo price is signed as a 32-byte uint256 field and sent as a decimal
-string, amounts and balances come back as decimal strings, the latest block
-number is read from `blockInfo.blockNumber`, and finalization from
+The `rust` profile targets the current Rust node with the uint256 API of node
+#881 and later: the phlo price is signed as a 32-byte uint256 field and sent as a
+decimal string, amounts and balances come back as decimal strings, the latest
+block number is read from `blockInfo.blockNumber`, and finalization from
 `finalizationState`. A Rust node older than #881 is not supported by this
-profile. The `scala` profile is unchanged.
+profile. The `scala` profile keeps the legacy request contract.
 
 `DEFAULT_NODE_API_PROFILE` is a UI default only — nothing in the domain
-substitutes it. The playground uses it to preselect the profile in the add-network
-form. Validation lives in `validateNodeApiProfile` (`src/utils/validators`) with
-the narrowing guard `isNodeApiProfile` (`src/utils/guards`) on top of it.
+substitutes it. It selects `rust`, and `NODE_API_PROFILES` lists the profiles in
+that order. The playground uses the default to preselect the profile in the
+add-network form. Validation lives in `validateNodeApiProfile`
+(`src/utils/validators`) with the narrowing guard `isNodeApiProfile`
+(`src/utils/guards`) on top of it.
 
 ---
 

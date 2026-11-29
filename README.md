@@ -132,14 +132,16 @@ an `isStorageIntact` flag, which tells you whether the data on disk is still
 readable (update the SDK) or needs restoring from an export.
 
 `nodeApiProfile` is required on every network. It selects which f1r3node
-implementation the SDK talks to — `SCALA` for the legacy node, `RUST` for the new
-one — and that choice drives the HTTP request shape, the endpoint a given call
-targets, and which Rholang vault contract the built-in terms address. There is no
-default: an omitted or unknown profile throws at `Client.create`, because guessing
-it would silently send legacy-shaped requests to a new node. Custom networks added
-at runtime through `client.addNetwork` must supply it too. The `RUST` profile
-targets the Rust node API with uint256 deploy signing (node #881 and later);
-older Rust nodes are not supported.
+implementation the SDK talks to — `RUST` for the current node, `SCALA` for the
+legacy one — and that choice drives the HTTP request shape, the endpoint a given
+call targets, and which Rholang vault contract the built-in terms address. There
+is no implicit fallback at the client boundary: an omitted or unknown profile
+throws at `Client.create`, because guessing it would silently send the wrong
+request shape to a node. Custom networks added at runtime through
+`client.addNetwork` must supply it too. UI helpers use
+`DEFAULT_NODE_API_PROFILE`, which is `RUST`; the descriptors mark Rust as
+`stable` and Scala as `legacy`. The `RUST` profile targets the Rust node API with
+uint256 deploy signing (node #881 and later); older Rust nodes are not supported.
 
 `nativeTokenDecimals` is the precision of the network's native token: 1 ASI is
 `10^nativeTokenDecimals` atomic units. It is optional, an integer from `0` to
