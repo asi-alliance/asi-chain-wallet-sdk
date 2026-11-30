@@ -366,8 +366,6 @@ export default class BrowserStorage implements ITableService<ITableRecord> {
         return this.getTableNamesList();
     }
 
-    @EnsureDatabaseInitialized
-    @EnsureTableExists
     private executeTransaction<T>(
         tableName: string,
         mode: IDBTransactionMode,
@@ -378,6 +376,8 @@ export default class BrowserStorage implements ITableService<ITableRecord> {
         );
     }
 
+    @EnsureDatabaseInitialized
+    @EnsureTableExists
     private runTransaction<T>(
         tableName: string,
         mode: IDBTransactionMode,

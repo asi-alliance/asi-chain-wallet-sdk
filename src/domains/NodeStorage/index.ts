@@ -2,7 +2,6 @@ import storage, { LocalStorage } from "node-persist";
 import { ITableRecord, ITableService } from "@domains/TableService";
 import {
     createMissingTableError,
-    EnsureDatabaseInitialized,
     SkipIfDatabaseNotInitialized,
 } from "@utils/decorators";
 import { DEFAULT_NODE_STORAGE_DIR } from "@config/index";
@@ -17,7 +16,7 @@ export default class NodeStorage implements ITableService<ITableRecord> {
     private readonly storageDir: string;
     private readonly tablesLock: KeyedReadWriteLock = new KeyedReadWriteLock();
     private storageInterface: LocalStorage | null = null;
-    private pendingInit: Promise<void> | null = null;
+    private pendingInit: Promise<LocalStorage> | null = null;
 
     public constructor(storageDir: string = DEFAULT_NODE_STORAGE_DIR) {
         this.storageDir = storageDir;
@@ -32,18 +31,22 @@ export default class NodeStorage implements ITableService<ITableRecord> {
     }
 
     public async init(): Promise<void> {
+        await this.getStorageInterface();
+    }
+
+    private getStorageInterface(): Promise<LocalStorage> {
         if (this.storageInterface) {
-            return;
+            return Promise.resolve(this.storageInterface);
         }
 
         this.pendingInit ??= this.initialize().finally(() => {
             this.pendingInit = null;
         });
 
-        await this.pendingInit;
+        return this.pendingInit;
     }
 
-    private async initialize(): Promise<void> {
+    private async initialize(): Promise<LocalStorage> {
         const storageInterface: LocalStorage = storage.create({
             dir: this.storageDir,
             writeQueue: false,
@@ -52,17 +55,20 @@ export default class NodeStorage implements ITableService<ITableRecord> {
         await storageInterface.init();
 
         this.storageInterface = storageInterface;
+
+        return storageInterface;
     }
 
     private getTableKey(tableName: string): string {
         return `${TABLES_KEY_PREFIX}:${tableName}`;
     }
 
-    @EnsureDatabaseInitialized
     private async readTable(
         tableName: string,
     ): Promise<Record<string, ITableRecord> | undefined> {
-        return this.storageInterface!.getItem(this.getTableKey(tableName));
+        const storageInterface: LocalStorage = await this.getStorageInterface();
+
+        return storageInterface.getItem(this.getTableKey(tableName));
     }
 
     private async getTable(
@@ -78,20 +84,19 @@ export default class NodeStorage implements ITableService<ITableRecord> {
         return table;
     }
 
-    @EnsureDatabaseInitialized
     private async saveTable(
         tableName: string,
         table: Record<string, ITableRecord>,
     ): Promise<void> {
-        await this.storageInterface!.setItem(
-            this.getTableKey(tableName),
-            table,
-        );
+        const storageInterface: LocalStorage = await this.getStorageInterface();
+
+        await storageInterface.setItem(this.getTableKey(tableName), table);
     }
 
-    @EnsureDatabaseInitialized
     private async readTableNames(): Promise<string[]> {
-        return (await this.storageInterface!.getItem(TABLES_FOLDER_KEY)) ?? [];
+        const storageInterface: LocalStorage = await this.getStorageInterface();
+
+        return (await storageInterface.getItem(TABLES_FOLDER_KEY)) ?? [];
     }
 
     private readFromTable<T>(
@@ -125,9 +130,11 @@ export default class NodeStorage implements ITableService<ITableRecord> {
         modify: (tableNames: string[]) => string[],
     ): Promise<void> {
         return this.tablesLock.runExclusive(TABLES_FOLDER_KEY, async () => {
+            const storageInterface: LocalStorage =
+                await this.getStorageInterface();
             const tableNames: string[] = await this.readTableNames();
 
-            await this.storageInterface!.setItem(
+            await storageInterface.setItem(
                 TABLES_FOLDER_KEY,
                 modify(tableNames),
             );
@@ -251,9 +258,11 @@ export default class NodeStorage implements ITableService<ITableRecord> {
     }
 
     private async removeTable(tableName: string): Promise<void> {
+        const storageInterface: LocalStorage = await this.getStorageInterface();
+
         await this.getTable(tableName);
 
-        await this.storageInterface!.removeItem(this.getTableKey(tableName));
+        await storageInterface.removeItem(this.getTableKey(tableName));
 
         await this.modifyTableNames((tableNames: string[]) =>
             tableNames.filter((name: string) => name !== tableName),
@@ -270,9 +279,10 @@ export default class NodeStorage implements ITableService<ITableRecord> {
         return !!this.storageInterface;
     }
 
-    @EnsureDatabaseInitialized
-    public getKeys(): Promise<string[]> {
-        return this.storageInterface!.keys();
+    public async getKeys(): Promise<string[]> {
+        const storageInterface: LocalStorage = await this.getStorageInterface();
+
+        return storageInterface.keys();
     }
 
     public getTableNames(): Promise<string[]> {
