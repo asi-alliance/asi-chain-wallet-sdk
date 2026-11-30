@@ -69,6 +69,7 @@ import { IInsensitiveCacheRecord } from "@domains/InsensitiveCacheStorageReposit
 import {
     EnsureActive,
     EnsureWithInsensitiveCacheStorage,
+    SharedStorageAccess,
     TrackOperation,
 } from "@utils/decorators";
 import { getNativeAsset } from "@domains/Asset";
@@ -234,6 +235,7 @@ export default class Client extends ClosableDomain {
         }
     }
 
+    @SharedStorageAccess
     public static async create({
         networksConfig,
         defaultNetwork,
@@ -305,6 +307,7 @@ export default class Client extends ClosableDomain {
     }
 
     @EnsureActive
+    @SharedStorageAccess
     public async clearPersistence(): Promise<void> {
         await this.lifecycleGuard.runExclusive(async () => {
             await this.resetAndDrainRuntimeState();
@@ -364,6 +367,7 @@ export default class Client extends ClosableDomain {
     }
 
     @EnsureActive
+    @SharedStorageAccess
     public async createHDWallet(
         { mnemonic, accountName, index }: ICreateHDWalletPayload,
         password: string,
@@ -403,6 +407,7 @@ export default class Client extends ClosableDomain {
     }
 
     @EnsureActive
+    @SharedStorageAccess
     public async createPrivateKeyWallet(
         { privateKey, accountName }: ICreatePrivateKeyWalletPayload,
         password: string,
@@ -439,6 +444,7 @@ export default class Client extends ClosableDomain {
     }
 
     @EnsureActive
+    @SharedStorageAccess
     public async removeWallet(walletId: string): Promise<Wallet> {
         const removedWallet: Wallet = await this.lifecycleGuard.runExclusive(
             async () => {
@@ -494,6 +500,7 @@ export default class Client extends ClosableDomain {
     }
 
     @EnsureActive
+    @SharedStorageAccess
     public async openWallet(
         signerId: string,
         password: string,
@@ -594,6 +601,7 @@ export default class Client extends ClosableDomain {
     }
 
     @EnsureActive
+    @SharedStorageAccess
     public async deriveAccount(
         walletId: string,
         accountName: string,
@@ -619,6 +627,7 @@ export default class Client extends ClosableDomain {
     }
 
     @EnsureActive
+    @SharedStorageAccess
     public async removeAccount(
         walletId: string,
         accountId: string,
@@ -638,6 +647,7 @@ export default class Client extends ClosableDomain {
     }
 
     @EnsureActive
+    @SharedStorageAccess
     public async renameAccount(
         walletId: string,
         accountId: string,
@@ -699,6 +709,7 @@ export default class Client extends ClosableDomain {
     }
 
     @EnsureActive
+    @SharedStorageAccess
     public async importWalletKeyfile(
         source: unknown,
         password: string,
@@ -730,6 +741,7 @@ export default class Client extends ClosableDomain {
     }
 
     @EnsureActive
+    @SharedStorageAccess
     public async importKeyfileAccounts(
         source: unknown,
         password: string,
@@ -870,6 +882,7 @@ export default class Client extends ClosableDomain {
 
     @EnsureActive
     @TrackOperation
+    @SharedStorageAccess
     public addTransactionReservation(
         request: TTransactionReservationRequest,
         password?: string,
@@ -918,6 +931,7 @@ export default class Client extends ClosableDomain {
 
     @EnsureActive
     @TrackOperation
+    @SharedStorageAccess
     public updateTransactionReservation(
         reservationId: ITransactionReservation["id"],
         request: TTransactionReservationRequest,
@@ -968,6 +982,7 @@ export default class Client extends ClosableDomain {
 
     @EnsureActive
     @TrackOperation
+    @SharedStorageAccess
     public removeTransactionReservation(
         walletId: string,
         reservationId: ITransactionReservation["id"],
@@ -1046,6 +1061,7 @@ export default class Client extends ClosableDomain {
 
     @EnsureActive
     @TrackOperation
+    @SharedStorageAccess
     public transfer(
         { walletId, accountId, to, amount }: ITransferRequest,
         password?: string,
@@ -1087,6 +1103,7 @@ export default class Client extends ClosableDomain {
 
     @EnsureActive
     @TrackOperation
+    @SharedStorageAccess
     public deploy(
         {
             walletId,
@@ -1262,6 +1279,7 @@ export default class Client extends ClosableDomain {
     }
 
     @EnsureActive
+    @SharedStorageAccess
     public async addNetwork(
         name: NetworkName,
         config: INetworkConfig,
@@ -1283,6 +1301,7 @@ export default class Client extends ClosableDomain {
     }
 
     @EnsureActive
+    @SharedStorageAccess
     public async updateNetwork(
         id: NetworkId,
         update: INetworkUpdate,
@@ -1312,6 +1331,7 @@ export default class Client extends ClosableDomain {
     }
 
     @EnsureActive
+    @SharedStorageAccess
     public async removeNetwork(id: NetworkId): Promise<void> {
         return this.reservationAdapterManager.runExclusiveNetworkAction(
             id,

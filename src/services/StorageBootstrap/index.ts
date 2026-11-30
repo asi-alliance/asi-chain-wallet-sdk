@@ -3,11 +3,18 @@ import { ACCOUNTS_DATA_KEY } from "@domains/AccountsStorageRepository";
 import { TRANSACTION_RESERVATIONS_DATA_KEY } from "@domains/TransactionReservationsStorageRepository";
 import { CUSTOM_NETWORKS_DATA_KEY } from "@domains/CustomNetworksStorageRepository";
 import { INSENSITIVE_CACHE_TABLE_KEY } from "@domains/InsensitiveCacheStorageRepository";
-import { StorageMetadataStorageRepository } from "@domains/StorageMetadataStorageRepository";
-import { IStorageFabricOptions } from "@fabrics/storage";
+import {
+    STORAGE_METADATA_DATA_KEY,
+    STORAGE_SCHEMA_RECORD_ID,
+    StorageMetadataStorageRepository,
+} from "@domains/StorageMetadataStorageRepository";
+import { PersistedStorageImportInterruptedError } from "@domains/CustomError";
+import { ITableRecord, ITableService } from "@domains/TableService";
+import { IStorageFabricOptions, storageFabric } from "@fabrics/storage";
 import StorageManager from "@services/StorageManager";
 import InsensitiveCacheStorageManager from "@services/InsensitiveCacheStorageManager";
 import StorageMigrationRunner from "@services/StorageMigrationRunner";
+import StorageAccessGuard from "@services/StorageAccessGuard";
 import type { IPersistedStorageTableNames } from "@utils/validators";
 
 export const PERSISTED_STORAGE_TABLES: IPersistedStorageTableNames = {
@@ -19,6 +26,20 @@ export const PERSISTED_STORAGE_TABLES: IPersistedStorageTableNames = {
 };
 
 const MIGRATABLE_TABLES: string[] = Object.values(PERSISTED_STORAGE_TABLES);
+
+export const clearPersistedStorageTables = async (
+    storage: ITableService<ITableRecord>,
+): Promise<void> => {
+    for (const tableName of MIGRATABLE_TABLES) {
+        if (await storage.tableExists(tableName)) {
+            await storage.clearTable(tableName);
+        }
+    }
+
+    if (await storage.tableExists(STORAGE_METADATA_DATA_KEY)) {
+        await storage.delete(STORAGE_METADATA_DATA_KEY, STORAGE_SCHEMA_RECORD_ID);
+    }
+};
 
 export interface IStorageBootstrapOptions {
     storageOptions?: IStorageFabricOptions;
@@ -41,9 +62,14 @@ class StorageBootstrap {
         storageOptions,
         withInsensitiveCacheStorage,
     }: IStorageBootstrapOptions = {}): Promise<void> => {
-        await StorageMetadataStorageRepository.getInstance(
-            storageOptions,
-        ).initialize();
+        const metadataRepository: StorageMetadataStorageRepository =
+            StorageMetadataStorageRepository.getInstance(storageOptions);
+
+        await metadataRepository.initialize();
+
+        if (await metadataRepository.isImportInProgress()) {
+            throw new PersistedStorageImportInterruptedError();
+        }
 
         const runner: StorageMigrationRunner =
             StorageBootstrap.createMigrationRunner();
@@ -58,6 +84,18 @@ class StorageBootstrap {
 
         await runner.run();
     };
+
+    public static clear = (
+        storageOptions?: IStorageFabricOptions,
+    ): Promise<void> =>
+        StorageAccessGuard.runExclusive(async () => {
+            const storage: ITableService<ITableRecord> =
+                storageFabric(storageOptions);
+
+            await storage.init();
+
+            await clearPersistedStorageTables(storage);
+        });
 
     public static close = (): void => {
         StorageMetadataStorageRepository.getInstance().close();

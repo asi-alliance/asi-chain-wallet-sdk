@@ -13,6 +13,7 @@ import { IStorageFabricOptions, storageFabric } from "@fabrics/storage";
 import { createPersistedStorageDump } from "@fabrics/storageDump";
 import { EncryptedData } from "@services/Crypto";
 import { PERSISTED_STORAGE_TABLES } from "@services/StorageBootstrap";
+import StorageAccessGuard from "@services/StorageAccessGuard";
 import { CURRENT_STORAGE_VERSION } from "@config/index";
 import {
     getErrorMessage,
@@ -107,6 +108,19 @@ export default class ExportPersistedStorageService {
 
         const tableNames: string[] = await storage.getTableNames();
 
+        const schemaRecord: IStorageMetadataRecord | null =
+            await ExportPersistedStorageService.readSchemaRecord(
+                storage,
+                tableNames,
+            );
+
+        if (schemaRecord?.importInProgress) {
+            throw new PersistedStorageExportError(
+                "the storage holds an unfinished import",
+                null,
+            );
+        }
+
         const tables: TPersistedStorageTables =
             await ExportPersistedStorageService.readDataTables(
                 storage,
@@ -114,10 +128,7 @@ export default class ExportPersistedStorageService {
             );
 
         const dump: IPersistedStorageDump = await createPersistedStorageDump({
-            schemaRecord: await ExportPersistedStorageService.readSchemaRecord(
-                storage,
-                tableNames,
-            ),
+            schemaRecord,
             tables,
             passwordProvider,
         });
@@ -138,20 +149,22 @@ export default class ExportPersistedStorageService {
             );
         }
 
-        try {
-            return await ExportPersistedStorageService.readDump(
-                passwordProvider,
-                options,
-            );
-        } catch (error: unknown) {
-            if (error instanceof PersistedStorageExportError) {
-                throw error;
-            }
+        return StorageAccessGuard.runExclusive(async () => {
+            try {
+                return await ExportPersistedStorageService.readDump(
+                    passwordProvider,
+                    options,
+                );
+            } catch (error: unknown) {
+                if (error instanceof PersistedStorageExportError) {
+                    throw error;
+                }
 
-            throw new PersistedStorageExportError(
-                getErrorMessage(error, UnknownErrorReason.STORAGE),
-                error,
-            );
-        }
+                throw new PersistedStorageExportError(
+                    getErrorMessage(error, UnknownErrorReason.STORAGE),
+                    error,
+                );
+            }
+        });
     }
 }

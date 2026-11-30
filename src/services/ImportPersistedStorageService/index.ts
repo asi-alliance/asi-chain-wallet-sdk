@@ -20,8 +20,12 @@ import {
     IPersistedStorageDumpContent,
     TPersistedStorageTables,
 } from "@services/ExportPersistedStorageService";
-import { PERSISTED_STORAGE_TABLES } from "@services/StorageBootstrap";
+import {
+    clearPersistedStorageTables,
+    PERSISTED_STORAGE_TABLES,
+} from "@services/StorageBootstrap";
 import SerialOperationQueue from "@services/SerialOperationQueue";
+import StorageAccessGuard from "@services/StorageAccessGuard";
 import {
     getErrorMessage,
     TPersistedStorageDumpValidation,
@@ -184,6 +188,35 @@ export default class ImportPersistedStorageService {
         return failures;
     }
 
+    private static async rollbackImport(
+        storage: ITableService<ITableRecord>,
+        tables: TPersistedStorageTables,
+        metadataRepository: StorageMetadataStorageRepository,
+    ): Promise<string[]> {
+        const failures: string[] =
+            await ImportPersistedStorageService.removeImportedRecords(
+                storage,
+                tables,
+            );
+
+        if (failures.length) {
+            return failures;
+        }
+
+        try {
+            await metadataRepository.clearImportInProgress();
+        } catch (error: unknown) {
+            failures.push(
+                `clearing the unfinished import mark: ${getErrorMessage(
+                    error,
+                    UnknownErrorReason.STORAGE,
+                )}`,
+            );
+        }
+
+        return failures;
+    }
+
     private static async runImportStep(
         step: () => Promise<void>,
         rollback: () => Promise<string[]>,
@@ -219,35 +252,47 @@ export default class ImportPersistedStorageService {
 
         const storage: ITableService<ITableRecord> = storageFabric(options);
 
-        await ImportPersistedStorageService.importQueue.run(async () => {
-            await ImportPersistedStorageService.runImportStep(
-                async () => {
-                    await storage.init();
+        const metadataRepository: StorageMetadataStorageRepository =
+            StorageMetadataStorageRepository.getInstance(options);
 
-                    await ImportPersistedStorageService.assertStorageIsEmpty(
-                        storage,
-                    );
-                },
-                async () => [],
-            );
+        await ImportPersistedStorageService.importQueue.run(() =>
+            StorageAccessGuard.runExclusive(async () => {
+                await ImportPersistedStorageService.runImportStep(
+                    async () => {
+                        await storage.init();
 
-            await ImportPersistedStorageService.runImportStep(
-                async () => {
-                    await ImportPersistedStorageService.writeTables(
-                        storage,
-                        tables,
-                    );
+                        if (await metadataRepository.isImportInProgress()) {
+                            await clearPersistedStorageTables(storage);
+                        }
 
-                    await StorageMetadataStorageRepository.getInstance(
-                        options,
-                    ).restoreVersion(dump.schemaVersion);
-                },
-                () =>
-                    ImportPersistedStorageService.removeImportedRecords(
-                        storage,
-                        tables,
-                    ),
-            );
-        });
+                        await ImportPersistedStorageService.assertStorageIsEmpty(
+                            storage,
+                        );
+                    },
+                    async () => [],
+                );
+
+                await ImportPersistedStorageService.runImportStep(
+                    async () => {
+                        await metadataRepository.markImportInProgress();
+
+                        await ImportPersistedStorageService.writeTables(
+                            storage,
+                            tables,
+                        );
+
+                        await metadataRepository.restoreVersion(
+                            dump.schemaVersion,
+                        );
+                    },
+                    () =>
+                        ImportPersistedStorageService.rollbackImport(
+                            storage,
+                            tables,
+                            metadataRepository,
+                        ),
+                );
+            }),
+        );
     }
 }

@@ -19,8 +19,10 @@ import { INSENSITIVE_CACHE_TABLE_KEY } from "@domains/InsensitiveCacheStorageRep
 import {
     PersistedStorageExportError,
     PersistedStorageImportError,
+    PersistedStorageImportInterruptedError,
     PersistedStorageImportRejectedError,
     PersistedStorageImportRejection,
+    StorageBusyError,
     StorageMigrationFailedError,
     StorageMigrationInterruptedError,
     StorageVersionDowngradeError,
@@ -29,10 +31,14 @@ import { IStorageFabricOptions, storageFabric } from "@fabrics/storage";
 import ExportPersistedStorageService, {
     IPersistedStorageDump,
     IPersistedStorageDumpContent,
+    TPersistedStorageTables,
 } from "@services/ExportPersistedStorageService";
 import CryptoService from "@services/Crypto";
 import ImportPersistedStorageService from "@services/ImportPersistedStorageService";
-import { PERSISTED_STORAGE_TABLES } from "@services/StorageBootstrap";
+import StorageAccessGuard from "@services/StorageAccessGuard";
+import StorageBootstrap, {
+    PERSISTED_STORAGE_TABLES,
+} from "@services/StorageBootstrap";
 import StorageMigrationRunner from "@services/StorageMigrationRunner";
 import KeysManager from "@services/KeysManager";
 import {
@@ -63,6 +69,23 @@ const selectRejections = (
         (result: PromiseSettledResult<void>): result is PromiseRejectedResult =>
             result.status === "rejected",
     );
+
+interface IHeldStorageAccess {
+    held: Promise<void>;
+    release: () => void;
+}
+
+const holdStorageAccess = (
+    run: (operation: () => Promise<void>) => Promise<void>,
+): IHeldStorageAccess => {
+    let release!: () => void;
+
+    const gate: Promise<void> = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+
+    return { held: run(() => gate), release };
+};
 
 const isRejectedWith =
     (rejection: PersistedStorageImportRejection) =>
@@ -502,6 +525,8 @@ export const runPersistedStorageDumpContract = (
         ]) {
             assert.equal(await countRecords(tableName), 0, tableName);
         }
+
+        assert.equal(await metadataRepository.isImportInProgress(), false);
     });
 
     test("a failed import removes only the records it wrote", async () => {
@@ -592,6 +617,121 @@ export const runPersistedStorageDumpContract = (
         );
         assert.equal(await countRecords(SIGNERS_DATA_KEY), SEEDED_WALLETS_COUNT);
         assert.equal(await countRecords(ACCOUNTS_DATA_KEY), ACCOUNT_NAMES.length);
+    });
+
+    test("export, import and clear refuse while a storage write runs", async () => {
+        await seedStorage();
+
+        const dump: IPersistedStorageDump = await exportStorage();
+
+        const write: IHeldStorageAccess = holdStorageAccess(
+            StorageAccessGuard.runShared,
+        );
+
+        try {
+            await assert.rejects(() => exportStorage(), StorageBusyError);
+            await assert.rejects(() => importStorage(dump), StorageBusyError);
+            await assert.rejects(
+                () => StorageBootstrap.clear(storageOptions),
+                StorageBusyError,
+            );
+        } finally {
+            write.release();
+            await write.held;
+        }
+
+        assert.equal(await countRecords(SIGNERS_DATA_KEY), SEEDED_WALLETS_COUNT);
+    });
+
+    test("client writes refuse while a storage transfer runs", async () => {
+        await seedStorage();
+
+        const client: Client = await createClient();
+
+        const transfer: IHeldStorageAccess = holdStorageAccess(
+            StorageAccessGuard.runExclusive,
+        );
+
+        try {
+            await assert.rejects(
+                () =>
+                    client.addNetwork("Blocked network", {
+                        ...CUSTOM_NETWORK_CONFIG,
+                        IndexerURL: "http://blocked-indexer.test",
+                    }),
+                StorageBusyError,
+            );
+            await assert.rejects(() => createClient(), StorageBusyError);
+        } finally {
+            transfer.release();
+            await transfer.held;
+            await client.close();
+        }
+
+        assert.equal(await countRecords(CUSTOM_NETWORKS_DATA_KEY), 1);
+    });
+
+    test("an interrupted import blocks the client and the export until the dump is imported again", async () => {
+        await seedStorage();
+
+        const dump: IPersistedStorageDump = await exportStorage();
+
+        const tables: TPersistedStorageTables =
+            await ImportPersistedStorageService.decryptPersistedStorageTables(
+                dump,
+                createPasswordProvider(BACKUP_PASSWORD),
+            );
+
+        await clearTables(false);
+        await metadataRepository.markImportInProgress();
+        await storage.insertMany(SIGNERS_DATA_KEY, tables[SIGNERS_DATA_KEY]);
+
+        await assert.rejects(
+            () => createClient(),
+            PersistedStorageImportInterruptedError,
+        );
+        await assert.rejects(() => exportStorage(), PersistedStorageExportError);
+
+        await importStorage(dump);
+
+        assert.equal(await metadataRepository.isImportInProgress(), false);
+        assert.equal(await countRecords(SIGNERS_DATA_KEY), SEEDED_WALLETS_COUNT);
+        assert.equal(await countRecords(ACCOUNTS_DATA_KEY), ACCOUNT_NAMES.length);
+
+        const client: Client = await createClient();
+
+        await client.close();
+    });
+
+    test("clear empties a storage that a client refuses and lets a client start", async () => {
+        await seedStorage();
+
+        await metadataRepository.markPendingMigration(
+            CURRENT_STORAGE_VERSION + 1,
+        );
+        await metadataRepository.markRollbackFailure("restoring SIGNERS");
+
+        await assert.rejects(
+            () => createClient(),
+            StorageMigrationInterruptedError,
+        );
+
+        await StorageBootstrap.clear(storageOptions);
+
+        for (const tableName of [
+            SIGNERS_DATA_KEY,
+            ACCOUNTS_DATA_KEY,
+            CUSTOM_NETWORKS_DATA_KEY,
+            INSENSITIVE_CACHE_TABLE_KEY,
+        ]) {
+            assert.equal(await countRecords(tableName), 0, tableName);
+        }
+
+        assert.equal(await metadataRepository.getVersion(), null);
+
+        const client: Client = await createClient();
+
+        await client.close();
     });
 
     test("export refuses a storage that cannot be imported back", async () => {

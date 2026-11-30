@@ -12,6 +12,7 @@ import {
 export enum CustomErrorCode {
     WALLET_LOCKED = "WALLET_LOCKED",
     NETWORK_BUSY = "NETWORK_BUSY",
+    STORAGE_BUSY = "STORAGE_BUSY",
     STORAGE_VERSION_DOWNGRADE = "STORAGE_VERSION_DOWNGRADE",
     STORAGE_MIGRATION_FAILED = "STORAGE_MIGRATION_FAILED",
     STORAGE_MIGRATION_INTERRUPTED = "STORAGE_MIGRATION_INTERRUPTED",
@@ -20,6 +21,7 @@ export enum CustomErrorCode {
     PERSISTED_STORAGE_EXPORT_FAILED = "PERSISTED_STORAGE_EXPORT_FAILED",
     PERSISTED_STORAGE_IMPORT_REJECTED = "PERSISTED_STORAGE_IMPORT_REJECTED",
     PERSISTED_STORAGE_IMPORT_FAILED = "PERSISTED_STORAGE_IMPORT_FAILED",
+    PERSISTED_STORAGE_IMPORT_INTERRUPTED = "PERSISTED_STORAGE_IMPORT_INTERRUPTED",
     BALANCE_UNAVAILABLE = "BALANCE_UNAVAILABLE",
     DUPLICATE_WALLET = "DUPLICATE_WALLET",
     DUPLICATE_ACCOUNT = "DUPLICATE_ACCOUNT",
@@ -624,6 +626,14 @@ export class NetworkBusyError extends CustomError {
     }
 }
 
+export class StorageBusyError extends CustomError {
+    constructor(
+        message: string = "Persisted storage is busy: a storage export, import or clear cannot run together with storage writes. Try again when the running operation finishes",
+    ) {
+        super(CustomErrorCode.STORAGE_BUSY, message, 409);
+    }
+}
+
 export class StorageSchemaError extends CustomError {
     public readonly isStorageIntact: boolean;
 
@@ -803,6 +813,19 @@ export class PersistedStorageImportError extends StorageSchemaError {
         this.reason = reason;
         this.importError = importError;
         this.rollbackFailures = rollbackFailures;
+    }
+}
+
+export class PersistedStorageImportInterruptedError extends StorageSchemaError {
+    constructor(
+        message: string = "A persisted storage import did not finish, so the storage holds part of a dump. Import the dump again or clear the storage",
+    ) {
+        super(
+            CustomErrorCode.PERSISTED_STORAGE_IMPORT_INTERRUPTED,
+            message,
+            409,
+            false,
+        );
     }
 }
 

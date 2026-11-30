@@ -10,6 +10,7 @@ export interface IStorageMetadataRecord extends ITableRecord {
     version: number;
     pendingVersion?: number | null;
     rollbackFailure?: string | null;
+    importInProgress?: boolean | null;
 
     createdAt: number;
     updatedAt?: number;
@@ -50,6 +51,7 @@ export class StorageMetadataStorageRepository extends BaseStorageRepository<ISto
             version: BASELINE_STORAGE_VERSION,
             pendingVersion: null,
             rollbackFailure: null,
+            importInProgress: null,
             createdAt: Date.now(),
             ...updates,
         });
@@ -76,7 +78,24 @@ export class StorageMetadataStorageRepository extends BaseStorageRepository<ISto
             version,
             pendingVersion: null,
             rollbackFailure: null,
+            importInProgress: null,
         });
+    }
+
+    public async isImportInProgress(): Promise<boolean> {
+        const record: IStorageMetadataRecord | null = await this.getRecordById(
+            STORAGE_SCHEMA_RECORD_ID,
+        );
+
+        return !!record?.importInProgress;
+    }
+
+    public async markImportInProgress(): Promise<void> {
+        await this.updateSchemaRecord({ importInProgress: true });
+    }
+
+    public async clearImportInProgress(): Promise<void> {
+        await this.updateSchemaRecord({ importInProgress: null });
     }
 
     public async getPendingVersion(): Promise<number | null> {
