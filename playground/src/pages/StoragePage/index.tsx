@@ -7,17 +7,13 @@ import {
     PersistedStorageImportRejectedError,
     PersistedStorageImportRejection,
     SecretsProvider,
+    StorageBootstrap,
     type IPersistedStorageDump,
     type TPersistedStorageTables,
 } from "asi-wallet-sdk";
 import { toErrorText, useSdkContext } from "../../sdk-react-kit";
 import { useAppContext } from "@components/Application/context";
 import { downloadTextFile } from "@utils/functions";
-
-interface ISelectedDump {
-    name: string;
-    content: string;
-}
 
 interface IDumpPreview {
     dump: IPersistedStorageDump;
@@ -87,13 +83,10 @@ const StoragePage = (): ReactElement => {
         useState<IPersistedStorageDump | null>(null);
     const [exportError, setExportError] = useState<string | null>(null);
 
-    const [selectedDump, setSelectedDump] = useState<ISelectedDump | null>(
-        null,
-    );
+    const [selectedDump, setSelectedDump] = useState<File | null>(null);
     const [importPassword, setImportPassword] = useState<string>("");
     const [isImporting, setIsImporting] = useState<boolean>(false);
     const [preview, setPreview] = useState<IDumpPreview | null>(null);
-    const [isImported, setIsImported] = useState<boolean>(false);
     const [importError, setImportError] = useState<string | null>(null);
     const [isStorageNotEmpty, setIsStorageNotEmpty] = useState<boolean>(false);
     const [isStorageCleared, setIsStorageCleared] = useState<boolean>(false);
@@ -105,7 +98,6 @@ const StoragePage = (): ReactElement => {
 
     const resetImportResult = (): void => {
         setPreview(null);
-        setIsImported(false);
         setImportError(null);
         setIsStorageNotEmpty(false);
         setIsStorageCleared(false);
@@ -138,25 +130,9 @@ const StoragePage = (): ReactElement => {
         }
     };
 
-    const handleDumpChange = async (
-        event: ChangeEvent<HTMLInputElement>,
-    ): Promise<void> => {
-        const file: File | undefined = event.target.files?.[0];
-
+    const handleDumpChange = (event: ChangeEvent<HTMLInputElement>): void => {
         resetImportResult();
-        setSelectedDump(null);
-
-        if (!file) {
-            return;
-        }
-
-        try {
-            setSelectedDump({ name: file.name, content: await file.text() });
-        } catch (error) {
-            console.error(error);
-
-            setImportError(toErrorText(error, "Dump file cannot be read"));
-        }
+        setSelectedDump(event.target.files?.[0] ?? null);
     };
 
     const handlePreview = async (): Promise<void> => {
@@ -170,7 +146,7 @@ const StoragePage = (): ReactElement => {
         try {
             const dump: IPersistedStorageDump =
                 ImportPersistedStorageService.parsePersistedStorageDump(
-                    selectedDump.content,
+                    await selectedDump.text(),
                 );
 
             const tables: TPersistedStorageTables =
@@ -194,18 +170,26 @@ const StoragePage = (): ReactElement => {
             return;
         }
 
+        if (
+            !window.confirm(
+                "The playground reloads right after a successful import, so the client starts on the imported storage. Continue?",
+            )
+        ) {
+            return;
+        }
+
         setIsImporting(true);
         resetImportResult();
 
         try {
-            await withLoader(() =>
-                ImportPersistedStorageService.importPersistedStorage(
-                    selectedDump.content,
+            await withLoader(async () => {
+                await ImportPersistedStorageService.importPersistedStorage(
+                    await selectedDump.text(),
                     createPasswordProvider(importPassword),
-                ),
-            );
+                );
 
-            setIsImported(true);
+                window.location.reload();
+            });
         } catch (error) {
             console.error(error);
 
@@ -231,7 +215,9 @@ const StoragePage = (): ReactElement => {
         }
 
         try {
-            await withLoader(() => clearPersistence());
+            await withLoader(() =>
+                isReady ? clearPersistence() : StorageBootstrap.clear(),
+            );
 
             setIsStorageNotEmpty(false);
             setIsStorageCleared(true);
@@ -359,7 +345,9 @@ const StoragePage = (): ReactElement => {
                     writes a dump only into an empty storage and never merges
                     it into existing wallets. A rejected import of a non-empty
                     storage offers to clear it. Preview decrypts and validates
-                    the dump without writing anything.
+                    the dump without writing anything. After a successful
+                    import the playground reloads so the client starts on the
+                    imported storage.
                 </p>
 
                 <div className="storage-page__controls">
@@ -370,7 +358,7 @@ const StoragePage = (): ReactElement => {
                             className="storage-page__file"
                             type="file"
                             accept="application/json,.json"
-                            onChange={(event) => void handleDumpChange(event)}
+                            onChange={handleDumpChange}
                             disabled={isImporting}
                         />
                     </div>
@@ -421,14 +409,11 @@ const StoragePage = (): ReactElement => {
                         only into an empty storage. Export the current storage
                         first if you need it, then clear the storage and run
                         the import again.
-                        {!isReady &&
-                            " The client failed to start, so the storage cannot be cleared from here."}
                         <div className="storage-page__actions">
                             <button
                                 type="button"
                                 className="storage-page__action storage-page__action--danger"
                                 onClick={() => void handleClearStorage()}
-                                disabled={!isReady}
                             >
                                 Clear storage
                             </button>
@@ -439,23 +424,6 @@ const StoragePage = (): ReactElement => {
                 {isStorageCleared && (
                     <div className="storage-page__success">
                         The storage was cleared. Run the import again.
-                    </div>
-                )}
-
-                {isImported && (
-                    <div className="storage-page__success">
-                        The dump was imported. Reload the playground so the
-                        client starts on the imported storage and applies its
-                        pending migrations.
-                        <div className="storage-page__actions">
-                            <button
-                                type="button"
-                                className="storage-page__action"
-                                onClick={() => window.location.reload()}
-                            >
-                                Reload playground
-                            </button>
-                        </div>
                     </div>
                 )}
 

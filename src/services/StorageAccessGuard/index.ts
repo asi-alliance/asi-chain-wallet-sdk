@@ -19,12 +19,12 @@ export default class StorageAccessGuard {
             : null;
     }
 
-    private static runWithWebLock<T>(
+    private static async runWithWebLock<T>(
         lockManager: LockManager,
         mode: OperationScopeMode,
         operation: () => Promise<T>,
     ): Promise<T> {
-        return lockManager.request(
+        return await lockManager.request(
             PERSISTED_STORAGE_LOCK_NAME,
             { mode: WEB_LOCK_MODES[mode], ifAvailable: true },
             (lock: Lock | null): Promise<T> => {
