@@ -288,7 +288,9 @@ export default class BrowserStorage implements ITableService<ITableRecord> {
     }
 
     @EnsureDatabaseInitialized
-    @EnsureTableExists
+    @EnsureTableExists<BrowserStorage>((storage, tableName) =>
+        storage.hasObjectStore(tableName),
+    )
     private async removeObjectStore(tableName: string): Promise<void> {
         const currentVersion = this.storageInterface!.version;
         const newVersion: number = currentVersion + 1;
@@ -338,8 +340,15 @@ export default class BrowserStorage implements ITableService<ITableRecord> {
         });
     }
 
-    @EnsureDatabaseInitialized
-    public async tableExists(tableName: string): Promise<boolean> {
+    public tableExists(tableName: string): Promise<boolean> {
+        return this.connectionLock.runShared(async () => {
+            await this.init();
+
+            return this.hasObjectStore(tableName);
+        });
+    }
+
+    private hasObjectStore(tableName: string): boolean {
         return (
             this.storageInterface?.objectStoreNames.contains(tableName) ?? false
         );
@@ -377,7 +386,9 @@ export default class BrowserStorage implements ITableService<ITableRecord> {
     }
 
     @EnsureDatabaseInitialized
-    @EnsureTableExists
+    @EnsureTableExists<BrowserStorage>((storage, tableName) =>
+        storage.hasObjectStore(tableName),
+    )
     private runTransaction<T>(
         tableName: string,
         mode: IDBTransactionMode,

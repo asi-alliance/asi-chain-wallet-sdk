@@ -1,9 +1,6 @@
 import storage, { LocalStorage } from "node-persist";
 import { ITableRecord, ITableService } from "@domains/TableService";
-import {
-    createMissingTableError,
-    SkipIfDatabaseNotInitialized,
-} from "@utils/decorators";
+import { createMissingTableError } from "@utils/decorators";
 import { DEFAULT_NODE_STORAGE_DIR } from "@config/index";
 import KeyedReadWriteLock from "@services/KeyedReadWriteLock";
 
@@ -39,11 +36,41 @@ export default class NodeStorage implements ITableService<ITableRecord> {
             return Promise.resolve(this.storageInterface);
         }
 
-        this.pendingInit ??= this.initialize().finally(() => {
-            this.pendingInit = null;
-        });
+        if (this.pendingInit) {
+            return this.pendingInit;
+        }
 
-        return this.pendingInit;
+        return this.startInitialization();
+    }
+
+    private startInitialization(): Promise<LocalStorage> {
+        const pendingInit: Promise<LocalStorage> = this.initialize().then(
+            (storageInterface) => {
+                this.finishInitialization(pendingInit, storageInterface);
+
+                return storageInterface;
+            },
+            (error: unknown) => {
+                this.finishInitialization(pendingInit);
+
+                throw error;
+            },
+        );
+        this.pendingInit = pendingInit;
+
+        return pendingInit;
+    }
+
+    private finishInitialization(
+        pendingInit: Promise<LocalStorage>,
+        storageInterface?: LocalStorage,
+    ): void {
+        if (this.pendingInit !== pendingInit) {
+            return;
+        }
+
+        this.storageInterface = storageInterface ?? null;
+        this.pendingInit = null;
     }
 
     private async initialize(): Promise<LocalStorage> {
@@ -54,12 +81,14 @@ export default class NodeStorage implements ITableService<ITableRecord> {
 
         await storageInterface.init();
 
-        this.storageInterface = storageInterface;
-
         return storageInterface;
     }
 
     private getTableKey(tableName: string): string {
+        if (typeof tableName !== "string") {
+            throw new TypeError("Table name must be a string");
+        }
+
         return `${TABLES_KEY_PREFIX}:${tableName}`;
     }
 
@@ -298,8 +327,8 @@ export default class NodeStorage implements ITableService<ITableRecord> {
         );
     }
 
-    @SkipIfDatabaseNotInitialized
     async close(): Promise<void> {
+        this.pendingInit = null;
         this.storageInterface = null;
     }
 }
