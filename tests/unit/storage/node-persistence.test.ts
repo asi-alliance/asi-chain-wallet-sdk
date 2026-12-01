@@ -1,17 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import NodeStorage from "@domains/NodeStorage";
 
 test("NodeStorage persists data between instances", async (t) => {
-    const dir = path.join(process.cwd(), ".persist-test");
-    const removeDir = (): Promise<void> =>
-        fs.rm(dir, { recursive: true, force: true });
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "node-persistence-"));
 
-    await removeDir();
-
-    t.after(removeDir);
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
 
     const storage1 = new NodeStorage(dir);
 
