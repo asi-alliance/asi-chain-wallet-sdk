@@ -9,12 +9,15 @@ import {
     UnknownErrorReason,
 } from "@domains/CustomError";
 import { getErrorMessage } from "@utils/index";
+import ReadWriteLock from "@services/ReadWriteLock";
 
 export default class BrowserStorage implements ITableService<ITableRecord> {
     private static instance: BrowserStorage | null = null;
 
     private readonly name: string;
+    private readonly connectionLock: ReadWriteLock = new ReadWriteLock();
     private storageInterface: IDBDatabase | null = null;
+    private pendingConnection: Promise<IDBDatabase> | null = null;
 
     public constructor(name: string = "AppDatabase") {
         this.name = name;
@@ -28,29 +31,47 @@ export default class BrowserStorage implements ITableService<ITableRecord> {
         return BrowserStorage.instance;
     }
 
+    private connect(open: () => Promise<IDBDatabase>): Promise<IDBDatabase> {
+        this.pendingConnection = open().finally(() => {
+            this.pendingConnection = null;
+        });
+
+        return this.pendingConnection;
+    }
+
     public async init(): Promise<IDBDatabase> {
         if (this.storageInterface) {
             return this.storageInterface;
         }
 
+        return (
+            this.pendingConnection ?? this.connect(() => this.openDatabase())
+        );
+    }
+
+    private attachConnection(storageInterface: IDBDatabase): IDBDatabase {
+        this.storageInterface = storageInterface;
+
+        this.storageInterface.onclose = () => {
+            this.storageInterface = null;
+        };
+
+        this.storageInterface.onversionchange = () => {
+            this.storageInterface?.close();
+            this.storageInterface = null;
+        };
+
+        return this.storageInterface;
+    }
+
+    private openDatabase(): Promise<IDBDatabase> {
         return new Promise((resolve, reject) => {
             const openDatabaseRequest: IDBOpenDBRequest = indexedDB.open(
                 this.name,
             );
 
             openDatabaseRequest.onsuccess = () => {
-                this.storageInterface = openDatabaseRequest.result;
-
-                this.storageInterface.onclose = () => {
-                    this.storageInterface = null;
-                };
-
-                this.storageInterface.onversionchange = () => {
-                    this.storageInterface?.close();
-                    this.storageInterface = null;
-                };
-
-                resolve(this.storageInterface);
+                resolve(this.attachConnection(openDatabaseRequest.result));
             };
 
             openDatabaseRequest.onerror = () => {
@@ -68,16 +89,39 @@ export default class BrowserStorage implements ITableService<ITableRecord> {
         });
     }
 
-    @EnsureDatabaseInitialized
-    public async createTable(
+    public createTable(
         tableName: string,
         keyPath: string = "id",
+    ): Promise<void> {
+        return this.connectionLock.runExclusive(() =>
+            this.addObjectStore(tableName, keyPath),
+        );
+    }
+
+    @EnsureDatabaseInitialized
+    private async addObjectStore(
+        tableName: string,
+        keyPath: string,
     ): Promise<void> {
         const currentVersion: number = this.storageInterface!.version;
         const newVersion: number = currentVersion + 1;
 
-        await this.close();
+        await this.connect(async () => {
+            await this.close();
 
+            return this.openDatabaseWithNewTable(
+                tableName,
+                keyPath,
+                newVersion,
+            );
+        });
+    }
+
+    private openDatabaseWithNewTable(
+        tableName: string,
+        keyPath: string,
+        newVersion: number,
+    ): Promise<IDBDatabase> {
         return new Promise((resolve, reject) => {
             const openDatabaseRequest: IDBOpenDBRequest = indexedDB.open(
                 this.name,
@@ -101,8 +145,7 @@ export default class BrowserStorage implements ITableService<ITableRecord> {
             };
 
             openDatabaseRequest.onsuccess = () => {
-                this.storageInterface = openDatabaseRequest.result;
-                resolve();
+                resolve(this.attachConnection(openDatabaseRequest.result));
             };
 
             openDatabaseRequest.onerror = () => {
@@ -184,24 +227,35 @@ export default class BrowserStorage implements ITableService<ITableRecord> {
         id: string | number,
         data: Partial<ITableRecord>,
     ): Promise<void> {
-        const existing = await this.getById(tableName, id);
+        const existing = await this.executeTransaction(
+            tableName,
+            "readwrite",
+            (store) => {
+                const request: IDBRequest<ITableRecord | undefined> =
+                    store.get(id);
+
+                request.onsuccess = () => {
+                    if (!request.result) {
+                        return;
+                    }
+
+                    store.put({
+                        ...request.result,
+                        ...data,
+                        id: request.result.id,
+                        updatedAt: Date.now(),
+                    });
+                };
+
+                return request;
+            },
+        );
 
         if (!existing) {
             throw new Error(
                 `Record with id '${id}' not found in table '${tableName}'`,
             );
         }
-
-        const updated = {
-            ...existing,
-            ...data,
-            id: existing.id,
-            updatedAt: Date.now(),
-        };
-
-        await this.executeTransaction(tableName, "readwrite", (store) => {
-            return store.put(updated);
-        });
     }
 
     public async delete(tableName: string, id: string | number): Promise<void> {
@@ -227,14 +281,31 @@ export default class BrowserStorage implements ITableService<ITableRecord> {
         });
     }
 
+    public dropTable(tableName: string): Promise<void> {
+        return this.connectionLock.runExclusive(() =>
+            this.removeObjectStore(tableName),
+        );
+    }
+
     @EnsureDatabaseInitialized
-    @EnsureTableExists
-    public async dropTable(tableName: string): Promise<void> {
+    @EnsureTableExists<BrowserStorage>((storage, tableName) =>
+        storage.hasObjectStore(tableName),
+    )
+    private async removeObjectStore(tableName: string): Promise<void> {
         const currentVersion = this.storageInterface!.version;
         const newVersion: number = currentVersion + 1;
 
-        await this.close();
+        await this.connect(async () => {
+            await this.close();
 
+            return this.openDatabaseWithoutTable(tableName, newVersion);
+        });
+    }
+
+    private openDatabaseWithoutTable(
+        tableName: string,
+        newVersion: number,
+    ): Promise<IDBDatabase> {
         return new Promise((resolve, reject) => {
             const openDatabaseRequest: IDBOpenDBRequest = indexedDB.open(
                 this.name,
@@ -251,9 +322,7 @@ export default class BrowserStorage implements ITableService<ITableRecord> {
             };
 
             openDatabaseRequest.onsuccess = () => {
-                this.storageInterface = openDatabaseRequest.result;
-
-                resolve();
+                resolve(this.attachConnection(openDatabaseRequest.result));
             };
 
             openDatabaseRequest.onerror = () => {
@@ -271,8 +340,15 @@ export default class BrowserStorage implements ITableService<ITableRecord> {
         });
     }
 
-    @EnsureDatabaseInitialized
-    public async tableExists(tableName: string): Promise<boolean> {
+    public tableExists(tableName: string): Promise<boolean> {
+        return this.connectionLock.runShared(async () => {
+            await this.init();
+
+            return this.hasObjectStore(tableName);
+        });
+    }
+
+    private hasObjectStore(tableName: string): boolean {
         return (
             this.storageInterface?.objectStoreNames.contains(tableName) ?? false
         );
@@ -299,9 +375,21 @@ export default class BrowserStorage implements ITableService<ITableRecord> {
         return this.getTableNamesList();
     }
 
+    private executeTransaction<T>(
+        tableName: string,
+        mode: IDBTransactionMode,
+        operation: (store: IDBObjectStore) => IDBRequest<T> | void,
+    ): Promise<T> {
+        return this.connectionLock.runShared(() =>
+            this.runTransaction(tableName, mode, operation),
+        );
+    }
+
     @EnsureDatabaseInitialized
-    @EnsureTableExists
-    private async executeTransaction<T>(
+    @EnsureTableExists<BrowserStorage>((storage, tableName) =>
+        storage.hasObjectStore(tableName),
+    )
+    private runTransaction<T>(
         tableName: string,
         mode: IDBTransactionMode,
         operation: (store: IDBObjectStore) => IDBRequest<T> | void,
