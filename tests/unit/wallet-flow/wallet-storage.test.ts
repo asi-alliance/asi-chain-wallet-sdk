@@ -662,6 +662,62 @@ test("should persist hidden HD accounts and expose them in wallet metadata", asy
     assert.deepEqual(getAccountIndexes(reopened.getAccounts()), [0, 1, 2]);
 });
 
+test("should keep account visibility unchanged when storage rejects hide or unhide", async (t) => {
+    const walletManager = new WalletManager();
+
+    const wallet = await walletManager.createHD(
+        { accountName: "Main account" },
+        hdSecretProvider,
+    );
+
+    const walletId = wallet.getId();
+    const { account, accountId } = await walletManager.deriveAccount(
+        walletId,
+        "Account 1",
+        passwordProvider,
+    );
+
+    const writeError = new Error("Account storage write rejected");
+    const rejectNextWrite = () =>
+        t.mock.method(
+            StorageManager,
+            "updateAccount",
+            async () => {
+                throw writeError;
+            },
+            { times: 1 },
+        );
+
+    rejectNextWrite();
+    await assert.rejects(
+        walletManager.hideAccount(walletId, accountId),
+        (error) => error === writeError,
+    );
+
+    assert.equal(wallet.getAccount(accountId), account);
+    assert.deepEqual(wallet.getHiddenAccounts(), []);
+    assert.notEqual(
+        (await StorageManager.getAccount(accountId)).hidden,
+        true,
+    );
+
+    await walletManager.hideAccount(walletId, accountId);
+
+    rejectNextWrite();
+    await assert.rejects(
+        walletManager.unhideAccount(walletId, accountId),
+        (error) => error === writeError,
+    );
+
+    assert.deepEqual(wallet.getHiddenAccounts(), [account]);
+    assert.equal(wallet.getAccountsMap().has(accountId), false);
+    assert.equal((await StorageManager.getAccount(accountId)).hidden, true);
+
+    await walletManager.unhideAccount(walletId, accountId);
+
+    assert.equal(wallet.getAccount(accountId), account);
+});
+
 test("should delete hidden HD account records together with the wallet", async () => {
     console.log("\n=== HIDDEN HD ACCOUNTS ON WALLET DELETE ===");
 

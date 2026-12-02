@@ -19,10 +19,12 @@ import SecretsProvider, {
 import KeysManager from "@services/KeysManager";
 import Bip44Path from "@domains/Bip44Path";
 import AccountManager, { ICreatedAccountData } from "@services/AccountManager";
-import ConcurrentOperationGuardService, {
-    OperationScopeMode,
-} from "@services/ConcurrentOperationGuard";
-import { EnsureAccountIsIdle, OnlyHDWallet } from "@utils/decorators";
+import AccountOperationsGuardService from "@services/AccountOperationsGuard";
+import {
+    EnsureAccountIsIdle,
+    EnsureAccountVisibilityIsIdle,
+    OnlyHDWallet,
+} from "@utils/decorators";
 import { ITransferDetails, TDeployDetails } from "@services/TransactionService";
 import { SignedResult } from "@services/Signer";
 import ApiServiceRegistry from "@domains/ApiServiceRegistry";
@@ -30,9 +32,9 @@ import ApiClientManager from "@domains/ApiClientManager";
 import CryptoService, { EncryptedData } from "@services/Crypto";
 import KeyFingerprintService from "@services/KeyFingerprint";
 import {
-    AccountBusyError,
     AccountHideRejectedError,
     AccountHideRejectionReason,
+    HDWalletOnlyOperationError,
     LastAccountRemovalError,
     UnknownAccountError,
 } from "@domains/CustomError";
@@ -80,8 +82,8 @@ export default class Wallet {
     private readonly signer: Signer;
     private readonly accountManager: AccountManager;
     private readonly rootIndex: number | null;
-    private readonly accountOperationsGuard: ConcurrentOperationGuardService<string> =
-        new ConcurrentOperationGuardService();
+    private readonly accountOperationsGuard: AccountOperationsGuardService =
+        AccountOperationsGuardService.getInstance();
 
     private constructor({
         id,
@@ -166,15 +168,10 @@ export default class Wallet {
     ): Promise<TResult> {
         const account: Account = this.getAccount(accountId);
 
-        return this.accountOperationsGuard.run(
-            new Map(),
-            () => new AccountBusyError(this.id, accountId),
+        return this.accountOperationsGuard.runAccountOperation(
+            this.id,
+            accountId,
             () => operation(account),
-            {
-                key: accountId,
-                mode: OperationScopeMode.SHARED,
-                owner: accountId,
-            },
         );
     }
 
@@ -235,6 +232,7 @@ export default class Wallet {
     /** @deprecated Use {@link Wallet.hideAccount} instead. */
     @OnlyHDWallet
     @EnsureAccountIsIdle
+    @EnsureAccountVisibilityIsIdle
     public removeAccount(id: string): Account {
         const account: Account = this.getAccount(id);
 
@@ -245,9 +243,7 @@ export default class Wallet {
         return this.accountManager.remove(account.getId());
     }
 
-    @OnlyHDWallet
-    @EnsureAccountIsIdle
-    public hideAccount(id: string): Account {
+    private getAccountToHide(id: string): Account {
         const account: Account = this.getAccount(id);
 
         if (account.getIndex() === this.rootIndex) {
@@ -266,22 +262,48 @@ export default class Wallet {
             );
         }
 
-        account.setHidden(true);
-
         return account;
     }
 
-    @OnlyHDWallet
-    public unhideAccount(id: string): Account {
+    private getAccountToUnhide(id: string): Account {
         const account: Account | null = this.accountManager.getHiddenAccount(id);
 
         if (!account) {
             throw new UnknownAccountError(this.id, id);
         }
 
+        return account;
+    }
+
+    @OnlyHDWallet
+    @EnsureAccountIsIdle
+    @EnsureAccountVisibilityIsIdle
+    public hideAccount(id: string): Account {
+        const account: Account = this.getAccountToHide(id);
+
+        account.setHidden(true);
+
+        return account;
+    }
+
+    @OnlyHDWallet
+    @EnsureAccountVisibilityIsIdle
+    public unhideAccount(id: string): Account {
+        const account: Account = this.getAccountToUnhide(id);
+
         account.setHidden(false);
 
         return account;
+    }
+
+    public getAccountForVisibilityChange(id: string, hidden: boolean): Account {
+        if (this.type !== WalletTypes.HD) {
+            throw new HDWalletOnlyOperationError(
+                hidden ? "hideAccount" : "unhideAccount",
+            );
+        }
+
+        return hidden ? this.getAccountToHide(id) : this.getAccountToUnhide(id);
     }
 
     public updateAccount(id: string, payload: TEditableAccountOptions): void {

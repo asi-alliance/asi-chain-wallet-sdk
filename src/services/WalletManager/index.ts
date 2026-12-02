@@ -1,4 +1,5 @@
 import Account, { IAccountRecord } from "@domains/Account";
+import AccountOperationsGuardService from "@services/AccountOperationsGuard";
 import ItemManager from "@services/ItemManager";
 import KeyDerivationService from "@services/KeyDerivation";
 import Wallet, { IImportKeyfileWalletPayload } from "@domains/Wallet";
@@ -196,11 +197,7 @@ export default class WalletManager extends ItemManager<Wallet> {
             throw new Error("WalletManager.hideAccount: unknown wallet id");
         }
 
-        const hiddenAccount: Account = currentWallet.hideAccount(accountId);
-
-        await StorageManager.updateAccount(accountId, { hidden: true });
-
-        return hiddenAccount;
+        return this.setAccountVisibility(currentWallet, accountId, true);
     }
 
     public async unhideAccount(
@@ -213,11 +210,33 @@ export default class WalletManager extends ItemManager<Wallet> {
             throw new Error("WalletManager.unhideAccount: unknown wallet id");
         }
 
-        const restoredAccount: Account = currentWallet.unhideAccount(accountId);
+        return this.setAccountVisibility(currentWallet, accountId, false);
+    }
 
-        await StorageManager.updateAccount(accountId, { hidden: false });
+    private setAccountVisibility(
+        wallet: Wallet,
+        accountId: string,
+        hidden: boolean,
+    ): Promise<Account> {
+        const guard: AccountOperationsGuardService =
+            AccountOperationsGuardService.getInstance();
 
-        return restoredAccount;
+        return guard.runAccountVisibilityOperation(
+            wallet.getId(),
+            accountId,
+            async () => {
+                const account: Account = wallet.getAccountForVisibilityChange(
+                    accountId,
+                    hidden,
+                );
+
+                await StorageManager.updateAccount(accountId, { hidden });
+
+                account.setHidden(hidden);
+
+                return account;
+            },
+        );
     }
 
     public async renameAccount(

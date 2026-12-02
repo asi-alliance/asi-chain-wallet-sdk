@@ -643,18 +643,7 @@ export default class Client extends ClosableDomain {
         walletId: string,
         accountId: string,
     ): Promise<Account> {
-        const hiddenAccount: Account = await this.walletManager.hideAccount(
-            walletId,
-            accountId,
-        );
-
-        if (this.flags?.withInsensitiveCacheStorage) {
-            InsensitiveCacheStorageManager.delete(hiddenAccount.getId());
-        }
-
-        this.emitAccountsChanged(walletId);
-
-        return hiddenAccount;
+        return this.updateAccountVisibility(walletId, accountId, true);
     }
 
     @EnsureActive
@@ -662,16 +651,61 @@ export default class Client extends ClosableDomain {
         walletId: string,
         accountId: string,
     ): Promise<Account> {
-        const restoredAccount: Account = await this.walletManager.unhideAccount(
-            walletId,
-            accountId,
+        return this.updateAccountVisibility(walletId, accountId, false);
+    }
+
+    private async updateAccountVisibility(
+        walletId: string,
+        accountId: string,
+        hidden: boolean,
+    ): Promise<Account> {
+        const wallet: Wallet = this.getOpenWallet(walletId);
+
+        const account: Account = await this.lifecycleGuard.runAccountsUpdate(
+            wallet.getSigner().getId(),
+            async () => {
+                const updatedAccount: Account = hidden
+                    ? await this.walletManager.hideAccount(walletId, accountId)
+                    : await this.walletManager.unhideAccount(walletId, accountId);
+
+                if (
+                    this.walletManager.get(walletId) === wallet &&
+                    this.flags?.withInsensitiveCacheStorage
+                ) {
+                    await this.updateAccountVisibilityCache(
+                        updatedAccount,
+                        hidden,
+                    );
+                }
+
+                return updatedAccount;
+            },
         );
 
         this.emitAccountsChanged(walletId);
 
-        this.cacheInsensitiveAccountsData([restoredAccount]);
+        return account;
+    }
 
-        return restoredAccount;
+    private async updateAccountVisibilityCache(
+        account: Account,
+        hidden: boolean,
+    ): Promise<void> {
+        try {
+            if (hidden) {
+                await InsensitiveCacheStorageManager.delete(account.getId());
+
+                return;
+            }
+
+            await InsensitiveCacheStorageManager.save(
+                InsensitiveCacheStorageSerializer.serialize(account),
+            );
+        } catch {
+            console.error(
+                "Failed to update account visibility in the insensitive cache",
+            );
+        }
     }
 
     @EnsureActive
