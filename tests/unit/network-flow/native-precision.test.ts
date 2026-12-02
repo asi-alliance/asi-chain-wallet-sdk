@@ -273,6 +273,39 @@ test("precision takes part in config changes and duplicates but not in connectio
     );
 });
 
+test("service URLs change metadata without changing network identity or connection", () => {
+    const config: IResolvedNetworkConfig = createNetworkConfigSnapshot(
+        createConfig(),
+    );
+    const urls = {
+        BridgeBackendURL: "https://bridge.example",
+        ExplorerURL: "https://explorer.example",
+        FaucetURL: "https://faucet.example",
+    };
+
+    assert.equal(isNetworkConfigChanged(config, urls), true);
+    assert.equal(isNetworkConnectionChanged(config, urls), false);
+    assert.equal(isSameNetworkConfig(config, { ...config, ...urls }), true);
+});
+
+test("default network configuration exposes optional service URLs", () => {
+    const provider: NetworkConfigProvider = new NetworkConfigProvider();
+    const urls = {
+        BridgeBackendURL: "https://bridge.example",
+        ExplorerURL: "https://explorer.example",
+        FaucetURL: "https://faucet.example",
+    };
+
+    provider.initialize({ example: { ...createConfig(), ...urls } });
+
+    assert.equal(
+        provider.get("example").config.BridgeBackendURL,
+        urls.BridgeBackendURL,
+    );
+    assert.equal(provider.get("example").config.ExplorerURL, urls.ExplorerURL);
+    assert.equal(provider.get("example").config.FaucetURL, urls.FaucetURL);
+});
+
 test("invalid explicit precision is rejected by configuration and never falls back to 8", () => {
     console.log("\n=== INVALID PRECISION IS REJECTED ===");
 

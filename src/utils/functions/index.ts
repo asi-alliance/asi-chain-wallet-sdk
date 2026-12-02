@@ -420,9 +420,9 @@ export const isSameNetworkConfig = (
     first: INetworkConfig,
     second: INetworkConfig,
 ): boolean =>
-    NETWORK_CONFIG_FIELDS.every(
+    NETWORK_CONNECTION_FIELDS.every(
         (field: keyof INetworkConfig) => first[field] === second[field],
-    );
+    ) && first.nativeTokenDecimals === second.nativeTokenDecimals;
 
 export const withSchemaVersion = <T extends ITableRecord>(record: T): T => ({
     ...record,
