@@ -170,6 +170,7 @@ class StorageManager {
                 name: account.getName(),
                 index: account.getIndex(),
                 fingerprint: account.getFingerprint(),
+                ...(account.isHidden() ? { hidden: true } : {}),
                 createdAt: Date.now(),
             }),
         );
@@ -243,9 +244,9 @@ class StorageManager {
         });
 
         await StorageManager.saveAccounts(
-            Array.from(wallet.getAccountsMap()).map(
-                ([accountId, account]: [string, Account]) => ({
-                    id: accountId,
+            [...wallet.getAccounts(), ...wallet.getHiddenAccounts()].map(
+                (account: Account) => ({
+                    id: account.getId(),
                     account,
                     signerId,
                 }),

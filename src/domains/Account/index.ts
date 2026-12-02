@@ -15,6 +15,7 @@ import { Pagination } from "@services/GraphqlParser/queryOptions";
 import { generateRandomId } from "@utils/index";
 import KeysManager from "@services/KeysManager";
 import KeyFingerprintService from "@services/KeyFingerprint";
+import { HiddenAccountUpdateError } from "@domains/CustomError";
 
 export interface IPortfolioOptions {
     assets?: Assets;
@@ -182,6 +183,10 @@ class Account {
     }
 
     public update(options: TEditableAccountOptions): void {
+        if (this.isHidden()) {
+            throw new HiddenAccountUpdateError(this.getId());
+        }
+
         if (!options.name) {
             return;
         }

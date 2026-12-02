@@ -51,6 +51,7 @@ export enum CustomErrorCode {
     UNKNOWN_ACCOUNT = "UNKNOWN_ACCOUNT",
     ACCOUNT_BUSY = "ACCOUNT_BUSY",
     ACCOUNT_HIDE_REJECTED = "ACCOUNT_HIDE_REJECTED",
+    HIDDEN_ACCOUNT_UPDATE = "HIDDEN_ACCOUNT_UPDATE",
 }
 
 export enum WalletAction {
@@ -580,6 +581,16 @@ export class AccountHideRejectedError extends CustomError {
         this.walletId = walletId;
         this.accountId = accountId;
         this.reason = reason;
+    }
+}
+
+export class HiddenAccountUpdateError extends CustomError {
+    constructor(public readonly accountId: string) {
+        super(
+            CustomErrorCode.HIDDEN_ACCOUNT_UPDATE,
+            `Hidden account ${accountId} cannot be updated`,
+            409,
+        );
     }
 }
 

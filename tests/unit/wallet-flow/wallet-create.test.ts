@@ -14,6 +14,7 @@ import {
     AccountHideRejectedError,
     AccountHideRejectionReason,
     CustomErrorCode,
+    HiddenAccountUpdateError,
     HDWalletOnlyOperationError,
     LastAccountRemovalError,
     UnknownAccountError,
@@ -653,7 +654,13 @@ test("HD wallet should treat a hidden account as removed for account operations"
         UnknownAccountError,
     );
 
-    wallet.updateAccount(accountId, { name: "Renamed hidden account" });
+    const update = { name: "Renamed hidden account" };
+
+    assert.throws(() => account.update(update), HiddenAccountUpdateError);
+    assert.throws(
+        () => wallet.updateAccount(accountId, update),
+        HiddenAccountUpdateError,
+    );
 
     assert.equal(account.getName(), "Account 2");
     assert.deepEqual(getIndexes(wallet.getHiddenAccounts()), [2]);
@@ -663,6 +670,10 @@ test("HD wallet should treat a hidden account as removed for account operations"
     assertUnknownAccount(() => wallet.unhideAccount(accountId));
 
     assert.deepEqual(getIndexes(wallet.getAccounts()), [0, 1, 2]);
+
+    wallet.removeAccount(accountId);
+
+    assertUnknownAccount(() => wallet.updateAccount(accountId, update));
 });
 
 test("HD wallet should reject hiding the root account and the last visible account", async () => {

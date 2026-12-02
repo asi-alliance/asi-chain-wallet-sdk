@@ -68,7 +68,7 @@ export default class AccountManager extends ItemManager<Account> {
     }
 
     public update(id: string, payload: TEditableAccountOptions): void {
-        const account: Account | null = this.getAccount(id);
+        const account: Account | null = this.get(id);
 
         if (!account) {
             console.error("Cannot update missing account");

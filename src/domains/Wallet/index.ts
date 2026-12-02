@@ -285,7 +285,13 @@ export default class Wallet {
     }
 
     public updateAccount(id: string, payload: TEditableAccountOptions): void {
-        this.accountManager.update(id, payload);
+        const account: Account | null = this.accountManager.get(id);
+
+        if (!account) {
+            throw new UnknownAccountError(this.id, id);
+        }
+
+        account.update(payload);
     }
 
     public static async createPk(
