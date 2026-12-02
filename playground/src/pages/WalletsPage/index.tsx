@@ -98,6 +98,7 @@ const WalletRow = ({
     const walletId = openWallet.getId();
     const accounts = openWallet.getAccounts();
     const hiddenAccounts = openWallet.getHiddenAccounts();
+    const rootAccountIndex = openWallet.getRootAccountIndex();
     const canHideAccount =
         openWallet.getType() === WalletTypes.HD && accounts.length > 1;
     const isLocked = sdk.isWalletLocked(walletId);
@@ -172,7 +173,8 @@ const WalletRow = ({
                         handlers.renameAccount(walletId, account.getId())
                     }
                     onHide={
-                        canHideAccount
+                        canHideAccount &&
+                        account.getIndex() !== rootAccountIndex
                             ? () =>
                                   handlers.hideAccount(
                                       walletId,

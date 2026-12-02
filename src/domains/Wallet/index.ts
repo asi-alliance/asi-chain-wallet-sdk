@@ -183,6 +183,10 @@ export default class Wallet {
         );
     }
 
+    public getRootAccountIndex(): number | null {
+        return this.rootIndex;
+    }
+
     public getNextDerivationIndex(): number | null {
         return this.rootIndex === null
             ? null
