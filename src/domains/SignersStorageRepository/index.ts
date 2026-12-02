@@ -20,6 +20,7 @@ export interface ISignerStorageRecord extends ITableRecord {
     encryptedData: EncryptedData;
     encryptedDataKey: EncryptedData;
     fingerprint: string;
+    nextDerivationIndex?: number;
 
     createdAt: number;
     updatedAt?: number;
@@ -49,6 +50,7 @@ export class SignersStorageRepository extends BaseStorageRepository<ISignerStora
         encryptedData: EncryptedData,
         encryptedDataKey: EncryptedData,
         fingerprint: string,
+        nextDerivationIndex?: number,
     ): Promise<void> {
         await this.insertRecord({
             id: signerId,
@@ -56,6 +58,9 @@ export class SignersStorageRepository extends BaseStorageRepository<ISignerStora
             encryptedData,
             encryptedDataKey,
             fingerprint,
+            ...(nextDerivationIndex !== undefined
+                ? { nextDerivationIndex }
+                : {}),
             createdAt: Date.now(),
         });
     }

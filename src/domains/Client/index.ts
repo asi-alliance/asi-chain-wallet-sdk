@@ -837,7 +837,9 @@ export default class Client extends ClosableDomain {
             this.emitWalletsChanged();
         }
 
-        this.cacheInsensitiveAccountsData(accounts);
+        this.cacheInsensitiveAccountsData(
+            accounts.filter((account: Account) => !account.isHidden()),
+        );
 
         return {
             signerId,

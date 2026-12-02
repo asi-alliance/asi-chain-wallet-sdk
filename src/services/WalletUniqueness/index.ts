@@ -62,7 +62,10 @@ export default class WalletUniquenessService {
             throw new DuplicateWalletError(existingSigner.id);
         }
 
-        for (const account of wallet.getAccounts()) {
+        for (const account of [
+            ...wallet.getAccounts(),
+            ...wallet.getHiddenAccounts(),
+        ]) {
             await WalletUniquenessService.assertAccountIsNotDuplicate(account);
         }
     }

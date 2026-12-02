@@ -13,6 +13,12 @@ export interface IKeyfileAccount {
 export interface IKeyfileWalletAccount {
     name: string;
     index: number | null;
+    hidden?: boolean;
+}
+
+export interface IKeyfileWalletAccounts {
+    accounts: IKeyfileWalletAccount[];
+    nextDerivationIndex?: number;
 }
 
 export interface IKeyfileWallet {
@@ -36,6 +42,7 @@ export default class KeyfileSerializer {
         return {
             name: account.getName(),
             index: account.getIndex(),
+            ...(account.isHidden() ? { hidden: true } : {}),
         };
     };
 
@@ -43,15 +50,24 @@ export default class KeyfileSerializer {
         wallet: Wallet,
         passwordProvider: SecretsProvider,
     ): Promise<IKeyfileWallet> => {
-        const accounts: IKeyfileWalletAccount[] = wallet
-            .getAccounts()
-            .map(KeyfileSerializer.serializeWalletAccount);
+        const accounts: IKeyfileWalletAccount[] = [
+            ...wallet.getAccounts(),
+            ...wallet.getHiddenAccounts(),
+        ].map(KeyfileSerializer.serializeWalletAccount);
+
+        const nextDerivationIndex: number | null =
+            wallet.getNextDerivationIndex();
+
+        const payload: IKeyfileWalletAccount[] | IKeyfileWalletAccounts =
+            nextDerivationIndex === null
+                ? accounts
+                : { accounts, nextDerivationIndex };
 
         return {
             walletType: wallet.getType(),
             encryptedPrivateData: wallet.getSigner().getEncryptedSecret(),
             encryptedAccounts: await CryptoService.encryptWithPassword(
-                JSON.stringify(accounts),
+                JSON.stringify(payload),
                 passwordProvider.getSecret().password,
             ),
         };

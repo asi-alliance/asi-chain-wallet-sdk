@@ -267,6 +267,13 @@ export const isKeyfileAccount = (value: unknown): value is IKeyfileAccount => {
     );
 };
 
+export const isValidNextDerivationIndex = (value: unknown): value is number => {
+    return (
+        typeof value === "number" &&
+        isIntegerInRange(value, 0, Bip44Path.MAX_COMPONENT_VALUE + 1)
+    );
+};
+
 export const isKeyfileWalletAccount = (
     value: unknown,
 ): value is IKeyfileWalletAccount => {

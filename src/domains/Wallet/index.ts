@@ -4,6 +4,7 @@ import Account, {
     IAccountRecord,
     TCreateAccountPayload,
     TEditableAccountOptions,
+    TImportAccountPayload,
 } from "@domains/Account";
 import {
     createImportedSigner,
@@ -35,10 +36,12 @@ import {
     AccountHideRejectedError,
     AccountHideRejectionReason,
     HDWalletOnlyOperationError,
+    InvalidKeyfileError,
     LastAccountRemovalError,
     UnknownAccountError,
 } from "@domains/CustomError";
 import ImportKeyfileService from "@services/ImportKeyfileService";
+import AccountsService from "@services/Accounts";
 import { isPrivateKeySecretData } from "@utils/guards";
 
 type AddressBrand = { readonly __brand: unique symbol };
@@ -50,6 +53,7 @@ export interface IWalletOptions {
     signer: Signer;
     accounts: Map<string, Account>;
     rootIndex?: number;
+    nextDerivationIndex?: number;
 }
 
 export type TCreateHDPathWalletOptions =
@@ -73,7 +77,8 @@ export interface IRestoreWalletPayload {
 export interface IImportKeyfileWalletPayload {
     walletType: WalletTypes;
     encryptedSecret: EncryptedData;
-    accounts: TCreateAccountPayload[];
+    accounts: TImportAccountPayload[];
+    nextDerivationIndex?: number;
 }
 
 export default class Wallet {
@@ -82,6 +87,7 @@ export default class Wallet {
     private readonly signer: Signer;
     private readonly accountManager: AccountManager;
     private readonly rootIndex: number | null;
+    private readonly derivationStartIndex: number | null;
     private readonly accountOperationsGuard: AccountOperationsGuardService =
         AccountOperationsGuardService.getInstance();
 
@@ -91,12 +97,14 @@ export default class Wallet {
         signer,
         accounts,
         rootIndex,
+        nextDerivationIndex,
     }: IWalletOptions) {
         this.id = id ?? generateRandomId();
         this.type = type;
         this.signer = signer;
         this.accountManager = new AccountManager(accounts);
         this.rootIndex = rootIndex ?? null;
+        this.derivationStartIndex = nextDerivationIndex ?? null;
     }
 
     private static getRootIndex(secret: TDecryptedSecret): number | undefined {
@@ -175,19 +183,22 @@ export default class Wallet {
         );
     }
 
-    private getDerivationIndex(initialHDPath: Bip44Path): number | null {
-        const initialAccountIndex = initialHDPath.getIndex();
+    public getNextDerivationIndex(): number | null {
+        return this.rootIndex === null
+            ? null
+            : this.getDerivationIndex(this.rootIndex);
+    }
 
+    private getDerivationIndex(initialAccountIndex: number): number {
         const indexes = this.accountManager
             .getAllAccounts()
             .map((account: Account) => account.getIndex())
             .filter((index: number | null): index is number => index !== null);
 
-        if (!indexes.length) {
-            return initialAccountIndex;
-        }
-
-        let expectedIndex = initialAccountIndex + 1;
+        let expectedIndex: number = Math.max(
+            indexes.length ? initialAccountIndex + 1 : initialAccountIndex,
+            this.derivationStartIndex ?? initialAccountIndex,
+        );
 
         for (const index of indexes) {
             if (index === expectedIndex) {
@@ -215,12 +226,12 @@ export default class Wallet {
         )) as IHDSecret;
         const secretProvider = new SecretsProvider(() => secretData);
 
-        const derivationIndex: number | null = this.getDerivationIndex(
-            secretData.rootHDPath,
+        const derivationIndex: number = this.getDerivationIndex(
+            this.rootIndex ?? secretData.rootHDPath.getIndex(),
         );
 
         return this.accountManager.create(
-            { ...payload, index: derivationIndex ?? undefined },
+            { ...payload, index: derivationIndex },
             secretProvider,
         );
     }
@@ -399,7 +410,12 @@ export default class Wallet {
     }
 
     public static async importKeyfile(
-        { walletType, encryptedSecret, accounts }: IImportKeyfileWalletPayload,
+        {
+            walletType,
+            encryptedSecret,
+            accounts,
+            nextDerivationIndex,
+        }: IImportKeyfileWalletPayload,
         passwordProvider: SecretsProvider,
     ): Promise<Wallet> {
         const secret: TDecryptedSecret =
@@ -408,6 +424,10 @@ export default class Wallet {
                 encryptedSecret,
                 passwordProvider,
             );
+
+        if (accounts.length && accounts.every((account) => account.hidden)) {
+            throw new InvalidKeyfileError("Wallet must have a visible account");
+        }
 
         const signer: Signer = await createImportedSigner({
             secret,
@@ -420,22 +440,22 @@ export default class Wallet {
 
         const rootIndex: number | undefined = Wallet.getRootIndex(secret);
 
-        const accountsMap: Map<string, Account> = new Map();
+        const importedAccounts: Account[] =
+            await AccountsService.createAccounts(accounts, secretProvider);
 
-        for (const accountOptions of accounts) {
-            const account: Account = await Account.create(
-                accountOptions,
-                secretProvider,
-            );
-
-            accountsMap.set(account.getId(), account);
-        }
+        const accountsMap: Map<string, Account> = new Map(
+            importedAccounts.map((account: Account) => [
+                account.getId(),
+                account,
+            ]),
+        );
 
         return new Wallet({
             type: walletType,
             signer,
             accounts: accountsMap,
             rootIndex,
+            nextDerivationIndex,
         });
     }
 
@@ -486,6 +506,7 @@ export default class Wallet {
             signer,
             accounts: accountsMap,
             rootIndex,
+            nextDerivationIndex: signerRecord.nextDerivationIndex,
         });
     }
 

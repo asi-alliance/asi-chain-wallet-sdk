@@ -57,7 +57,10 @@ export default class WalletOperationGuardService extends ConcurrentOperationGuar
             ],
         ]);
 
-        for (const account of wallet.getAccounts()) {
+        for (const account of [
+            ...wallet.getAccounts(),
+            ...wallet.getHiddenAccounts(),
+        ]) {
             reservations.set(this.getAccountKey(account.getFingerprint()), {
                 signerId,
                 accountId: account.getId(),
