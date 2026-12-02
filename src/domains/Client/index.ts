@@ -669,13 +669,23 @@ export default class Client extends ClosableDomain {
                     : await this.walletManager.unhideAccount(walletId, accountId);
 
                 if (
-                    this.walletManager.get(walletId) === wallet &&
-                    this.flags?.withInsensitiveCacheStorage
+                    this.walletManager.get(walletId) !== wallet ||
+                    !this.flags?.withInsensitiveCacheStorage
                 ) {
+                    return updatedAccount;
+                }
+
+                try {
                     await this.updateAccountVisibilityCache(
                         updatedAccount,
                         hidden,
                     );
+                } catch (error: unknown) {
+                    if (this.walletManager.get(walletId) === wallet) {
+                        this.emitAccountsChanged(walletId);
+                    }
+
+                    throw error;
                 }
 
                 return updatedAccount;
@@ -691,21 +701,15 @@ export default class Client extends ClosableDomain {
         account: Account,
         hidden: boolean,
     ): Promise<void> {
-        try {
-            if (hidden) {
-                await InsensitiveCacheStorageManager.delete(account.getId());
+        if (hidden) {
+            await InsensitiveCacheStorageManager.delete(account.getId());
 
-                return;
-            }
-
-            await InsensitiveCacheStorageManager.save(
-                InsensitiveCacheStorageSerializer.serialize(account),
-            );
-        } catch {
-            console.error(
-                "Failed to update account visibility in the insensitive cache",
-            );
+            return;
         }
+
+        await InsensitiveCacheStorageManager.save(
+            InsensitiveCacheStorageSerializer.serialize(account),
+        );
     }
 
     @EnsureActive
