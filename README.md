@@ -470,8 +470,10 @@ await client.removeTransactionReservation(hdWallet.getId(), reservation.id);
 `pendingAmount` is the total to lock and must cover `amount + gasCost`; a
 reservation that does not is rejected rather than under-locking the balance. The
 whole available balance may be reserved. A reservation still expires on its own
-after `RESERVATION_EXPIRATION_TIME` and is released when the deploy is confirmed,
-so these calls are a correction channel, not a lifecycle to manage by hand.
+after `RESERVATION_EXPIRATION_TIME` on the `scala` profile, or after
+`DEPLOY_PENDING_EXPIRATION_TIME` on the `rust` profile, and is released when the
+deploy is confirmed or receives a terminal verdict, so these calls are a
+correction channel, not a lifecycle to manage by hand.
 
 Concurrent actions on the same account, deploy, or reservation are refused with
 `ReservationActionInProgressError` (status `409`) rather than interleaved. See

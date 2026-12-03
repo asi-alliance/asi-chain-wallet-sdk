@@ -16,7 +16,10 @@ import {
     DomainClosedError,
     OperationsSuspendedError,
 } from "@domains/CustomError";
-import { NATIVE_TOKEN_DECIMALS_AMOUNT } from "@config/index";
+import {
+    DEPLOY_STATUS_POLLING_TIMEOUT,
+    NATIVE_TOKEN_DECIMALS_AMOUNT,
+} from "@config/index";
 import {
     FAKE_NETWORK,
     IFakeNode,
@@ -566,6 +569,63 @@ test("a watch timeout keeps the reservation and does not call onReleased", async
     assert.notEqual(manager.get(TIMEOUT_RESERVATION_ID), null);
 
     manager.close();
+
+    await client.close();
+});
+
+test("a pending Rust deploy keeps its watch past the fixed polling timeout", async (t) => {
+    console.log("\n=== PENDING RUST DEPLOY KEEPS THE WATCH ===");
+
+    const client: Client = await createClient();
+    const networkId: NetworkId = client.getNetworks()[0].id;
+    const events: string[] = [];
+    const longIntervalMs: number = 2 ** 31 - 1;
+
+    let markStatusSeen!: () => void;
+
+    const statusSeen: Promise<void> = new Promise<void>((resolve) => {
+        markStatusSeen = resolve;
+    });
+
+    t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+
+    const manager: TransactionReservationsManager =
+        new TransactionReservationsManager(
+            [createReservation(TIMEOUT_RESERVATION_ID, networkId)],
+            {
+                onFailed: (
+                    _reservation: ITransactionReservation,
+                    error: Error,
+                ) => {
+                    events.push(`onFailed:${error.constructor.name}`);
+                },
+                onExpired: () => {
+                    events.push("onExpired");
+                },
+                watchCallbacks: {
+                    onStatus: () => markStatusSeen(),
+                },
+                watchOptions: { intervalMs: longIntervalMs },
+            },
+        );
+
+    await statusSeen;
+
+    t.mock.timers.tick(DEPLOY_STATUS_POLLING_TIMEOUT + 1_000);
+
+    await nextTurn();
+
+    console.log("    Events:", events);
+    console.log(
+        "    Tracked after the fixed polling timeout:",
+        manager.get(TIMEOUT_RESERVATION_ID) !== null,
+    );
+
+    assert.deepEqual(events, []);
+    assert.notEqual(manager.get(TIMEOUT_RESERVATION_ID), null);
+
+    manager.close();
+    t.mock.timers.reset();
 
     await client.close();
 });

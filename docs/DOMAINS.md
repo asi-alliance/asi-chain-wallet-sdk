@@ -2492,10 +2492,12 @@ and returns the observer status. The validator alone never confirms a deploy:
 until the observer reports it, so the observer decides on execution. A failed
 or malformed validator answer is ignored as well.
 
-Known limitation
-([#230](https://github.com/asi-alliance/asi-chain-wallet-sdk/issues/230)): a
-deploy not yet in a block (HTTP 404 `deploy_not_found` from the observer)
-reports `CHECK_ERROR`, as before.
+Before a deploy is included, the observer answers HTTP 404 with
+`{ "error": "deploy_not_found" }`. On the `rust` profile that response is the
+normal waiting state and reports `DEPLOYING`; any other observer request error
+(including a 404 with another code) still reports `CHECK_ERROR` with the
+request message. The `scala` profile keeps reporting every observer request
+error, `deploy_not_found` included, as `CHECK_ERROR`.
 
 `ScalaNodeApiAdapter` is `getProfile()` and nothing else — the base *is* the Scala
 behavior. `RustNodeApiAdapter` overrides the profile, the protocol members
@@ -2921,7 +2923,9 @@ run in this order:
    signature becomes the `deployId`;
 3. build the reservation through `TransactionReservationFabric.createTransfer`
    or `createDeploy` and **persist** it encrypted (expiring after
-   `RESERVATION_EXPIRATION_TIME`);
+   `RESERVATION_EXPIRATION_TIME` on `scala` and
+   `DEPLOY_PENDING_EXPIRATION_TIME` on `rust`, so a queued deploy is not
+   released while the node can still include it);
 4. **submit** the signed deploy, refusing with `DomainClosedError` if the
    adapter was closed meanwhile (`@EnsureReservationsManagerActive`);
 5. on success, track the reservation until confirmation, a verdict or expiry.
@@ -2940,7 +2944,9 @@ attaches deploy-watch callbacks to that reservation's poller. Apart from a refus
 or cancelled submission, only confirmation, a verdict (`Rejected`, `Expired`,
 `Failed`) and expiry delete the stored record — a watch timeout or a polling
 error leaves the reservation to its expiration timer, so memory and storage
-never disagree.
+never disagree. On the `rust` profile the poller's timeout is the reservation's
+remaining lifetime, so a deploy that keeps answering `Deploying` or `Pending`
+is watched until its reservation expires.
 
 `IReservationAdapterOptions` (accepted by the constructor and by `create`)
 extends `ITransactionReservationsManagerOptions` with
