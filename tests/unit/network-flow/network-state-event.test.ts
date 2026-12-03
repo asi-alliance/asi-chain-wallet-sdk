@@ -193,8 +193,31 @@ test("service URLs follow the selected network and survive storage restoration",
     assert.equal(restoredConfig.FaucetURL, urls.FaucetURL);
     assert.equal(restored.getCurrentNetwork().config.BridgeBackendURL, undefined);
 
-    await restored.removeNetwork(custom.id);
+    await restored.updateNetwork(custom.id, {
+        config: {
+            BridgeBackendURL: undefined,
+            ExplorerURL: undefined,
+            FaucetURL: undefined,
+        },
+    });
+
+    const clearedConfig: INetworkConfig = restored.getNetwork(custom.id).config;
+
+    assert.equal(clearedConfig.BridgeBackendURL, undefined);
+    assert.equal(clearedConfig.ExplorerURL, undefined);
+    assert.equal(clearedConfig.FaucetURL, undefined);
+
     await restored.close();
+
+    const { client: reopened }: INetworkStateContext = await createContext();
+    const reopenedConfig: INetworkConfig = reopened.getNetwork(custom.id).config;
+
+    assert.equal(reopenedConfig.BridgeBackendURL, undefined);
+    assert.equal(reopenedConfig.ExplorerURL, undefined);
+    assert.equal(reopenedConfig.FaucetURL, undefined);
+
+    await reopened.removeNetwork(custom.id);
+    await reopened.close();
 });
 
 test("invalid service URLs are rejected without saving the network", async () => {

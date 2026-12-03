@@ -13,9 +13,9 @@ export interface INetworkEndpoints {
 }
 
 export interface INetworkServiceUrls {
-    BridgeBackendURL?: string;
-    ExplorerURL?: string;
-    FaucetURL?: string;
+    BridgeBackendURL?: string | undefined;
+    ExplorerURL?: string | undefined;
+    FaucetURL?: string | undefined;
 }
 
 export interface INetworkConfig extends INetworkEndpoints, INetworkServiceUrls {

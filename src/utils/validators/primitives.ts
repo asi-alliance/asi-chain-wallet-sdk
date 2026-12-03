@@ -1,6 +1,18 @@
 import { utils as secp256k1Utils } from "@noble/secp256k1";
 import { PRIVATE_KEY_LENGTH } from "@utils/constants";
 
+export const isFieldCleared = <T extends object>(
+    current: T,
+    update: Partial<T>,
+    field: keyof T,
+): boolean => {
+    return (
+        Object.prototype.hasOwnProperty.call(update, field) &&
+        update[field] === undefined &&
+        current[field] !== undefined
+    );
+};
+
 export const isIntegerInRange = (
     value: number,
     min: number,
