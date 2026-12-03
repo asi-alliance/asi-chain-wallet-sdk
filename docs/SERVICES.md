@@ -626,10 +626,17 @@ applies `offset` / `limit`, where an absent `limit` means "to the end".
 
 ### TransactionsHistoryAggregator (`src/services/TransactionsHistoryAggregator/index.ts`)
 
-Merges indexed history with the reservation adapter's pending transactions for
-`Client.getTransactionsHistory`. Pure and static — no state, no I/O.
+Merges indexed history with the pending transactions for
+`Client.getTransactionsHistory`: local reservation rows plus, on the Rust
+profile, the indexer's pending deploys. Pure and static — no state, no I/O.
 
 ```ts
+TransactionsHistoryAggregator.mergePendingTransactions(
+    local: Transaction[],
+    indexed: Transaction[],
+    networkId: NetworkId,
+): Transaction[]
+
 TransactionsHistoryAggregator.paginatePendingTransactions(
     pending: Transaction[],
     networkId: NetworkId,
@@ -656,8 +663,11 @@ interface ITransactionsHistoryWindow {
 ```
 
 Every entry point first drops pending rows belonging to another network and
-sorts the rest newest-first. `paginatePendingTransactions` serves the
-pending-only source and is a plain slice of that list.
+sorts the rest newest-first. `mergePendingTransactions` combines local
+reservations with indexer pending deploys by deploy id; the local row wins the
+collision because it carries the recipient, amount and gas cost, and the result
+is sorted newest-first. `paginatePendingTransactions` serves the pending-only
+source and is a plain slice of that list.
 
 A pending row is not necessarily newer than every indexed one — a reservation
 lives up to `RESERVATION_EXPIRATION_TIME`, and the indexer keeps returning older
@@ -1253,11 +1263,13 @@ on `rust`). Any failure, a Rust validation error included, becomes
 
 ### AccountDataService (`src/services/AccountDataService/index.ts`)
 
-Reads and maps transaction history (transfers + deployments) from the indexer.
-Recoverable network/CORS errors are swallowed and return an empty list.
+Reads and maps transaction history (transfers + deployments) and pending
+deploys from the indexer. Recoverable network/CORS errors are swallowed and
+return an empty list.
 
 ```ts
 getTransactionHistory(address: string, publicKey: string, pagination?: Pagination, networkId?: NetworkId): Promise<Transaction[]>
+getPendingDeployTransactions(address: string, publicKey: string, pagination?: Pagination, networkId?: NetworkId): Promise<Transaction[]>
 ```
 
 Without `networkId` the history is read through the injected `NodeApiProvider`
@@ -1266,6 +1278,12 @@ through `ApiClientManager.createNetworkContext(networkId)`, so the request goes
 to that network's indexer and the rows carry that network id, whichever network
 is selected. `Client.getTransactionsHistory` passes the network it merges
 pending rows for, so both halves of the history come from the same network.
+
+`getPendingDeployTransactions` maps `pending_deploys` rows to pending
+`Transaction` rows with `type: "deploy"`, because the endpoint exposes the
+deployer and term but no decoded transfer recipient or amount. The profile
+adapter decides whether the request is made: Rust forwards it to
+`IndexerClient`, Scala resolves an empty result without touching the indexer.
 
 ### AssetsService (`src/services/AssetsService/index.ts`)
 
@@ -1449,6 +1467,8 @@ Anti-corruption layer between the indexer's GraphQL shape and the domain
 ```ts
 GraphqlParser.createTransactionHistoryRequest(address, publicKey, pagination?): { query, variables }
 GraphqlParser.mapTransactionHistory(data, address, networkId): Transaction[]
+GraphqlParser.createPendingDeploysRequest(address, publicKey, pagination?): { query, variables }
+GraphqlParser.mapPendingDeploys(data, networkId): Transaction[]
 GraphqlParser.unwrapGraphqlEnvelope<T>(response): GraphqlEnvelope<T>
 GraphqlParser.isRecoverableNetworkError(error): boolean
 ```
@@ -1458,6 +1478,16 @@ the single history query into `Transaction[]`, de-duplicating by deploy id (a
 transfer wins over its matching deployment, but inherits the deployment's block
 hash) and sorting by timestamp descending. Deployment-only rows map to
 `type: "deploy"`.
+
+`createPendingDeploysRequest` builds the indexer query for the `pending_deploys`
+collection: it filters with `_or` over `deployer` (public key) and
+`deployer_address` (account address), orders by `timestamp` descending, and
+passes `offset` / `limit` when supplied. The shape comes from the indexer
+`pending_deploys` table and its documented GraphQL example. `mapPendingDeploys`
+maps `sig`, `deployer`, `timestamp` and `term` to pending `Transaction` rows,
+drops rows without a signature or deployer, de-duplicates by `sig`, and sorts
+newest-first. Every mapped row is `type: "deploy"` because the endpoint does not
+carry decoded transfer details.
 
 `mapper.ts` maps a `RawTransfer` to `Transaction` (robust timestamp parsing).
 `send` versus `receive` is decided by `resolveTransferType(from, viewerAddress)`
@@ -1501,7 +1531,9 @@ The query also orders by `block_number` while `mapTransactionHistory` sorts by
 
 Both node API profiles are affected: `NodeApiAdapter.getTransactionHistory` is
 not overridden, so `scala` and `rust` issue the same query through the same
-`IndexerClient`.
+`IndexerClient`. The pending-deploys query is a single root field, so its own
+`offset` / `limit` does not have this defect; pending rows are deduplicated and
+the final page is sliced by `TransactionsHistoryAggregator`.
 
 The intended fix is on the indexer side — one root field returning the merged,
 ordered timeline under a single `offset` and `limit` — which is the direction the

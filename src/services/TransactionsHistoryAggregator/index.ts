@@ -44,6 +44,26 @@ export default class TransactionsHistoryAggregator {
         );
     }
 
+    public static mergePendingTransactions(
+        local: Transaction[],
+        indexed: Transaction[],
+        networkId: NetworkId,
+    ): Transaction[] {
+        const transactionsById: Map<string, Transaction> = new Map();
+
+        indexed.forEach((transaction: Transaction) =>
+            transactionsById.set(transaction.id, transaction),
+        );
+        local.forEach((transaction: Transaction) =>
+            transactionsById.set(transaction.id, transaction),
+        );
+
+        return selectNetworkPending(
+            Array.from(transactionsById.values()),
+            networkId,
+        );
+    }
+
     public static createHistoryWindow(
         pending: Transaction[],
         networkId: NetworkId,
