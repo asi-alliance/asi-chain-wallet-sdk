@@ -183,6 +183,10 @@ export const startFakeNode = async (): Promise<IFakeNode> => {
         response: http.ServerResponse,
     ): Promise<void> => {
         const url: string = request.url ?? "";
+        if (url === "/api/status") {
+            sendJson(response, { shardId: "root", minPhloPrice: 1 });
+            return;
+        }
 
         if (url.startsWith("/api/deploy-finalization-status/")) {
             sendJson(response, {

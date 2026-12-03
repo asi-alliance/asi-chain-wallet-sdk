@@ -20,7 +20,6 @@ import Signer, { TSigningContext, WalletTypes } from "@domains/Signer";
 import DeployService from "@services/DeployService";
 import BlockService from "@services/BlockService";
 import NodeApiAdapter from "@domains/NodeApiAdapter";
-import type { INodePhloBounds } from "@domains/NetworkSession";
 import { createDeployPhlo, IDeployPhlo } from "@fabrics/deployPhlo";
 
 const { blake2bHex } = blakejs;
@@ -58,6 +57,9 @@ export type TDeployDetails = Omit<
     "walletType" | "account" | "signer" | "passwordProvider"
 >;
 
+/** Runs after fee validation and before the signer is called. */
+export type TBeforeDeploySigning = (maxPhloCharge: bigint) => Promise<void>;
+
 export default class TransactionService {
     private readonly deployService: DeployService;
     private readonly blockService: BlockService;
@@ -79,19 +81,22 @@ export default class TransactionService {
         );
     }
 
-    public async signDeploy({
-        walletType,
-        account,
-        signer,
-        term,
-        phloLimit,
-        phloPrice,
-        shardId,
-        passwordProvider,
-    }: IDeployPayload): Promise<SignedResult> {
+    public async signDeploy(
+        {
+            walletType,
+            account,
+            signer,
+            term,
+            phloLimit,
+            phloPrice,
+            shardId,
+            passwordProvider,
+        }: IDeployPayload,
+        beforeSigning?: TBeforeDeploySigning,
+    ): Promise<SignedResult> {
         const api: NodeApiAdapter = this.nodeApiProvider.getApi();
-        const { minPhloPrice, maxPhloLimit }: INodePhloBounds =
-            await this.nodeApiProvider.getNetworkSession().getPhloBounds();
+        const { minPhloPrice, maxPhloLimit, shardId: signingShard } =
+            await this.nodeApiProvider.getNetworkSession().getSigningParameters(shardId);
 
         ensureValid(
             validateDeployPayload(
@@ -110,6 +115,10 @@ export default class TransactionService {
             minPhloPrice,
             maxPhloLimit,
         );
+
+        if (beforeSigning) {
+            await beforeSigning(deployPhlo.maxPhloCharge);
+        }
 
         const latestBlockNumber: number =
             await this.blockService.getLatestBlockNumber();
@@ -134,7 +143,7 @@ export default class TransactionService {
             phloPrice: api.toDeployPhloPrice(deployPhlo.phloPrice),
             validAfterBlockNumber: latestBlockNumber - 1,
             timestamp: Date.now(),
-            shardId: shardId ?? "root",
+            shardId: signingShard,
         };
 
         const serialized: Uint8Array = api.serializeDeployData(deployData);
@@ -155,13 +164,10 @@ export default class TransactionService {
         return this.deployService.submitSignedDeploy(signedDeploy);
     }
 
-    public async signTransfer({
-        walletType,
-        account,
-        signer,
-        details,
-        passwordProvider,
-    }: ITransferPayload): Promise<SignedResult> {
+    public async signTransfer(
+        { walletType, account, signer, details, passwordProvider }: ITransferPayload,
+        beforeSigning?: TBeforeDeploySigning,
+    ): Promise<SignedResult> {
         const fromAddress: Address = account.getAddress();
 
         const validation: AddressValidationResult = validateAddress(details.to);
@@ -182,16 +188,19 @@ export default class TransactionService {
             details.amount,
         );
 
-        return this.signDeploy({
-            walletType,
-            account,
-            signer,
-            term,
-            phloLimit: details.phloLimit,
-            phloPrice: details.phloPrice,
-            shardId: details.shardId,
-            passwordProvider,
-        });
+        return this.signDeploy(
+            {
+                walletType,
+                account,
+                signer,
+                term,
+                phloLimit: details.phloLimit,
+                phloPrice: details.phloPrice,
+                shardId: details.shardId,
+                passwordProvider,
+            },
+            beforeSigning,
+        );
     }
 
     public async transfer(payload: ITransferPayload): Promise<string> {

@@ -147,6 +147,12 @@ older Rust nodes are not supported.
 node. Every network record the SDK returns has it set, so read it as
 `client.getCurrentNetwork().config.nativeTokenDecimals`.
 
+Each network can also specify `BridgeBackendURL`, `ExplorerURL`, and `FaucetURL`.
+These optional fields carry the base URLs for applications using the SDK. When
+provided, each must be a non-empty absolute HTTP(S) URL. Read them from
+`client.getCurrentNetwork().config`; custom network values are persisted with the
+network. Existing configurations and stored networks can omit them.
+
 ### Create Wallets
 
 ```typescript
@@ -486,7 +492,7 @@ const signed = await client.signDeploy(
         term: rholangTerm,
         phloLimit: 500_000, // optional, defaults from config; not above await client.getMaxPhloLimit() when it is not null
         phloPrice: await client.getMinPhloPrice(), // optional, the node minimum is also the default; a number, decimal string, or bigint not below it
-        shardId: "root", // optional, defaults to "root"
+        // shardId: "my-shard", // optional explicit signing shard
     },
     "wallet-password", // omit while a signing session is active
 );
@@ -508,7 +514,12 @@ the price is signed as a 32-byte uint256 field and `signed.data.phloPrice` is a
 decimal string, on `SCALA` it is an int64 field and a number. Submit a signed
 deploy to a node of the profile it was signed for, and do not switch networks
 between signing and submitting. `client.deploy` accepts the same `phloPrice`
-and `shardId` options.
+and `shardId` options. Transfers and deploys use the validator's
+`/api/status` shard ID from the selected network session. Switching networks
+or updating the selected endpoint starts a fresh session. Set `shardId` in
+the network config for a validator that omits it. If an existing root network
+relied on the previous default, set `shardId: "root"` for that network. An
+explicit shard must match the reported shard when available.
 
 ---
 
@@ -814,7 +825,11 @@ npm install
 # VITE_DEVNET_VALIDATOR_URL=...
 # VITE_DEVNET_READONLY_URL=...
 # VITE_DEVNET_INDEXER_URL=...
+# VITE_DEVNET_BRIDGE_BACKEND_URL=...
+# VITE_DEVNET_EXPLORER_URL=...
+# VITE_DEVNET_FAUCET_URL=...
 # VITE_DEVNET_NODE_API_PROFILE=scala
+# VITE_DEVNET_SHARD_ID=root          # optional when the validator omits its shard
 # VITE_DEV_NODE_API_PROFILE=rust
 # VITE_DEV_NATIVE_TOKEN_DECIMALS=18   # optional per network, defaults to 8
 
