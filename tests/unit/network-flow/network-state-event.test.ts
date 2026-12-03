@@ -12,6 +12,7 @@ import {
 import {
     INetworkConfig,
     INetworkRecord,
+    INetworkRecordInput,
     INetworksState,
     IPersistedNetworkRecord,
     NetworkId,
@@ -402,7 +403,7 @@ test("a busy network is refused at once without waiting for the queued network w
 
     const busyNetwork: IBusyNetwork = keepNetworkBusy(custom.id);
 
-    const { write, release }: IHeldWrite<[INetworkRecord]> = holdWrite(
+    const { write, release }: IHeldWrite<[INetworkRecordInput]> = holdWrite(
         originalWrites.save,
     );
 
@@ -546,7 +547,7 @@ test("signDeploy is rejected while the selected network is being updated", async
 
     client.setNetwork(custom.id);
 
-    const { write, release }: IHeldWrite<[INetworkRecord]> = holdWrite(
+    const { write, release }: IHeldWrite<[INetworkRecordInput]> = holdWrite(
         originalWrites.update,
     );
 
