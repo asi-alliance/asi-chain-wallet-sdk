@@ -25,6 +25,7 @@ export interface IKeyfileImportAccountPreview {
     address: Address;
     status: KeyfileImportAccountStatus;
     existingAccountId: string | null;
+    hidden?: boolean;
 }
 
 export interface IKeyfileImportPreview {
@@ -161,6 +162,7 @@ export default class WalletImportService {
                     ? KeyfileImportAccountStatus.ALREADY_IMPORTED
                     : KeyfileImportAccountStatus.NEW,
                 existingAccountId: existingAccount?.id ?? null,
+                ...(account.isHidden() ? { hidden: true } : {}),
             });
         }
 

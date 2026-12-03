@@ -72,6 +72,72 @@ const getSelectableIndexes = (preview: IKeyfileImportPreview): number[] =>
         .map((account: IKeyfileImportAccountPreview) => account.index)
         .filter((index: number | null): index is number => index !== null);
 
+interface IKeyfileAccountGroupProps {
+    title: string;
+    accounts: IKeyfileImportAccountPreview[];
+    selectedIndexes: number[];
+    onToggle: (index: number) => void;
+}
+
+const KeyfileAccountGroup = ({
+    title,
+    accounts,
+    selectedIndexes,
+    onToggle,
+}: IKeyfileAccountGroupProps): ReactElement | null => {
+    if (!accounts.length) {
+        return null;
+    }
+
+    return (
+        <section
+            className="import-keyfile-wallet-modal__account-group"
+            aria-label={title}
+        >
+            <h3 className="import-keyfile-wallet-modal__account-heading">
+                {title} ({accounts.length})
+            </h3>
+            {accounts.map(({ name, index, address, status }) => {
+                const isImported =
+                    status === KeyfileImportAccountStatus.ALREADY_IMPORTED;
+                const AccountRow = index === null ? "div" : "label";
+
+                return (
+                    <AccountRow
+                        className="import-keyfile-wallet-modal__account"
+                        key={address}
+                    >
+                        {index !== null && (
+                            <input
+                                type="checkbox"
+                                disabled={isImported}
+                                checked={selectedIndexes.includes(index)}
+                                onChange={() => onToggle(index)}
+                            />
+                        )}
+                        <span className="import-keyfile-wallet-modal__account-details">
+                            <span className="import-keyfile-wallet-modal__account-name">
+                                {index === null ? name : `#${index} ${name}`}
+                            </span>
+                            <span
+                                className="import-keyfile-wallet-modal__account-address"
+                                title={address}
+                            >
+                                {address}
+                            </span>
+                        </span>
+                        {isImported && (
+                            <span className="import-keyfile-wallet-modal__badge">
+                                already imported
+                            </span>
+                        )}
+                    </AccountRow>
+                );
+            })}
+        </section>
+    );
+};
+
 const ImportKeyfileWalletModal = ({
     title,
     onPreview,
@@ -199,6 +265,10 @@ const ImportKeyfileWalletModal = ({
         setSelectedIndexes([]);
     };
 
+    const accounts = preview?.accounts ?? [];
+    const visibleAccounts = accounts.filter((account) => !account.hidden);
+    const hiddenAccounts = accounts.filter((account) => account.hidden);
+
     return (
         <div className="wallet-create-modal__overlay">
             <div className="wallet-create-modal__content">
@@ -286,62 +356,19 @@ const ImportKeyfileWalletModal = ({
                             </div>
                         )}
 
-                        <div className="wallet-create-modal__row">
-                            <label>
-                                {`Accounts of the ${WALLET_TYPE_LABEL[preview.walletType]} wallet`}
-                            </label>
-                            <div className="import-keyfile-wallet-modal__accounts">
-                                {preview.accounts.map(
-                                    ({
-                                        name,
-                                        index,
-                                        address,
-                                        status,
-                                    }: IKeyfileImportAccountPreview) => {
-                                        const isImported =
-                                            status ===
-                                            KeyfileImportAccountStatus.ALREADY_IMPORTED;
-
-                                        return (
-                                            <label
-                                                className="import-keyfile-wallet-modal__account"
-                                                key={address}
-                                            >
-                                                <input
-                                                    type="checkbox"
-                                                    disabled={
-                                                        isImported ||
-                                                        index === null
-                                                    }
-                                                    checked={
-                                                        index !== null &&
-                                                        selectedIndexes.includes(
-                                                            index,
-                                                        )
-                                                    }
-                                                    onChange={() =>
-                                                        index !== null &&
-                                                        toggleAccount(index)
-                                                    }
-                                                />
-                                                <span className="import-keyfile-wallet-modal__account-name">
-                                                    {index === null
-                                                        ? name
-                                                        : `#${index} ${name}`}
-                                                </span>
-                                                <span className="import-keyfile-wallet-modal__account-address">
-                                                    {address}
-                                                </span>
-                                                {isImported && (
-                                                    <span className="import-keyfile-wallet-modal__badge">
-                                                        already imported
-                                                    </span>
-                                                )}
-                                            </label>
-                                        );
-                                    },
-                                )}
-                            </div>
+                        <div className="import-keyfile-wallet-modal__accounts">
+                            <KeyfileAccountGroup
+                                title="Visible accounts"
+                                accounts={visibleAccounts}
+                                selectedIndexes={selectedIndexes}
+                                onToggle={toggleAccount}
+                            />
+                            <KeyfileAccountGroup
+                                title="Hidden accounts"
+                                accounts={hiddenAccounts}
+                                selectedIndexes={selectedIndexes}
+                                onToggle={toggleAccount}
+                            />
                         </div>
 
                         {localError && (
