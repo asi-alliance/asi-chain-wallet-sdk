@@ -212,6 +212,9 @@ so a wide balance sent as a string keeps its exact value. `AssetsService` uses i
 on the node's balance expression, and additionally rejects a value above
 `MAX_UINT256`, so an unparsable or out-of-range value becomes
 `BalanceUnavailableError` rather than a silently wrong `BigInt`.
+`HttpResponseParser` quotes non-canonical integer tokens in `ExprInt.data` and
+`ExprBigInt.data`, so a malformed balance such as `1.0` reaches this parser as a
+string and is rejected instead of becoming a safe integer `number`.
 
 `toAtomicAmount` handles negatives and thousands separators, validates format,
 truncates excess fractional digits, and pads to the allowed decimals. It throws
