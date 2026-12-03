@@ -71,18 +71,34 @@ const NetworkModal = ({
             ValidatorURL: ((formData.get("validatorUrl") as string) ?? "").trim(),
             ReadOnlyURL: ((formData.get("readOnlyUrl") as string) ?? "").trim(),
             IndexerURL: ((formData.get("indexerUrl") as string) ?? "").trim(),
+            BridgeBackendURL:
+                ((formData.get("bridgeBackendUrl") as string) ?? "").trim() ||
+                undefined,
+            ExplorerURL:
+                ((formData.get("explorerUrl") as string) ?? "").trim() ||
+                undefined,
+            FaucetURL:
+                ((formData.get("faucetUrl") as string) ?? "").trim() ||
+                undefined,
             nodeApiProfile: toNodeApiProfile(formData.get("nodeApiProfile")),
             nativeTokenDecimals: Number(nativeTokenDecimals),
             shardId: String(formData.get("shardId") ?? "").trim() || undefined,
         };
 
-        const urlFields: { label: string; value: string }[] = [
+        const urlFields: { label: string; value?: string }[] = [
             { label: "Validator URL", value: config.ValidatorURL },
             { label: "Read-only URL", value: config.ReadOnlyURL },
             { label: "Indexer URL", value: config.IndexerURL },
+            { label: "Bridge backend URL", value: config.BridgeBackendURL },
+            { label: "Explorer URL", value: config.ExplorerURL },
+            { label: "Faucet URL", value: config.FaucetURL },
         ];
 
         for (const { label, value } of urlFields) {
+            if (value === undefined) {
+                continue;
+            }
+
             const { isValid, error } = validateUrl(value);
 
             if (!isValid) {
@@ -205,6 +221,41 @@ const NetworkModal = ({
                             type="text"
                             autoComplete="off"
                             defaultValue={initialConfig?.IndexerURL ?? ""}
+                        />
+                    </div>
+
+                    <div className="network-modal__row">
+                        <label htmlFor="bridgeBackendUrl">
+                            Bridge backend URL (optional)
+                        </label>
+                        <input
+                            id="bridgeBackendUrl"
+                            name="bridgeBackendUrl"
+                            type="text"
+                            autoComplete="off"
+                            defaultValue={initialConfig?.BridgeBackendURL ?? ""}
+                        />
+                    </div>
+
+                    <div className="network-modal__row">
+                        <label htmlFor="explorerUrl">Explorer URL (optional)</label>
+                        <input
+                            id="explorerUrl"
+                            name="explorerUrl"
+                            type="text"
+                            autoComplete="off"
+                            defaultValue={initialConfig?.ExplorerURL ?? ""}
+                        />
+                    </div>
+
+                    <div className="network-modal__row">
+                        <label htmlFor="faucetUrl">Faucet URL (optional)</label>
+                        <input
+                            id="faucetUrl"
+                            name="faucetUrl"
+                            type="text"
+                            autoComplete="off"
+                            defaultValue={initialConfig?.FaucetURL ?? ""}
                         />
                     </div>
 

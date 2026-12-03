@@ -255,6 +255,11 @@ TestNet endpoints come from env too (`VITE_TESTNET_VALIDATOR_URL`,
 `VITE_TESTNET_READONLY_URL`, `VITE_TESTNET_INDEXER_URL`), like the other
 networks.
 
+Each built-in network also reads optional `BridgeBackendURL`, `ExplorerURL`, and
+`FaucetURL` values from environment variables. Their names use the network prefix
+followed by `BRIDGE_BACKEND_URL`, `EXPLORER_URL`, or `FAUCET_URL`, for example
+`VITE_TESTNET_BRIDGE_BACKEND_URL`. Missing or empty values leave the fields unset.
+
 `nativeTokenDecimals` is read per network the same way, through
 `toNativeTokenDecimals`:
 
@@ -496,8 +501,9 @@ transactions using `client.getTransactionsHistory(walletId, accountId, options)`
 Manages the SDK network list (custom-networks flow). Renders `sdk.networkRecords`
 as cards showing the network name, a `default`/`custom` badge, an `active` badge
 when the card id equals `sdk.currentNetwork?.id`, the Validator/Read-only/Indexer
-URLs, a **Node API** row with the raw `config.nodeApiProfile` value (`scala` /
-`rust`), and a **Decimals** row with `config.nativeTokenDecimals`. Actions per card: **Switch** (disabled for the active network), and
+URLs, the optional Bridge/Explorer/Faucet URLs, a **Node API** row with the raw
+`config.nodeApiProfile` value (`scala` / `rust`), and a **Decimals** row with
+`config.nativeTokenDecimals`. Actions per card: **Switch** (disabled for the active network), and
 — only for `custom` (`!isDefault`) networks — **Edit** and **Remove**. A header
 **Add network** button opens the create form. Everything is keyed by the stable
 `network.id`; the editable `name` is just data. Default networks cannot be edited
@@ -514,7 +520,8 @@ failed storage write) leaves the page as it was and is reported through `alert`.
 Removing a network that still has pending reservations, or changing its
 endpoints or node API profile (`isNetworkConnectionChanged`), asks for
 confirmation first, because the SDK drops those reservations. Changing only the
-decimals does not ask: the reservations keep their own precision and survive.
+decimals or service URLs does not ask: the reservations keep their own precision
+and survive.
 
 ### DeployPage (`pages/DeployPage/index.tsx`)
 
@@ -648,9 +655,11 @@ disabled.
 
 Add or edit a network. Collects `name` (editable in both modes), the node API
 profile, the native token decimals, and the Validator/Read-only/Indexer URLs.
-Only `name` is required locally; empty URLs are allowed (matching the
-placeholder default networks). **Native token decimals** is a number field from
-`0` to `MAX_NATIVE_TOKEN_DECIMALS` (18), prefilled with the network's value when
+It also collects optional Bridge backend, Explorer, and Faucet URLs. The form
+validates required endpoint URLs and any provided service URLs with the SDK's
+`validateUrl`. Empty optional fields are submitted as `undefined`, including when
+clearing a previously saved value. **Native token decimals** is a number field
+from `0` to `MAX_NATIVE_TOKEN_DECIMALS` (18), prefilled with the network's value when
 editing and with `NATIVE_TOKEN_DECIMALS_AMOUNT` (8) when adding; a value outside
 the range is reported through `toIntegerRangeError` before submit. On
 submit it emits an `INetworkModalPayload`; the page maps that to

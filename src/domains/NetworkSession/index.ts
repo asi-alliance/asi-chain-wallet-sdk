@@ -41,7 +41,7 @@ export default class NetworkSession {
             return false;
         }
 
-        if (!isRecord(status)) {
+        if (!isRecord(status) || Array.isArray(status)) {
             return false;
         }
 

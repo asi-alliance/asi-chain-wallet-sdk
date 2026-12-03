@@ -66,6 +66,18 @@ test("retries shard discovery after a failed status read even with cached fees",
     await assert.rejects(session.getSigningParameters(), /differs/);
 });
 
+test("retries shard discovery after the validator returns an array", async () => {
+    let status: unknown = { minPhloPrice: 1 };
+    const api = { getValidatorApiStatus: async () => status } as NodeApiAdapter;
+    const session = new NetworkSession(api, "blue");
+
+    await session.getPhloBounds();
+    status = [];
+    assert.equal((await session.getSigningParameters()).shardId, "blue");
+    status = { shardId: "green", minPhloPrice: 2 };
+    await assert.rejects(session.getSigningParameters(), /differs/);
+});
+
 test("checks an explicit shard after a fee-only response", async () => {
     let status: object = { minPhloPrice: 1 };
     const api = { getValidatorApiStatus: async () => status } as NodeApiAdapter;

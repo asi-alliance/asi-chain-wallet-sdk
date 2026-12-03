@@ -27,6 +27,7 @@ import {
 } from "@utils/guards";
 import { ASI_CHAIN_PREFIX, MAX_CLASSIC_PHLO_PRICE } from "@utils/constants";
 import {
+    NETWORK_SERVICE_URL_FIELDS,
     NETWORK_URL_FIELDS,
     type INetworkConfig,
     type INetworkRecordInput,
@@ -272,6 +273,20 @@ export const validateNetworkConfigUrls = (
         }
 
         if (allowEmpty && url.trim().length === 0) {
+            continue;
+        }
+
+        const { isValid, error } = validateUrl(url);
+
+        if (!isValid) {
+            return { isValid: false, error: `Invalid ${field}: ${error}` };
+        }
+    }
+
+    for (const field of NETWORK_SERVICE_URL_FIELDS) {
+        const url: string | undefined = config[field];
+
+        if (url === undefined) {
             continue;
         }
 

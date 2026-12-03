@@ -10,10 +10,12 @@ import {
     isRecord,
     isRecordWithMessage,
 } from "@utils/guards/primitives";
+import { isFieldCleared } from "@utils/validators/primitives";
 import {
     INetworkConfig,
     NETWORK_CONFIG_FIELDS,
     NETWORK_CONNECTION_FIELDS,
+    NETWORK_SERVICE_URL_FIELDS,
 } from "@domains/Network";
 import { TransactionType } from "@domains/Transaction";
 import { CorruptedDataError, CorruptedDataSource } from "@domains/CustomError";
@@ -411,7 +413,19 @@ const isNetworkFieldChanged = (
 export const isNetworkConfigChanged = (
     current: INetworkConfig,
     update?: Partial<INetworkConfig>,
-): boolean => isNetworkFieldChanged(NETWORK_CONFIG_FIELDS, current, update);
+): boolean => {
+    if (!update) {
+        return false;
+    }
+
+    return (
+        isNetworkFieldChanged(NETWORK_CONFIG_FIELDS, current, update) ||
+        NETWORK_SERVICE_URL_FIELDS.some(
+            (field: keyof INetworkConfig) =>
+                isFieldCleared(current, update, field),
+        )
+    );
+};
 
 export const isNetworkConnectionChanged = (
     current: INetworkConfig,

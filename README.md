@@ -147,6 +147,12 @@ older Rust nodes are not supported.
 node. Every network record the SDK returns has it set, so read it as
 `client.getCurrentNetwork().config.nativeTokenDecimals`.
 
+Each network can also specify `BridgeBackendURL`, `ExplorerURL`, and `FaucetURL`.
+These optional fields carry the base URLs for applications using the SDK. When
+provided, each must be a non-empty absolute HTTP(S) URL. Read them from
+`client.getCurrentNetwork().config`; custom network values are persisted with the
+network. Existing configurations and stored networks can omit them.
+
 ### Create Wallets
 
 ```typescript
@@ -819,6 +825,9 @@ npm install
 # VITE_DEVNET_VALIDATOR_URL=...
 # VITE_DEVNET_READONLY_URL=...
 # VITE_DEVNET_INDEXER_URL=...
+# VITE_DEVNET_BRIDGE_BACKEND_URL=...
+# VITE_DEVNET_EXPLORER_URL=...
+# VITE_DEVNET_FAUCET_URL=...
 # VITE_DEVNET_NODE_API_PROFILE=scala
 # VITE_DEVNET_SHARD_ID=root          # optional when the validator omits its shard
 # VITE_DEV_NODE_API_PROFILE=rust

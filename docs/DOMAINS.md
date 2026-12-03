@@ -1966,7 +1966,13 @@ interface INetworkEndpoints {
     IndexerURL: string;
 }
 
-interface INetworkConfig extends INetworkEndpoints {
+interface INetworkServiceUrls {
+    BridgeBackendURL?: string;
+    ExplorerURL?: string;
+    FaucetURL?: string;
+}
+
+interface INetworkConfig extends INetworkEndpoints, INetworkServiceUrls {
     nodeApiProfile: NodeApiProfile; // required: which node implementation this network runs
     shardId?: string;               // expected validator shard, if configured
     nativeTokenDecimals?: number;   // 0…18, defaults to 8; TODO(next-major): required
@@ -2020,8 +2026,9 @@ interface INetworkContextInput extends Omit<INetworkContext, "config"> {
 type TNetworkBusyListener = (networkId: NetworkId, isBusy: boolean) => void;
 
 const NETWORK_URL_FIELDS: (keyof INetworkEndpoints)[];   // allowlist used by URL validation
-const NETWORK_CONNECTION_FIELDS: (keyof INetworkConfig)[]; // URLs + nodeApiProfile
-const NETWORK_CONFIG_FIELDS: (keyof INetworkConfig)[];     // connection fields + nativeTokenDecimals
+const NETWORK_SERVICE_URL_FIELDS: (keyof INetworkServiceUrls)[];
+const NETWORK_CONNECTION_FIELDS: (keyof INetworkConfig)[]; // node/indexer URLs + nodeApiProfile
+const NETWORK_CONFIG_FIELDS: (keyof INetworkConfig)[];     // connection, precision and service URL fields
 ```
 
 Built-in networks come from the `TNetworksConfig` passed to `Client.create`
@@ -2033,6 +2040,15 @@ persisted via `CustomNetworksStorageRepository`.
 non-URL `nodeApiProfile` field would make validation reject it as an invalid URL.
 `NETWORK_URL_FIELDS` is derived from a `Record<keyof INetworkEndpoints, true>`
 map, so adding a fourth endpoint without updating the allowlist fails to compile.
+`NETWORK_SERVICE_URL_FIELDS` is derived from `INetworkServiceUrls` in the same
+way and lists the optional bridge backend, explorer, and faucet URLs.
+
+The service URLs are per-network metadata for SDK consumers. A provided value
+must be a non-empty absolute HTTP(S) URL. They can be omitted from built-in and
+custom configs, including custom networks stored before these fields existed.
+They are exposed through network records such as `Client.getCurrentNetwork()`
+and are persisted with custom networks. The bridge URL is a base URL; consumers
+construct their own API requests.
 
 `nodeApiProfile` is required on every network, built-in and custom alike: it
 decides which HTTP contract and which Rholang terms are used, and a silent
@@ -2063,9 +2079,10 @@ the previous types still compiles. An object of the output types built by hand
 It has no effect on network uniqueness or on reservation cleanup.
 
 `NETWORK_CONNECTION_FIELDS` are the fields that decide where and how the SDK
-talks to a node; `NETWORK_CONFIG_FIELDS` adds the precision. Network uniqueness
-compares all config fields, while clearing reservations on an update looks at
-the connection fields only (see `isNetworkConnectionChanged` in
+talks to a node; `NETWORK_CONFIG_FIELDS` adds the precision and optional service
+URLs. Network uniqueness compares the connection fields and precision. Clearing
+reservations on an update looks at the connection fields only (see
+`isNetworkConnectionChanged` in
 [UTILS.md](UTILS.md#network-config-comparison)).
 
 `INetworkContext` is a self-contained bundle of one network's identity, config,
@@ -2110,7 +2127,9 @@ that snapshot, so a missing precision and an explicit 8 are the same network.
 
 `initialize`/`add` validate URLs with `validateUrl` over `NETWORK_URL_FIELDS`
 (must be non-empty http/https for custom networks; built-in seed config may
-contain empty placeholder URLs), the profile with `validateNodeApiProfile`,
+contain empty placeholder URLs). Optional service URLs use the same validator
+when provided, and cannot be empty even in a built-in seed config. The profile is
+checked with `validateNodeApiProfile`,
 throwing `Invalid nodeApiProfile: …` on an unknown value, and the precision with
 `validateNativeTokenDecimals`. `update` validates whatever fields it receives; an
 absent `nodeApiProfile` or `nativeTokenDecimals` keeps the stored one, so a
