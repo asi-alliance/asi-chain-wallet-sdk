@@ -252,10 +252,13 @@ confirmation, a deploy verdict (`Rejected`, `Expired`, `Failed`) or expiry
 removes it and fires the matching callback. Any other poller failure (a polling
 error or the watch timeout) only stops the watcher and fires `onFailed` — the
 reservation and its expiration timer stay, so the deploy status being unknown
-keeps the funds locked until the reservation genuinely expires. The expiration
-timer is set through `setLongTimeout`, so an expiry further away than
-`MAX_TIMER_DELAY_MS` (about 24.8 days) does not fire early. Implements
-`IClosable` (see [ClosableDomain](DOMAINS.md#closabledomain-srcdomainsclosabledomainindexts)).
+keeps the funds locked until the reservation genuinely expires. On the `rust`
+profile the watch timeout is the reservation's remaining lifetime instead of
+the fixed `DEPLOY_STATUS_POLLING_TIMEOUT`, because a queued deploy can outlive
+the fixed timeout and still land. The expiration timer is set through
+`setLongTimeout`, so an expiry further away than `MAX_TIMER_DELAY_MS` (about
+24.8 days) does not fire early. Implements `IClosable` (see
+[ClosableDomain](DOMAINS.md#closabledomain-srcdomainsclosabledomainindexts)).
 
 It extends `ItemManager<ITransactionReservation>`, so the map, the filtered
 reads, and `clear` come from there instead of being reimplemented over a private
@@ -660,8 +663,10 @@ sorts the rest newest-first. `paginatePendingTransactions` serves the
 pending-only source and is a plain slice of that list.
 
 A pending row is not necessarily newer than every indexed one — a reservation
-lives up to `RESERVATION_EXPIRATION_TIME`, and the indexer keeps returning older
-history — so the requested page cannot be split between the two sources.
+lives up to its profile's reservation TTL (`RESERVATION_EXPIRATION_TIME` on
+`scala`, `DEPLOY_PENDING_EXPIRATION_TIME` on `rust`), and the indexer keeps
+returning older history — so the requested page cannot be split between the two
+sources.
 `createHistoryWindow` widens the indexer request instead: the executed offset is
 the caller's offset minus the pending count (floored at `0`) and the executed
 limit is the caller's limit plus the pending count, which guarantees the merged
@@ -1411,6 +1416,9 @@ interface IDeployWatchCallbacks {
 
 `IDeployWatchHandle = { cancel(): void; done: Promise<IDeployConfirmedResult> }`.
 Defaults: 5s interval, 180s timeout. Re-entrancy is guarded so ticks never overlap.
+`TransactionReservationsManager` overrides the timeout on the `rust` profile with
+the reservation's remaining lifetime, so a deploy that waits in the node's queue
+is still watched when the fixed 180s deadline would have passed.
 The timeout is a timer of its own (`setLongTimeout`), so it fires on time even
 while a status request is still outstanding, and a timeout above
 `MAX_TIMER_DELAY_MS` (about 24.8 days, or `Infinity`) does not fire early.

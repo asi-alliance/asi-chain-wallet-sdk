@@ -3,6 +3,7 @@ import { IClosable } from "@domains/ClosableDomain";
 import { DEPLOY_STATUS_POLLING_TIMEOUT } from "@config/index";
 import ApiClientManager from "@domains/ApiClientManager";
 import { NetworkId } from "@domains/Network";
+import { NodeApiProfile } from "@domains/NodeApiProfile";
 import { IDeployStatusResult } from "@domains/Deploy";
 import { DeployVerdictError } from "@domains/CustomError";
 import { ITransactionReservation } from "@domains/Transaction";
@@ -79,12 +80,7 @@ export default class TransactionReservationsManager
         this.onFailed = options.onFailed;
         this.onReleased = options.onReleased;
         this.watchCallbacks = options.watchCallbacks;
-        this.watchOptions = {
-            ...options.watchOptions,
-            timeoutMs:
-                options.watchOptions?.timeoutMs ??
-                DEPLOY_STATUS_POLLING_TIMEOUT,
-        };
+        this.watchOptions = { ...options.watchOptions };
 
         for (const reservation of reservations) {
             this.track(reservation.id, reservation);
@@ -245,14 +241,33 @@ export default class TransactionReservationsManager
         this.scheduleExpiration(reservation);
     }
 
+    private static getWatchTimeoutMs(
+        reservation: ITransactionReservation,
+        profile: NodeApiProfile,
+    ): number {
+        if (profile !== NodeApiProfile.RUST) {
+            return DEPLOY_STATUS_POLLING_TIMEOUT;
+        }
+
+        return Math.max(1, reservation.expirationTime - Date.now());
+    }
+
     private watch(reservation: ITransactionReservation): void {
         const { deployId } = reservation.details;
 
-        const poller: DeployStatusPoller = new DeployStatusPoller(
-            ApiClientManager.getInstance().createNetworkContext(
-                reservation.networkId,
-            ),
+        const context = ApiClientManager.getInstance().createNetworkContext(
+            reservation.networkId,
         );
+        const poller: DeployStatusPoller = new DeployStatusPoller(context);
+        const watchOptions: IDeployWatchOptions = {
+            ...this.watchOptions,
+            timeoutMs:
+                this.watchOptions?.timeoutMs ??
+                TransactionReservationsManager.getWatchTimeoutMs(
+                    reservation,
+                    context.api.getProfile(),
+                ),
+        };
 
         const handle: IDeployWatchHandle = poller.watch(
             deployId,
@@ -289,7 +304,7 @@ export default class TransactionReservationsManager
                     this.handleFailed(reservation, error);
                 },
             },
-            this.watchOptions,
+            watchOptions,
         );
 
         this.watchers.set(reservation.id, handle);

@@ -45,6 +45,12 @@ export const GasFee = {
 
 export const DEPLOY_STATUS_POLLING_TIMEOUT: number = 3 * 60 * 1000;
 export const RESERVATION_EXPIRATION_TIME: number = 5 * 60 * 1000;
+// A Rust node can hold an accepted deploy in its queue for longer than the
+// fixed watch timeout and reservation TTL. The queue drained for up to 27
+// minutes in the node's load tests, so a Rust reservation keeps its funds
+// until this deadline. Terminal verdicts and confirmation still release it
+// earlier, and the node's own validity window can close it sooner.
+export const DEPLOY_PENDING_EXPIRATION_TIME: number = 45 * 60 * 1000;
 export const DEFAULT_REQUEST_TIMEOUT: number = 30 * 1000;
 export const DEPLOY_VERDICT_REQUEST_TIMEOUT: number = 2 * 1000;
 
