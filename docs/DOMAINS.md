@@ -351,19 +351,34 @@ row wins once confirmed), and sorts newest first. The lower-level bricks stay
 unaware of reservations — `Account.getTransactionsHistory` and
 `AccountDataService.getTransactionHistory` return indexed transactions only.
 
-The pending side has two halves, and they do not come from the same adapter.
-**Outgoing** rows come from this wallet's own reservation adapter. **Incoming**
-rows come from the reservation adapters of _every_ open wallet: a reservation
-whose recipient is this account's address is a transfer that another local wallet
-has already submitted and this account is about to receive, so it is surfaced
-here as a pending `receive` before the indexer knows about it.
-`ReservationAdapterManager.getPendingTransactions` assembles both halves.
+The pending side now has local and remote parts. **Outgoing** local rows come
+from this wallet's own reservation adapter. **Incoming** local rows come from the
+reservation adapters of _every_ open wallet: a reservation whose recipient is
+this account's address is a transfer that another local wallet has already
+submitted and this account is about to receive, so it is surfaced here as a
+pending `receive` before the indexer knows about it.
+`ReservationAdapterManager.getPendingTransactions` assembles both local halves.
+
+On the **Rust** profile the indexer's `pending_deploys` collection is read as a
+second pending source, filtered by the account address or public key. It shows
+deploys submitted by another device or another client that are still in a
+validator buffer. The aggregation dedupes the two pending sources by deploy id;
+a local reservation wins because it carries the transfer recipient and amount.
+Indexer pending rows map to `type: "deploy"`: the indexer row exposes the
+deployer and term but not a decoded recipient or amount, so a pending transfer
+from another device is not rendered as `send`. The **Scala** profile keeps the
+local-only behaviour and does not query pending deploys. Indexer pending rows
+are a history view only: they do not lock funds and do not change
+`ReservationAdapter.getBalance`, which still subtracts local reservations only.
+`DeployStatusPoller` remains the confirmation and release signal; the indexer
+pending view does not replace per-deploy polling.
 
 A reservation is stored once, from the sender's side, and the `type` of the
-pending row is decided per reader: `TransactionReservationFabric.toPendingTransaction`
-compares the reservation's `from` with the address of the account reading it and
-yields `send` or `receive` accordingly. A self-transfer (`from` equal to `to`) is
-filtered out of the incoming half so it does not appear twice in one list.
+local pending row is decided per reader:
+`TransactionReservationFabric.toPendingTransaction` compares the reservation's
+`from` with the address of the account reading it and yields `send` or `receive`
+accordingly. A self-transfer (`from` equal to `to`) is filtered out of the
+incoming half so it does not appear twice in one list.
 
 ```ts
 type THistorySource = "pending" | "executed";
@@ -374,16 +389,26 @@ interface ITransactionsHistoryOptions {
 }
 ```
 
-`sources` narrows the merge to one side: `["pending"]` reads the reservation
-adapter only and never touches the indexer, `["executed"]` ignores pending rows.
+`sources` narrows the merge to one side: `["pending"]` reads local reservations
+and, on the Rust profile, the indexer pending deploys; `["executed"]` ignores
+pending rows and the pending endpoint.
+
+Reading history normally requires an open wallet because the account is resolved
+from it. A client created with `withInsensitiveCacheStorage` can also read
+history after `closeWallet`: the account address and public key come from the
+insensitive cache, so the Rust pending deploys remain visible while the
+reservation adapter is gone. Without that cache the call still refuses a closed
+wallet, and a cache miss falls back to the same error.
 
 `pagination` covers the merged history, not the indexed part alone. Pending and
 executed rows are interleaved by `timestamp`, so the page cannot be split
 between the two sources; instead
-`TransactionsHistoryAggregator.createHistoryWindow` widens the indexer request
-by the number of pending rows, and `mergeHistoryPage` cuts the requested page
-out of the merged result. Without a reservation adapter, or with no pending rows
-for the current network, the pagination goes to the indexer untouched.
+`TransactionsHistoryAggregator.createHistoryWindow` widens the executed indexer
+request by the number of pending rows, and `mergeHistoryPage` cuts the requested
+page out of the merged result. The pending indexer request is capped at
+`offset + limit` rows (from the start of that collection) when a limit is given,
+which is enough to fill the page after the local rows are merged; without a
+limit it reads the whole pending collection and slices locally.
 
 **Known limitation**
 ([#178](https://github.com/asi-alliance/asi-chain-wallet-sdk/issues/178)): only
@@ -1110,16 +1135,20 @@ setPrimaryAsset(id: string): void
 update(options: TEditableAccountOptions): void   // { name? }
 getBalance(): Promise<IBalanceData>
 getTransactionsHistory(networkId?: NetworkId, pagination?: Pagination): Promise<Transaction[]>
+getPendingDeployTransactions(networkId?: NetworkId, pagination?: Pagination): Promise<Transaction[]>
 ```
 
-`getBalance` and `getTransactionsHistory` read through
-`ApiServiceRegistry.getInstance()`. `getTransactionsHistory` passes both the
-address and the account's public key (`encodeBase16(getPublicKey())`) to
+`getBalance`, `getTransactionsHistory` and `getPendingDeployTransactions` read
+through `ApiServiceRegistry.getInstance()`. `getTransactionsHistory` passes both
+the address and the account's public key (`encodeBase16(getPublicKey())`) to
 `AccountDataService`, so the result combines the account's **transfers** (matched
 by address) and its **deployments** (matched by deployer public key),
 de-duplicated by deploy id and sorted newest-first. `pagination` is forwarded to
 the indexer as is, so it carries the paging limitation described under
 [GraphqlParser](SERVICES.md#known-limitation-offset-and-limit-are-applied-twice).
+`getPendingDeployTransactions` reads the Rust indexer pending deploys with the
+same address and public key and maps them to pending `Transaction` rows; the
+Scala profile returns an empty list because it has no pending-deploys source.
 Associated record shape:
 `IAccountRecord = { id, signerId, name, index }`.
 
@@ -2409,6 +2438,7 @@ abstract class NodeApiAdapter {
     getValidatorStatus(): Promise<unknown>
     getValidatorApiStatus(): Promise<unknown>                    // GET /api/status of the validator, read by NetworkSession
     getTransactionHistory(address, publicKey, pagination?): Promise<TransactionHistoryQueryData>
+    getPendingDeploys(address, publicKey, pagination?): Promise<PendingDeploysQueryData | undefined> // base: undefined
 
     // override points
     protected getExploreDeployClient(): IExploratoryDeployClient // base: clients.observer
@@ -2420,6 +2450,10 @@ abstract class NodeApiAdapter {
 `getDeployStatus` reads the deploy from the observer: no `blockHash` is
 `DEPLOYING`, a deploy in a block is mapped by `getIncludedDeployStatus`, and a
 failed request is `CHECK_ERROR` with a readable `errorMessage`.
+
+`getPendingDeploys` is the profile gate for the indexer pending collection: the
+base implementation resolves `undefined` and leaves Scala behaviour unchanged,
+while `RustNodeApiAdapter` forwards to `IndexerClient.getPendingDeploys`.
 
 The request members perform one request and return the node's response
 untouched. Response interpretation stays in the services — `DeployService` reads
@@ -2682,16 +2716,21 @@ clients do not know that one profile sends a raw term string and another sends
 
 ### IndexerClient (`src/domains/IndexerClient/index.ts`)
 
-GraphQL client for transaction history.
+GraphQL client for transaction history and pending deploys.
 
 ```ts
 getTransactionHistory(address: string, publicKey: string, pagination?: Pagination): Promise<TransactionHistoryQueryData>
+getPendingDeploys(address: string, publicKey: string, pagination?: Pagination): Promise<PendingDeploysQueryData>
 ```
 
 `publicKey` matches the account's **deployments** while `address` matches its
 **transfers**; the query and the mapping of both collections belong to
 [GraphqlParser](SERVICES.md#graphqlparser-srcservicesgraphqlparser), which is
 also where the paging limitation of that query is documented.
+
+`getPendingDeploys` reads the indexer `pending_deploys` collection filtered by
+the same address and public key, ordered by deploy timestamp. The Rust adapter
+calls it; the Scala adapter never does.
 
 ---
 
@@ -2714,7 +2753,7 @@ interface Transaction {
     contractCode?: string;
     networkId: NetworkId;
     detectedBy?: TransactionDetectedBy; // "balance_change" | "manual" | "auto"
-    nativeTokenDecimals?: number;       // set on pending rows: the reservation's precision
+    nativeTokenDecimals?: number;       // set on local reservation rows: the reservation's precision
 }
 ```
 
@@ -2825,7 +2864,8 @@ a malformed reservation. See
 Bridges a wallet to the encrypted reservation store and the in-memory
 `TransactionReservationsManager`. Reservations represent funds temporarily locked
 by a pending transfer or deploy, so the _available_ balance excludes them, and
-they double as the only local source of pending transactions.
+they double as the local source of pending transactions; on the Rust profile the
+history also merges the indexer's pending deploys.
 
 ```ts
 ReservationAdapter.create(wallet, passwordProvider?, options?: IReservationAdapterOptions): Promise<ReservationAdapter>

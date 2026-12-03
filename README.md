@@ -60,7 +60,7 @@ ASI Chain Wallet SDK is a modular TypeScript library designed to simplify wallet
 - **Per-Network Token Precision** - Each network declares its native token decimals (8 by default, up to 18), and balances, transfers, reservations, and conversions follow the precision of their network, via [Network](docs/DOMAINS.md#network-srcdomainsnetworkindexts)
 - **Exact Wide Amounts** - Amounts, balances, and phlo prices up to `2^256 - 1` are handled as `bigint` and exact decimal strings, never rounded through `Number`, via [amount conversion](docs/UTILS.md#amount-conversion)
 - **Node Minimum Phlo Price** - Deploys and transfers are signed and reserved with the minimum phlo price the node of the selected network reports, read once per network, and a lower explicit price is refused before signing; an explicit phlo limit above the maximum the node reports is refused the same way, via [NetworkSession](docs/DOMAINS.md#networksession-srcdomainsnetworksessionindexts)
-- **Transaction History** - Indexed transfer history through a GraphQL anti-corruption layer via [AccountDataService](docs/SERVICES.md)
+- **Transaction History** - Indexed history plus local reservations and, on the Rust profile, the indexer's pending deploys, merged into one timeline through a GraphQL anti-corruption layer via [AccountDataService](docs/SERVICES.md)
 
 ---
 

@@ -3,6 +3,7 @@ import { Pagination } from "./queryOptions";
 import { Transaction } from "@domains/Transaction";
 import {
     mapRawDeploymentToTransaction,
+    mapRawPendingDeployToTransaction,
     mapRawTransferToTransaction,
 } from "./mapper";
 
@@ -14,6 +15,10 @@ interface GraphqlEnvelope<TData> {
 export interface TransactionHistoryQueryData {
     transfers?: RawTransfer[];
     deployments?: RawDeployment[];
+}
+
+export interface PendingDeploysQueryData {
+    pending_deploys?: RawPendingDeploy[];
 }
 
 export interface RawTransfer {
@@ -36,6 +41,13 @@ export interface RawDeployment {
     block?: {
         block_hash?: string;
     };
+}
+
+export interface RawPendingDeploy {
+    sig: string;
+    deployer?: string;
+    term?: string;
+    timestamp?: number | string;
 }
 
 const TRANSACTION_HISTORY_QUERY = `
@@ -83,6 +95,32 @@ query GetTransactionHistory(
 }
 `;
 
+const PENDING_DEPLOYS_QUERY = `
+query GetPendingDeploys(
+  $address: String!
+  $publicKey: String!
+  $offset: Int!
+  $limit: Int
+) {
+  pending_deploys(
+    where: {
+      _or: [
+        { deployer: { _eq: $publicKey } }
+        { deployer_address: { _eq: $address } }
+      ]
+    }
+    order_by: { timestamp: desc }
+    offset: $offset
+    limit: $limit
+  ) {
+    sig
+    deployer
+    term
+    timestamp
+  }
+}
+`;
+
 /**
  * Access to indexer GraphQL API.
  */
@@ -115,6 +153,30 @@ export class GraphqlParser {
 
         return {
             query: TRANSACTION_HISTORY_QUERY,
+            variables,
+        };
+    }
+
+    public static createPendingDeploysRequest(
+        address: string,
+        publicKey: string,
+        pagination: Pagination = {},
+    ): {
+        query: string;
+        variables: Record<string, number | string | undefined>;
+    } {
+        const variables: Record<string, number | string | undefined> = {
+            address: address.trim(),
+            publicKey: publicKey.trim(),
+            offset: pagination.offset ?? 0,
+        };
+
+        if (pagination.limit !== undefined) {
+            variables.limit = pagination.limit;
+        }
+
+        return {
+            query: PENDING_DEPLOYS_QUERY,
             variables,
         };
     }
@@ -164,6 +226,31 @@ export class GraphqlParser {
                         blockHash: deployment.blockHash,
                     });
                 }
+            });
+
+        return Array.from(transactionsById.values()).sort(
+            (first: Transaction, second: Transaction) =>
+                second.timestamp.getTime() - first.timestamp.getTime(),
+        );
+    }
+
+    public static mapPendingDeploys(
+        data: PendingDeploysQueryData | undefined,
+        networkId: NetworkId,
+    ): Transaction[] {
+        if (!data) {
+            return [];
+        }
+
+        const transactionsById: Map<string, Transaction> = new Map();
+
+        (data.pending_deploys ?? [])
+            .map((deployment: RawPendingDeploy) =>
+                mapRawPendingDeployToTransaction(deployment, { networkId }),
+            )
+            .filter(this.isDefined)
+            .forEach((transaction: Transaction) => {
+                transactionsById.set(transaction.id, transaction);
             });
 
         return Array.from(transactionsById.values()).sort(

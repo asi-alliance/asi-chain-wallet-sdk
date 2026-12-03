@@ -1,5 +1,5 @@
 import { NetworkId } from "@domains/Network";
-import { RawDeployment, RawTransfer } from ".";
+import { RawDeployment, RawPendingDeploy, RawTransfer } from ".";
 import { Transaction } from "@domains/Transaction";
 import { resolveTransferType } from "@utils/functions";
 import { DECIMAL_REGEX } from "@utils/constants";
@@ -57,6 +57,30 @@ export function mapRawDeploymentToTransaction(
         deployId: deployment.deploy_id,
         blockHash: deployment.block?.block_hash,
         status: "completed",
+        networkId: context.networkId,
+        detectedBy: "auto",
+    };
+}
+
+export function mapRawPendingDeployToTransaction(
+    deployment: RawPendingDeploy,
+    context: RawDeploymentMappingContext,
+): Transaction | undefined {
+    const id = deployment.sig?.trim();
+    const from = deployment.deployer?.trim();
+
+    if (!id || !from) {
+        return undefined;
+    }
+
+    return {
+        id,
+        timestamp: toDate(deployment.timestamp),
+        type: "deploy",
+        from,
+        deployId: id,
+        status: "pending",
+        contractCode: deployment.term?.trim() ? deployment.term : undefined,
         networkId: context.networkId,
         detectedBy: "auto",
     };
