@@ -284,6 +284,11 @@ the precision, so two networks that differ only in decimals are distinct. It
 does not compare the optional service URLs, so those URLs alone do not make a
 network distinct.
 
+The optional `shardId` also participates in config change detection.
+Setting it to `undefined` explicitly clears the signing shard. Omitting it
+keeps the current value. The shard setting has no effect on network
+uniqueness or reservation cleanup.
+
 ### Error messages
 
 ```ts

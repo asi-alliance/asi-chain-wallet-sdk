@@ -10,6 +10,7 @@ import {
     ensureValid,
     generateRandomId,
     validateNativeTokenDecimals,
+    validateNetworkShardId,
     validateNetworkConfigUrls,
     validateNetworkUniqueness,
     validateNodeApiProfile,
@@ -35,8 +36,12 @@ const otherNetworks = (
 
 export const createNetworkConfigSnapshot = (
     config: INetworkConfig,
-): IResolvedNetworkConfig =>
-    Object.freeze({
+): IResolvedNetworkConfig => {
+    ensureValid(validateNetworkShardId(config.shardId), {
+        context: "createNetworkConfigSnapshot",
+    });
+
+    return Object.freeze({
         ...config,
         // TODO: drop the 8-decimal fallback once Dev and DevNet both run the
         // Rust node with 18 decimals and every network config sets
@@ -44,6 +49,7 @@ export const createNetworkConfigSnapshot = (
         nativeTokenDecimals:
             config.nativeTokenDecimals ?? NATIVE_TOKEN_DECIMALS_AMOUNT,
     });
+};
 
 export const createNetworkRecord = ({
     name,

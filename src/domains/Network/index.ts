@@ -20,6 +20,8 @@ export interface INetworkServiceUrls {
 
 export interface INetworkConfig extends INetworkEndpoints, INetworkServiceUrls {
     nodeApiProfile: NodeApiProfile;
+    /** Optional expected signing shard. Defaults to the validator's advertised shard. */
+    shardId?: string;
     // TODO(next-major): make nativeTokenDecimals required like nodeApiProfile
     // and migrate stored custom networks that were saved without it.
     nativeTokenDecimals?: number;
@@ -105,6 +107,7 @@ export const NETWORK_CONNECTION_FIELDS: (keyof INetworkConfig)[] = [
 
 export const NETWORK_CONFIG_FIELDS: (keyof INetworkConfig)[] = [
     ...NETWORK_CONNECTION_FIELDS,
+    "shardId",
     "nativeTokenDecimals",
     ...NETWORK_SERVICE_URL_FIELDS,
 ];

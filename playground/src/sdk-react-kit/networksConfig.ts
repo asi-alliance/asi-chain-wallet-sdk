@@ -12,6 +12,7 @@ export const NETWORKS_CONFIG: TNetworksConfig = {
         ExplorerURL: env.VITE_DEVNET_EXPLORER_URL || undefined,
         FaucetURL: env.VITE_DEVNET_FAUCET_URL || undefined,
         nodeApiProfile: toNodeApiProfile(env.VITE_DEVNET_NODE_API_PROFILE),
+        shardId: env.VITE_DEVNET_SHARD_ID?.trim() || undefined,
         nativeTokenDecimals: toNativeTokenDecimals(
             env.VITE_DEVNET_NATIVE_TOKEN_DECIMALS,
         ),
@@ -24,6 +25,7 @@ export const NETWORKS_CONFIG: TNetworksConfig = {
         ExplorerURL: env.VITE_DEV_EXPLORER_URL || undefined,
         FaucetURL: env.VITE_DEV_FAUCET_URL || undefined,
         nodeApiProfile: toNodeApiProfile(env.VITE_DEV_NODE_API_PROFILE),
+        shardId: env.VITE_DEV_SHARD_ID?.trim() || undefined,
         nativeTokenDecimals: toNativeTokenDecimals(
             env.VITE_DEV_NATIVE_TOKEN_DECIMALS,
         ),
@@ -38,6 +40,7 @@ export const NETWORKS_CONFIG: TNetworksConfig = {
         nodeApiProfile: toNodeApiProfile(
             env.VITE_ALEXANDERNET_NODE_API_PROFILE,
         ),
+        shardId: env.VITE_ALEXANDERNET_SHARD_ID?.trim() || undefined,
         nativeTokenDecimals: toNativeTokenDecimals(
             env.VITE_ALEXANDERNET_NATIVE_TOKEN_DECIMALS,
         ),
@@ -50,6 +53,7 @@ export const NETWORKS_CONFIG: TNetworksConfig = {
         ExplorerURL: env.VITE_MAINNET_EXPLORER_URL || undefined,
         FaucetURL: env.VITE_MAINNET_FAUCET_URL || undefined,
         nodeApiProfile: toNodeApiProfile(env.VITE_MAINNET_NODE_API_PROFILE),
+        shardId: env.VITE_MAINNET_SHARD_ID?.trim() || undefined,
         nativeTokenDecimals: toNativeTokenDecimals(
             env.VITE_MAINNET_NATIVE_TOKEN_DECIMALS,
         ),
@@ -62,6 +66,7 @@ export const NETWORKS_CONFIG: TNetworksConfig = {
         ExplorerURL: env.VITE_TESTNET_EXPLORER_URL || undefined,
         FaucetURL: env.VITE_TESTNET_FAUCET_URL || undefined,
         nodeApiProfile: toNodeApiProfile(env.VITE_TESTNET_NODE_API_PROFILE),
+        shardId: env.VITE_TESTNET_SHARD_ID?.trim() || undefined,
         nativeTokenDecimals: toNativeTokenDecimals(
             env.VITE_TESTNET_NATIVE_TOKEN_DECIMALS,
         ),

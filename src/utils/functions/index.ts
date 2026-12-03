@@ -403,7 +403,10 @@ const isNetworkFieldChanged = (
 
     return fields.some(
         (field: keyof INetworkConfig) =>
-            update[field] !== undefined && update[field] !== current[field],
+            update[field] !== current[field] &&
+            (update[field] !== undefined ||
+                (field === "shardId" &&
+                    Object.prototype.hasOwnProperty.call(update, field))),
     );
 };
 
