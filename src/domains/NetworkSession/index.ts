@@ -44,6 +44,10 @@ export default class NetworkSession {
         }
 
         if (typeof status.shardId === "string" && status.shardId.trim()) {
+            const expected = this.configuredShard ?? this.shardId;
+            if (expected !== undefined && expected !== status.shardId) {
+                throw new Error("Validator shard differs from the selected network");
+            }
             this.shardId = status.shardId;
         }
 

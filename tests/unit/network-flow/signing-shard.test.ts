@@ -37,3 +37,17 @@ test("accepts a configured shard for older nodes and rejects a conflicting node"
     status = { minPhloPrice: 1, shardId: "other" };
     await assert.rejects(new NetworkSession(api, "named").getSigningParameters(), /differs/);
 });
+
+test("a fee refresh cannot replace a discovered shard or cache a foreign fee", async () => {
+    let status: object = { shardId: "blue" };
+    const api = { getValidatorApiStatus: async () => status } as NodeApiAdapter;
+    const session = new NetworkSession(api);
+    assert.equal((await session.getSigningParameters()).shardId, "blue");
+    status = { shardId: "green", minPhloPrice: 99 };
+    await assert.rejects(session.getSigningParameters(), /differs/);
+    await assert.rejects(session.getPhloBounds(), /differs/);
+    status = { shardId: "blue", minPhloPrice: 7 };
+    const recovered = await session.getSigningParameters();
+    assert.equal(recovered.shardId, "blue");
+    assert.equal(recovered.minPhloPrice, 7n);
+});
