@@ -14,6 +14,8 @@ export interface INetworkEndpoints {
 
 export interface INetworkConfig extends INetworkEndpoints {
     nodeApiProfile: NodeApiProfile;
+    /** Optional expected signing shard. Defaults to the validator's advertised shard. */
+    shardId?: string;
     // TODO(next-major): make nativeTokenDecimals required like nodeApiProfile
     // and migrate stored custom networks that were saved without it.
     nativeTokenDecimals?: number;

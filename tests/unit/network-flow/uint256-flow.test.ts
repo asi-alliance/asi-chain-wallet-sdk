@@ -362,6 +362,30 @@ test("wide balances stay exact and malformed balances never become zero", async 
     assert.equal(zeroBalance, 0n);
 });
 
+test("transfers and deploys share the discovered shard until the network switches", async () => {
+    const network = await client.addNetwork("discovery", {
+        ...node.config,
+        IndexerURL: node.config.IndexerURL + "/discovery",
+        shardId: undefined,
+    });
+    client.setNetwork(network.id);
+    const { account, request } = await createFundedWallet();
+    const reads = countStatusRequests();
+    node.setStatusResponse({ shardId: "first", minPhloPrice: 1 });
+    await client.transfer({ ...request, to: account.getAddress(), amount: TRANSFER_AMOUNT });
+    assert.equal(getLastSubmittedDeploy().data.shardId, "first");
+    node.setStatusResponse({ shardId: "second", minPhloPrice: 1 });
+    await client.deploy({ ...request, term: DEPLOY_TERM });
+    assert.equal(getLastSubmittedDeploy().data.shardId, "first");
+    assert.equal(countStatusRequests() - reads, 1);
+    client.setNetwork(WIDE_NETWORK);
+    client.setNetwork(network.id);
+    await client.deploy({ ...request, term: DEPLOY_TERM });
+    assert.equal(getLastSubmittedDeploy().data.shardId, "second");
+    await assert.rejects(client.signDeploy({ ...request, term: DEPLOY_TERM, shardId: "first" }), /differs/);
+    assert.equal(countStatusRequests() - reads, 2);
+});
+
 test("operations without a phlo price sign and reserve the node minimum read once", async () => {
     console.log("\n=== NODE MINIMUM PHLO PRICE ===");
 

@@ -9,12 +9,13 @@ export interface INodePhloBounds {
 
 export default class NetworkSession {
     private readonly api: NodeApiAdapter;
+    private shardId?: string;
 
     private minPhloPrice: bigint | null = null;
     private maxPhloLimit: bigint | null = null;
     private statusRequest: Promise<void> | null = null;
 
-    constructor(api: NodeApiAdapter) {
+    constructor(api: NodeApiAdapter, private readonly configuredShard?: string) {
         this.api = api;
     }
 
@@ -42,6 +43,10 @@ export default class NetworkSession {
             return;
         }
 
+        if (typeof status.shardId === "string" && status.shardId.trim()) {
+            this.shardId = status.shardId;
+        }
+
         if (
             isUint256(status.maxPhloLimit) &&
             BigInt(status.maxPhloLimit) > 0n
@@ -54,11 +59,7 @@ export default class NetworkSession {
         }
     }
 
-    public async getPhloBounds(): Promise<INodePhloBounds> {
-        if (this.minPhloPrice !== null) {
-            return this.getKnownPhloBounds();
-        }
-
+    private async loadStatus(): Promise<void> {
         if (!this.statusRequest) {
             this.statusRequest = this.readStatus().finally(() => {
                 this.statusRequest = null;
@@ -66,7 +67,31 @@ export default class NetworkSession {
         }
 
         await this.statusRequest;
+    }
 
+    public async getSigningParameters(requestedShard?: string) {
+        if (requestedShard !== undefined && !requestedShard.trim()) {
+            throw new Error("Shard id must not be empty");
+        }
+        if (this.minPhloPrice === null ||
+            (this.shardId === undefined && requestedShard === undefined && this.configuredShard === undefined)) {
+            await this.loadStatus();
+        }
+        const shardId = requestedShard ?? this.configuredShard ?? this.shardId;
+        if (typeof shardId !== "string" || !shardId.trim()) {
+            throw new Error("Missing signing shard: configure shardId or check validator status");
+        }
+        if ((this.shardId !== undefined && this.shardId !== shardId) ||
+            (this.configuredShard !== undefined && this.configuredShard !== shardId)) {
+            throw new Error("Signing shard differs from the selected network");
+        }
+        return { ...this.getKnownPhloBounds(), shardId };
+    }
+
+    public async getPhloBounds(): Promise<INodePhloBounds> {
+        if (this.minPhloPrice === null) {
+            await this.loadStatus();
+        }
         return this.getKnownPhloBounds();
     }
 

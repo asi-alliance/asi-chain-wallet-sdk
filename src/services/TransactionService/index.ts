@@ -20,7 +20,6 @@ import Signer, { TSigningContext, WalletTypes } from "@domains/Signer";
 import DeployService from "@services/DeployService";
 import BlockService from "@services/BlockService";
 import NodeApiAdapter from "@domains/NodeApiAdapter";
-import type { INodePhloBounds } from "@domains/NetworkSession";
 import { createDeployPhlo, IDeployPhlo } from "@fabrics/deployPhlo";
 
 const { blake2bHex } = blakejs;
@@ -90,8 +89,8 @@ export default class TransactionService {
         passwordProvider,
     }: IDeployPayload): Promise<SignedResult> {
         const api: NodeApiAdapter = this.nodeApiProvider.getApi();
-        const { minPhloPrice, maxPhloLimit }: INodePhloBounds =
-            await this.nodeApiProvider.getNetworkSession().getPhloBounds();
+        const { minPhloPrice, maxPhloLimit, shardId: signingShard } =
+            await this.nodeApiProvider.getNetworkSession().getSigningParameters(shardId);
 
         ensureValid(
             validateDeployPayload(
@@ -134,7 +133,7 @@ export default class TransactionService {
             phloPrice: api.toDeployPhloPrice(deployPhlo.phloPrice),
             validAfterBlockNumber: latestBlockNumber - 1,
             timestamp: Date.now(),
-            shardId: shardId ?? "root",
+            shardId: signingShard,
         };
 
         const serialized: Uint8Array = api.serializeDeployData(deployData);
