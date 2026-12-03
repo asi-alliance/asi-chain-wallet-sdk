@@ -23,6 +23,21 @@ export default class ObserverClient extends BaseHttpClient {
         return this.get(`/api/deploy/${deployHash}`);
     }
 
+    public getDeployFinalization(deployHash: string) {
+        return this.get<{ state: string; latest_block_hash?: string }>(
+            `/api/deploy-finalization-status/${deployHash}`,
+        );
+    }
+
+    public getDeployExecution(deployHash: string) {
+        return this.get<{
+            deployId: string;
+            status: string;
+            blockHash?: string;
+            receipt?: { outcome: string };
+        }>(`/api/deploy/offered/${deployHash}/receipt`);
+    }
+
     public getBlock(blockHash: string): Promise<IBlockDto> {
         return this.get(`/api/block/${blockHash}`);
     }

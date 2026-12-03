@@ -1,9 +1,5 @@
-import { FIXED_FEE_REV } from "@services/OwnerOffer";
-
 export const NATIVE_TOKEN_DECIMALS_AMOUNT: number = 8;
 
-// A transfer to a new address costs 683,747 phlo on the cost-accounted node.
-// export const DEFAULT_PHLO_LIMIT: number = 500000;
 export const DEFAULT_PHLO_LIMIT: number = 765000;
 export const DEFAULT_PHLO_PRICE: number = 1;
 
@@ -59,7 +55,7 @@ export const TRANSACTIONS_CSV_HEADERS: string[] = [
 
 export const GasFee = {
     MIN: 170000n,
-    MAX: BigInt(DEFAULT_PHLO_LIMIT) * BigInt(DEFAULT_PHLO_PRICE) + BigInt(FIXED_FEE_REV),
+    MAX: BigInt(DEFAULT_PHLO_LIMIT) * BigInt(DEFAULT_PHLO_PRICE),
 };
 
 export const DEPLOY_STATUS_POLLING_TIMEOUT: number = 3 * 60 * 1000;

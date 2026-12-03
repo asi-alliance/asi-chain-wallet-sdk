@@ -4,9 +4,11 @@ import { AddressInfo } from "node:net";
 import { INetworkConfig, NetworkName, TNetworksConfig } from "@domains/Network";
 import { NodeApiProfile } from "@domains/NodeApiProfile";
 import { SignedResult } from "@services/Signer";
-import { envelopeSigningHashOf, hex } from "../deploy-flow/offered-deploy-reader";
+import { verify } from "@noble/secp256k1";
+import blakejs from "blakejs";
+import SignerService from "@services/Signer";
 
-type SubmittedOffer = Pick<SignedResult, "deployDataProtoBase64" | "deployId">;
+type SubmittedOffer = Pick<SignedResult, "data" | "signature" | "deployer" | "sigAlgorithm" | "deployId">;
 
 export const FAKE_NETWORK: NetworkName = "FakeTestNet";
 
@@ -84,10 +86,15 @@ export const startFakeNode = async (): Promise<IFakeNode> => {
     ): Promise<void> => {
         const body: string = await readBody(request);
         const deploy: SubmittedOffer = JSON.parse(body) as SubmittedOffer;
-        const decoded = envelopeSigningHashOf(
-            new Uint8Array(Buffer.from(deploy.deployDataProtoBase64, "base64")),
+        const hash = blakejs.blake2b(
+            SignerService.deployDataProtobufSerialize(deploy.data), undefined, 32,
         );
-        deploy.deployId = hex(decoded.deploy.deployId);
+        if (!verify(deploy.signature, hash, deploy.deployer)) {
+            response.writeHead(400);
+            response.end("Invalid signature");
+            return;
+        }
+        deploy.deployId = deploy.signature;
 
         submittedDeploys.push(deploy);
 
@@ -120,7 +127,7 @@ export const startFakeNode = async (): Promise<IFakeNode> => {
     ): Promise<void> => {
         const url: string = request.url ?? "";
 
-        if (url === "/api/deploy/offered" && request.method === "POST") {
+        if (url === "/api/deploy" && request.method === "POST") {
             await respondToSubmit(request, response);
 
             return;

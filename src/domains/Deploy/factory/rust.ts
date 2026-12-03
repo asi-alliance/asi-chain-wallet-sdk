@@ -3,79 +3,45 @@ import { escapeRholangString } from "./index";
 
 export const createRustCheckBalanceDeploy = (address: Address): string => {
     const escapedAddress = escapeRholangString(address);
-
-    return `
-    new return, rl(\`rho:registry:lookup\`), systemVaultCh, vaultCh, balanceCh in {
-            rl!(\`rho:vault:system\`, *systemVaultCh) |
-            for (@(_, SystemVault) <- systemVaultCh) {
-                @SystemVault!("findOrCreate", "${escapedAddress}", *vaultCh) |
-                for (@either <- vaultCh) {
-                    match either {
-                        (true, vault) => {
-                            @vault!("balance", *balanceCh) |
-                            for (@balance <- balanceCh) {
-                                return!(balance)
-                            }
-                        }
-                        (false, errorMsg) => {
-                            return!(errorMsg)
-                        }
-                    }
-                }
+    return `new return, wallet(\`rho:rev:wallet\`), balanceCh in {
+        wallet!("balance", "${escapedAddress}", *balanceCh) |
+        for (@result <- balanceCh) {
+            match result {
+                (true, balance) => return!(balance)
+                (false, reason) => return!(reason)
             }
         }
-    `;
+    }`;
 };
 
 export const createRustTransferDeploy = (
     fromAddress: Address,
     toAddress: Address,
     amount: bigint,
-) => {
+): string => {
     if (amount <= 0n) {
         throw new Error("Transfer amount must be greater than zero");
     }
-
-    const escapedFromAddress = escapeRholangString(fromAddress);
-    const escapedToAddress = escapeRholangString(toAddress);
-    const amountString: string = amount.toString();
-
-    return `
-        new
-            deployerId(\`rho:system:deployerId\`),
-            stdout(\`rho:io:stdout\`),
-             rl(\`rho:registry:lookup\`),
-            systemVaultCh,
-            vaultCh,
-            toVaultCh,
-            systemVaultKeyCh,
-            resultCh
-        in {
-            rl!(\`rho:vault:system\`, *systemVaultCh) |
-            for (@(_, SystemVault) <- systemVaultCh) {
-            @SystemVault!("findOrCreate", "${escapedFromAddress}", *vaultCh) |
-            @SystemVault!("findOrCreate", "${escapedToAddress}", *toVaultCh) |
-            @SystemVault!("deployerAuthKey", *deployerId, *systemVaultKeyCh) |
-            for (@(true, vault) <- vaultCh; key <- systemVaultKeyCh; @(true, toVault) <- toVaultCh) {
-                @vault!("transfer", "${escapedToAddress}", ${amountString}, *key, *resultCh) |
-                for (@result <- resultCh) {
-                match result {
-                    (true, Nil) => {
-                    stdout!(("Transfer successful:", ${amountString}, "tokens"))
-                    }
-                    (false, reason) => {
-                    stdout!(("Transfer failed:", reason))
-                    }
-                }
-                }
-            } |
-            for (@(false, errorMsg) <- vaultCh) {
-                stdout!(("Sender vault error:", errorMsg))
-            } |
-            for (@(false, errorMsg) <- toVaultCh) {
-                stdout!(("Destination vault error:", errorMsg))
-            }
+    if (amount > (1n << 63n) - 1n) {
+        throw new Error("Native transfer amount exceeds i64::MAX");
+    }
+    const from = escapeRholangString(fromAddress);
+    const to = escapeRholangString(toAddress);
+    return `new wallet(\`rho:rev:wallet\`), deployId(\`rho:system:deployId\`),
+        deployerId(\`rho:system:deployerId\`), addressOps(\`rho:vault:address\`),
+        stdout(\`rho:io:stdout\`), fromCh, resultCh in {
+        addressOps!("fromDeployerId", *deployerId, *fromCh) |
+        for (@sender <- fromCh) {
+            if (sender == "${from}") {
+                wallet!("transfer", (*deployerId, "${to}", ${amount}), *resultCh)
+            } else { resultCh!((false, "Sender does not match deployer")) }
+        } |
+        for (@result <- resultCh) {
+            deployId!(result) |
+            match result {
+                (true, Nil) => stdout!(("Transfer successful:", ${amount}, "tokens"))
+                (false, reason) => stdout!(("Transfer failed:", reason))
             }
         }
-    `;
+    }`;
 };

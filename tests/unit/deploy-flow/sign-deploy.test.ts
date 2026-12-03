@@ -19,7 +19,7 @@ import { createSigner } from "@fabrics/signer";
 import { DEFAULT_PHLO_LIMIT, DEFAULT_PHLO_PRICE } from "@config/index";
 import { encodeBase16 } from "@utils/index";
 import { ASI_COIN_TYPE } from "@utils/constants";
-import { envelopeSigningHashOf, hex } from "./offered-deploy-reader";
+import { ascii, hex, only, readProto } from "./offered-deploy-reader";
 
 const { blake2bHex } = blakejs;
 
@@ -116,34 +116,26 @@ const createTransactionService = (
 ): TransactionService =>
     new TransactionService(deployService, new StubBlockService());
 
-// The cost-accounted node takes an offered deploy, whose signature covers the
-// envelope signing hash. The envelope must carry the reported data and key.
-// const hashSignedData = (signed: SignedResult): string =>
-//     blake2bHex(
-//         SignerService.deployDataProtobufSerialize(signed.data),
-//         undefined,
-//         DEPLOY_HASH_LENGTH,
-//     );
 const hashSignedData = (signed: SignedResult): string => {
-    const { deploy, signingHash } = envelopeSigningHashOf(
+    const fields = readProto(
         new Uint8Array(Buffer.from(signed.deployDataProtoBase64, "base64")),
     );
-
     assert.deepEqual(
         {
-            term: deploy.term,
-            timestamp: Number(deploy.timestamp),
-            phloLimit: Number(deploy.phloLimit),
-            phloPrice: Number(deploy.phloPrice),
-            validAfterBlockNumber: Number(deploy.validAfterBlockNumber),
-            shardId: deploy.shardId,
+            term: ascii(only(fields, 2).bytes!),
+            timestamp: Number(only(fields, 3).varint),
+            phloLimit: Number(only(fields, 8).varint),
+            phloPrice: BigInt(`0x${hex(only(fields, 15).bytes!)}`).toString(),
+            validAfterBlockNumber: Number(only(fields, 10).varint),
+            shardId: ascii(only(fields, 11).bytes!),
         },
         signed.data,
     );
-    assert.equal(hex(deploy.publicKey), signed.deployer);
-    assert.equal(hex(deploy.deployId), signed.deployId);
-
-    return hex(signingHash);
+    assert.equal(hex(only(fields, 1).bytes!), signed.deployer);
+    assert.equal(hex(only(fields, 4).bytes!), signed.signature);
+    assert.equal(signed.signature, signed.deployId);
+    assert.ok(!fields.some(({ field }) => field === 7 || field === 19 || field === 20));
+    return blake2bHex(SignerService.deployDataProtobufSerialize(signed.data), undefined, 32);
 };
 
 test("signDeploy signs exactly the deploy data it reports", async () => {
@@ -188,7 +180,7 @@ test("signDeploy fills the deploy defaults and pins the previous block", async (
 
     assert.equal(signed.data.term, TERM);
     assert.equal(signed.data.phloLimit, DEFAULT_PHLO_LIMIT);
-    assert.equal(signed.data.phloPrice, DEFAULT_PHLO_PRICE);
+    assert.equal(signed.data.phloPrice, String(DEFAULT_PHLO_PRICE));
     assert.equal(signed.data.shardId, DEFAULT_SHARD_ID);
     assert.equal(signed.data.validAfterBlockNumber, LATEST_BLOCK_NUMBER - 1);
     assert.equal(typeof signed.data.timestamp, "number");
@@ -214,7 +206,7 @@ test("signDeploy keeps the deploy settings passed by the caller", async () => {
     console.log("    Signed data:", JSON.stringify(signed.data));
 
     assert.equal(signed.data.phloLimit, 5_000_000_000);
-    assert.equal(signed.data.phloPrice, 2);
+    assert.equal(signed.data.phloPrice, "2");
     assert.equal(signed.data.shardId, "bridge");
     assert.equal(
         verify(signed.signature, hashSignedData(signed), signed.deployer),

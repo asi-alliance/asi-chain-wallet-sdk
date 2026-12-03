@@ -388,11 +388,15 @@ export const validateDeployPayload = ({
 
     if (
         phloPrice !== undefined &&
-        !isIntegerInRange(phloPrice, MIN_PHLO_VALUE, MAX_PHLO_VALUE)
+        !(
+            typeof phloPrice === "number"
+                ? isIntegerInRange(phloPrice, MIN_PHLO_VALUE, MAX_PHLO_VALUE)
+                : /^[1-9][0-9]*$/.test(phloPrice) && BigInt(phloPrice) < (1n << 256n)
+        )
     ) {
         return {
             isValid: false,
-            error: "Phlo price must be a positive safe integer",
+            error: "Phlo price must be a positive safe integer or an exact uint256 decimal string",
         };
     }
 

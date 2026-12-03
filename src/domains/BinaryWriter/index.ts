@@ -26,7 +26,21 @@ export default class BinaryWriterService {
         this.buffer.push(...Array.from(bytes));
     }
 
+    writeBytes(fieldNumber: number, value: Uint8Array): void {
+        if (value.length === 0) {
+            return;
+        }
+        this.writeInteger((fieldNumber << DATA_TYPE_SHIFT) | WIRE_TYPE_LENGTH_DELIMITED);
+        this.writeInteger(value.length);
+        for (const byte of value) {
+            this.buffer.push(byte);
+        }
+    }
+
     writeInt64(fieldNumber: number, value: number): void {
+        if (!Number.isSafeInteger(value) || value < 0) {
+            throw new Error("Deploy integer fields must be non-negative safe integers");
+        }
         if (!value) {
             return;
         }

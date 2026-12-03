@@ -23,7 +23,6 @@ import { IBalanceData } from "@services/AssetsService";
 import Account from "@domains/Account";
 import { ITransferDetails, TDeployDetails } from "@services/TransactionService";
 import { SignedResult } from "@services/Signer";
-import { FIXED_FEE_REV } from "@services/OwnerOffer";
 import CryptoService, { EncryptedData } from "@services/Crypto";
 import TransactionReservationFabric, {
     TCreateTransactionReservationPayload,
@@ -536,8 +535,7 @@ export default class ReservationAdapter {
         const pendingAmount: bigint =
             details.amount +
             BigInt(details.phloLimit ?? DEFAULT_PHLO_LIMIT) *
-                BigInt(details.phloPrice ?? DEFAULT_PHLO_PRICE) +
-            BigInt(FIXED_FEE_REV);
+                BigInt(details.phloPrice ?? DEFAULT_PHLO_PRICE);
 
         ensureValid(validatePositiveAmount(pendingAmount), {
             context: "ReservationAdapter.transfer",
@@ -597,8 +595,7 @@ export default class ReservationAdapter {
 
         const pendingAmount: bigint =
             BigInt(details.phloLimit ?? DEFAULT_PHLO_LIMIT) *
-            BigInt(details.phloPrice ?? DEFAULT_PHLO_PRICE) +
-            BigInt(FIXED_FEE_REV);
+            BigInt(details.phloPrice ?? DEFAULT_PHLO_PRICE);
 
         ensureValid(validatePositiveAmount(pendingAmount), {
             context: "ReservationAdapter.deploy",

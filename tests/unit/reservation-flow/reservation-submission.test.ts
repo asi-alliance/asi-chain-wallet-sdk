@@ -35,7 +35,7 @@ const STORAGE_OPTIONS = { nodeStorageDir: ".tmp/reservation-submission" };
 
 const BALANCE: bigint = 1_000_000_000n;
 const TRANSFER_AMOUNT: bigint = 100_000_000n;
-const GAS_MAX: bigint = 765_001n;
+const GAS_MAX: bigint = 765_000n;
 const RESERVED: bigint = TRANSFER_AMOUNT + GAS_MAX;
 
 const RESTORE_GRACE_MS = 500;
@@ -178,7 +178,7 @@ test("the reservation is persisted before the deploy is submitted", async () => 
     await funded.client.close();
 });
 
-test("the deploy ID is the canonical offer ID, known before the node answers", async () => {
+test("the deploy ID is the signature, known before the node answers", async () => {
 
     const funded: IFundedWallet = await createFundedWallet();
 
@@ -188,18 +188,18 @@ test("the deploy ID is the canonical offer ID, known before the node answers", a
 
     console.log("    Returned deploy id:", result.deployId);
 
-    assert.match(result.deployId, /^[0-9a-f]{64}$/);
+    assert.match(result.deployId, /^30[0-9a-f]+$/);
     assert.equal(result.deployId, deployId);
 
     await funded.client.close();
 });
 
 for (const budget of [
-    { name: "default", limit: undefined, ceiling: 765_001n },
-    { name: "explicit", limit: 900_000, ceiling: 900_001n },
+    { name: "default", limit: undefined, ceiling: 765_000n },
+    { name: "explicit", limit: 900_000, ceiling: 900_000n },
 ]) {
     if (budget.limit === undefined) {
-    test(`a transfer reserves the ${budget.name} offer ceiling and fixed fee`, async () => {
+    test(`a transfer reserves the ${budget.name} execution ceiling`, async () => {
         const funded = await createFundedWallet();
         const submittedBefore = fakeNode.getSubmittedDeploys().length;
         const required = TRANSFER_AMOUNT + budget.ceiling;
@@ -220,7 +220,7 @@ for (const budget of [
     });
     }
 
-    test(`a deploy reserves the ${budget.name} offer ceiling and fixed fee`, async () => {
+    test(`a deploy reserves the ${budget.name} execution ceiling`, async () => {
         const funded = await createFundedWallet();
         const deploy = () => funded.client.deploy({
             walletId: funded.walletId,

@@ -121,7 +121,7 @@ export interface ISignDeployRequest {
     accountId: string;
     term: string;
     phloLimit?: number;
-    phloPrice?: number;
+    phloPrice?: number | string;
     shardId?: string;
 }
 

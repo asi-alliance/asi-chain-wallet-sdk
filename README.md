@@ -37,6 +37,31 @@ _Uniting Fetch.ai, SingularityNET, and CUDOS_
 
 ASI Chain Wallet SDK is a modular TypeScript library designed to simplify wallet integration and key management for [ASI Chain](https://github.com/asi-alliance/asi-chain) applications. It is organized around a high-level [`Client`](docs/DOMAINS.md) facade that manages multi-account HD wallets, secure encrypted storage, multi-network access, and reservation-aware transfers, while keeping secret material behind a strict signing boundary.
 
+### Canary migration branch
+
+This branch targets protocol 6 on `f1r3node-rust`'s `ca-canary` branch.
+Current live evidence uses commit `1b72244ea1f3fcd92b2a4e7aa23eb23c445e3cea`.
+Only commits merged into `ca-canary` can become release pins.
+
+Deploy submission uses `/api/deploy`. The signature is the deploy ID.
+Signed data contains `phloPrice` as an exact decimal string; callers can supply
+a safe integer or a canonical uint256 decimal string. Reservations hold the
+transfer amount plus `phloLimit * phloPrice`, without the previous fixed fee.
+Rust-profile transfers use the native wallet and require an amount from 1 through
+`i64::MAX`. Rust-profile confirmation requires a completed execution receipt for
+the same block that the node reports as canonically finalized.
+
+The legacy `OwnerOffer` exports describe the earlier protocol. They are not used
+by the canary signing and submission path. Parameterized deploy signing has not
+been added to the SDK.
+
+Validation passed: build, 241 unit tests, 57 security tests, secret-log check, and
+production dependency audit. A live SDK hello deploy was accepted, executed, and
+canonically finalized; the SDK watcher confirmed it. Full application acceptance
+is pending. The tested node returns empty deploy-result reads and fails HTTP
+balance queries, although native balance queries work. Later `ca-canary` commits
+require a new image pin and live validation before handoff.
+
 ---
 
 ## Key Features
