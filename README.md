@@ -511,8 +511,9 @@ between signing and submitting. `client.deploy` accepts the same `phloPrice`
 and `shardId` options. Transfers and deploys use the validator's
 `/api/status` shard ID from the selected network session. Switching networks
 or updating the selected endpoint starts a fresh session. Set `shardId` in
-the network config for a validator that omits it. An explicit shard must
-match the reported shard when available.
+the network config for a validator that omits it. If an existing root network
+relied on the previous default, set `shardId: "root"` for that network. An
+explicit shard must match the reported shard when available.
 
 ---
 
@@ -819,6 +820,7 @@ npm install
 # VITE_DEVNET_READONLY_URL=...
 # VITE_DEVNET_INDEXER_URL=...
 # VITE_DEVNET_NODE_API_PROFILE=scala
+# VITE_DEVNET_SHARD_ID=root          # optional when the validator omits its shard
 # VITE_DEV_NODE_API_PROFILE=rust
 # VITE_DEV_NATIVE_TOKEN_DECIMALS=18   # optional per network, defaults to 8
 

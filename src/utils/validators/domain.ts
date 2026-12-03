@@ -231,6 +231,22 @@ export const validateNativeTokenDecimals = (
     return { isValid: true };
 };
 
+export const validateNetworkShardId = (
+    shardId: unknown,
+): { isValid: boolean; error?: string } => {
+    if (
+        shardId !== undefined &&
+        (typeof shardId !== "string" || !shardId.trim())
+    ) {
+        return {
+            isValid: false,
+            error: "Network shard id must be a non-empty string",
+        };
+    }
+
+    return { isValid: true };
+};
+
 export const validateBlockNumber = (
     blockNumber: unknown,
 ): { isValid: boolean; error?: string } => {

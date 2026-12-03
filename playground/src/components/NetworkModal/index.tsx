@@ -73,6 +73,7 @@ const NetworkModal = ({
             IndexerURL: ((formData.get("indexerUrl") as string) ?? "").trim(),
             nodeApiProfile: toNodeApiProfile(formData.get("nodeApiProfile")),
             nativeTokenDecimals: Number(nativeTokenDecimals),
+            shardId: String(formData.get("shardId") ?? "").trim() || undefined,
         };
 
         const urlFields: { label: string; value: string }[] = [
@@ -159,6 +160,18 @@ const NetworkModal = ({
                                 initialConfig?.nativeTokenDecimals ??
                                 NATIVE_TOKEN_DECIMALS_AMOUNT
                             }
+                        />
+                    </div>
+
+                    <div className="network-modal__row">
+                        <label htmlFor="shardId">Signing shard (optional)</label>
+                        <input
+                            id="shardId"
+                            name="shardId"
+                            type="text"
+                            autoComplete="off"
+                            defaultValue={initialConfig?.shardId ?? ""}
+                            placeholder="From validator status"
                         />
                     </div>
 

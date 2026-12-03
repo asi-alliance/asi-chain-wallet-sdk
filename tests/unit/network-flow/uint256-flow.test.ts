@@ -263,6 +263,7 @@ test("direct reservations sign and reserve the phlo read when the operation star
 
     try {
         const transferStartCount: number = node.getSubmittedDeploys().length;
+        const statusRequestsBeforeTransfer: number = countStatusRequests();
 
         const transferring: Promise<IReservedOperationResult> =
             reservationAdapter.transfer(
@@ -274,6 +275,7 @@ test("direct reservations sign and reserve the phlo read when the operation star
         transferDetails.phloPrice = CHANGED_PHLO_PRICE;
 
         await transferring;
+        assert.equal(countStatusRequests() - statusRequestsBeforeTransfer, 1);
 
         const transferDeploys: SignedResult[] =
             getDeploysSubmittedSince(transferStartCount);
@@ -285,6 +287,7 @@ test("direct reservations sign and reserve the phlo read when the operation star
         const [transferDeploy]: SignedResult[] = transferDeploys;
 
         const deployStartCount: number = node.getSubmittedDeploys().length;
+        const statusRequestsBeforeDeploy: number = countStatusRequests();
 
         const deploying: Promise<IReservedOperationResult> =
             reservationAdapter.deploy(wallet, account.getId(), deployDetails);
@@ -292,6 +295,7 @@ test("direct reservations sign and reserve the phlo read when the operation star
         deployDetails.phloPrice = CHANGED_PHLO_PRICE;
 
         await deploying;
+        assert.equal(countStatusRequests() - statusRequestsBeforeDeploy, 1);
 
         const deployDeploys: SignedResult[] =
             getDeploysSubmittedSince(deployStartCount);
@@ -363,6 +367,13 @@ test("wide balances stay exact and malformed balances never become zero", async 
 });
 
 test("transfers and deploys share the discovered shard until the network switches", async () => {
+    await assert.rejects(
+        client.addNetwork("duplicate without a pin", {
+            ...node.config,
+            shardId: undefined,
+        }),
+        /Network with the same config already exists/,
+    );
     const network = await client.addNetwork("discovery", {
         ...node.config,
         IndexerURL: node.config.IndexerURL + "/discovery",
@@ -370,10 +381,31 @@ test("transfers and deploys share the discovered shard until the network switche
     });
     client.setNetwork(network.id);
     const { account, request } = await createFundedWallet();
+    node.setStatusResponse({ minPhloPrice: 1 });
+    assert.equal(await client.getMinPhloPrice(), 1n);
     const reads = countStatusRequests();
-    node.setStatusResponse({ shardId: "first", minPhloPrice: 1 });
-    await client.transfer({ ...request, to: account.getAddress(), amount: TRANSFER_AMOUNT });
-    assert.equal(getLastSubmittedDeploy().data.shardId, "first");
+    node.setStatusResponse({
+        shardId: "first",
+        minPhloPrice: 2,
+        maxPhloLimit: LOW_NODE_MAX_PHLO_LIMIT,
+    });
+    const transfer = await client.transfer({
+        ...request,
+        to: account.getAddress(),
+        amount: TRANSFER_AMOUNT,
+    });
+    const signedTransfer = getLastSubmittedDeploy().data;
+    assert.equal(signedTransfer.shardId, "first");
+    assert.equal(signedTransfer.phloPrice, "2");
+    assert.equal(signedTransfer.phloLimit, LOW_NODE_MAX_PHLO_LIMIT);
+    const reservation = findReservation(
+        await client.getReservations(request.walletId),
+        transfer.deployId,
+    );
+    assert.equal(
+        reservation?.pendingAmount,
+        String(TRANSFER_AMOUNT + BigInt(LOW_NODE_MAX_PHLO_LIMIT) * 2n),
+    );
     node.setStatusResponse({ shardId: "second", minPhloPrice: 1 });
     await client.deploy({ ...request, term: DEPLOY_TERM });
     assert.equal(getLastSubmittedDeploy().data.shardId, "first");
@@ -389,7 +421,7 @@ test("transfers and deploys share the discovered shard until the network switche
 test("operations without a phlo price sign and reserve the node minimum read once", async () => {
     console.log("\n=== NODE MINIMUM PHLO PRICE ===");
 
-    node.setStatusResponse({ minPhloPrice: NODE_MIN_PHLO_PRICE });
+    node.setStatusResponse({ shardId: "root", minPhloPrice: NODE_MIN_PHLO_PRICE });
 
     const { account, request }: IFundedWallet = await createFundedWallet();
 
@@ -608,6 +640,7 @@ test("a node maximum below the default phlo limit is signed and reserved as the 
     console.log("\n=== NODE MAXIMUM BELOW THE DEFAULT PHLO LIMIT ===");
 
     node.setStatusResponse({
+        shardId: "root",
         minPhloPrice: NODE_MIN_PHLO_PRICE,
         maxPhloLimit: LOW_NODE_MAX_PHLO_LIMIT,
     });

@@ -270,6 +270,11 @@ and an invalid one (`19`, `1.5`, text) makes `Client.create` throw at startup
 rather than run with a wrong precision. Dev and TestNet run with 18 decimals,
 DevNet with 8.
 
+For validators that omit `shardId` in `/api/status`, set a built-in network's
+`VITE_<NETWORK>_SHARD_ID` (for example, `VITE_DEVNET_SHARD_ID=root`). For a
+custom network, use **Signing shard** in the network form. Leave it blank to
+discover the shard from validator status.
+
 The value is narrowed through `toNodeApiProfile` rather than cast with
 `as NodeApiProfile`: env vars are strings of unknown content, and a cast only
 hides that from the type checker until `Client.create` throws at startup. The
@@ -528,37 +533,24 @@ explore/deploy result are shown inline.
 The account picker now carries its own `walletId` instead of searching the open
 wallets for the account, and the form validates through the SDK's
 `validateDeployPayload` rather than its own `Number.isFinite` check, so the page
-refuses exactly what the signing boundary would refuse. The **Phlo price** field
-(`ConstrainedInput`, digits only) is filled with `sdk.getMinPhloPrice()` when the
-page opens and on every network switch, and is validated by `toPhloPriceError`
-(`sdk-react-kit/validators`): required, a positive integer (`isPhloPrice`), not
-below the node minimum. Deploy stays disabled until the minimum is read and while
-the field has an error; the error replaces the hint line, so the field does not
-move. The **Phlo limit** field (`ConstrainedInput`, digits only) may be left
-empty for the SDK default; a value is validated by `toPhloLimitError`
-(`sdk-react-kit/validators`): a positive safe integer, not above the node
-maximum. The maximum is read with `sdk.getMaxPhloLimit()` together with the
-minimum price (one status request), the hint shows it, and Deploy stays disabled
-while the field has an error. The pre-flight balance
-check compares the balance against `phloLimit * phloPrice` in atomic
-units — the amount the deploy will actually reserve — instead of the ad-hoc
-division it used before. Amounts are formatted with the native asset of the
-current network.
+checks the deploy payload before requesting a signature. The **Phlo price** and
+**Phlo limit** fields are optional. The form shows the last fee bounds it read
+from the selected network. Empty fields let the SDK use the bounds it resolves
+at signing. Explicit values are checked against the displayed bounds and the
+SDK validates them again before signing. The pre-flight balance estimate uses
+`phloLimit * phloPrice` when both values are explicit. The SDK checks the
+actual reservation against the balance for every deploy.
 
 ### DeployUtilsPage (`pages/DeployUtilsPage/index.tsx`)
 
 The deploy calls that sit outside the reserve-and-submit flow, in three panels:
 
 - **Sign deploy without submitting** — `sdk.signDeploy` through `useSecureAction`,
-  with account, phlo limit, phlo price, and shard id. The result is rendered as
-  the raw `SignedResult` with a copy button, so it can be handed to whatever will
-  submit it. The phlo price is not passed: the SDK signs the node minimum, and
-  the read-only field shows it (`sdk.getMinPhloPrice()`, read again on a network
-  switch). The phlo limit is required and validated by `toPhloLimitError`
-  against the node maximum (`sdk.getMaxPhloLimit()`, shown in the hint when the
-  node reports one). The shard id is pinned to `"root"` in the UI: the chain does not
-  currently finalize a deploy aimed at another shard, so a payload signed that
-  way would fail downstream for reasons that say nothing about the signing.
+  with the account, term, and optional phlo limit. The copy button exports the
+  `SignedResult` for separate submission. The SDK signs with the selected
+  network's shard and minimum phlo price. The signed result shows the price
+  used for that signature. An empty limit lets the SDK use its default,
+  capped by the node maximum when one is available.
 - **Watch a deploy by id** — `sdk.watchDeploy` with a configurable interval and
   timeout, appending every `IDeployStatusResult` to a status log. It polls the
   node of the current network and needs no wallet, so any deploy id works,
