@@ -39,8 +39,9 @@ ASI Chain Wallet SDK is a modular TypeScript library designed to simplify wallet
 
 ### Canary migration branch
 
-This branch targets protocol 6 on `f1r3node-rust`'s `ca-canary` branch.
-Current live evidence uses commit `1b72244ea1f3fcd92b2a4e7aa23eb23c445e3cea`.
+This branch targets protocol 7 on `f1r3node-rust`'s `ca-canary` branch.
+Target commit: `9593b72777031d86d6d9a182da346dc136c5c389`.
+Earlier protocol-6 live evidence uses commit `1b72244ea1f3fcd92b2a4e7aa23eb23c445e3cea`.
 Only commits merged into `ca-canary` can become release pins.
 
 Deploy submission uses `/api/deploy`. The signature is the deploy ID.
@@ -55,12 +56,13 @@ The legacy `OwnerOffer` exports describe the earlier protocol. They are not used
 by the canary signing and submission path. Parameterized deploy signing has not
 been added to the SDK.
 
-Validation passed: build, 241 unit tests, 57 security tests, secret-log check, and
-production dependency audit. A live SDK hello deploy was accepted, executed, and
-canonically finalized; the SDK watcher confirmed it. Full application acceptance
-is pending. The tested node returns empty deploy-result reads and fails HTTP
-balance queries, although native balance queries work. Later `ca-canary` commits
-require a new image pin and live validation before handoff.
+At the protocol-7 pin, the build, 241 unit tests, and 57 security tests pass.
+A live SDK hello deploy completed and finalized; the public watcher confirmed
+it. The public balance method returned the exact native balance. It uses the
+native wallet query and does not depend on the node's failing HTTP balance route.
+The secret-log check and production dependency audit passed with the initial
+migration implementation. Full application acceptance and live transfer/reservation
+checks remain pending. No package or commit has been published.
 
 ---
 
