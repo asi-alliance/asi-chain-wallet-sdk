@@ -5,6 +5,7 @@ import Client, { TTransactionReservationRequest } from "@domains/Client";
 import Wallet from "@domains/Wallet";
 import Account from "@domains/Account";
 import StorageManager from "@services/StorageManager";
+import StorageAccessGuard from "@services/StorageAccessGuard";
 import TransactionReservationsManager from "@services/TransactionReservationsManager";
 import ReservationAdapter from "@domains/ReservationAdapter";
 import { ITransactionReservation } from "@domains/Transaction";
@@ -425,6 +426,61 @@ test("onReleased reports a verdict release after the reservation leaves the stor
     adapter.dispose();
 
     await client.close();
+});
+
+test("background release waits for exclusive storage access", async (t) => {
+    const client: Client = await createClient();
+    const networkId: NetworkId = client.getNetworks()[0].id;
+    const deletion = t.mock.method(
+        StorageManager,
+        "deleteTransactionReservation",
+    );
+    const transfer: IHeldStep = createHeldStep();
+    const transferring: Promise<void> = StorageAccessGuard.runExclusive(
+        transfer.wait,
+    );
+
+    await transfer.reached;
+
+    let markVerdict!: () => void;
+    const verdict: Promise<void> = new Promise((resolve) => {
+        markVerdict = resolve;
+    });
+
+    let markReleased!: () => void;
+    const released: Promise<void> = new Promise((resolve) => {
+        markReleased = resolve;
+    });
+
+    fakeNode.setFinalizationStatus({ state: DeployStatus.REJECTED });
+
+    const adapter: ReservationAdapter = new ReservationAdapter(
+        [createReservation(VERDICT_RESERVATION_ID, networkId)],
+        {
+            watchCallbacks: { onVerdict: markVerdict },
+            onReleased: markReleased,
+            watchOptions: { intervalMs: WATCH_INTERVAL_MS },
+        },
+    );
+
+    try {
+        await verdict;
+
+        assert.equal(adapter.getReservations().length, 1);
+        assert.equal(deletion.mock.callCount(), 0);
+
+        transfer.release();
+        await transferring;
+        await released;
+
+        assert.equal(adapter.getReservations().length, 0);
+        assert.equal(deletion.mock.callCount(), 1);
+    } finally {
+        transfer.release();
+        await transferring;
+        adapter.dispose();
+        await client.close();
+    }
 });
 
 test("a rejecting async onReleased is reported instead of being lost", async (t) => {
