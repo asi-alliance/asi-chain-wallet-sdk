@@ -151,6 +151,7 @@ export default class ImportPersistedStorageService {
     private static async writeTables(
         storage: ITableService<ITableRecord>,
         tables: TPersistedStorageTables,
+        writtenIdsByTable: Map<string, string[]>,
     ): Promise<void> {
         for (const [tableName, records] of Object.entries(tables)) {
             if (!(await storage.tableExists(tableName))) {
@@ -158,22 +159,26 @@ export default class ImportPersistedStorageService {
             }
 
             await storage.insertMany(tableName, records);
+
+            if (records.length) {
+                writtenIdsByTable.set(
+                    tableName,
+                    records.map((record: ITableRecord) => record.id),
+                );
+            }
         }
     }
 
     private static async removeImportedRecords(
         storage: ITableService<ITableRecord>,
-        tables: TPersistedStorageTables,
+        writtenIdsByTable: Map<string, string[]>,
     ): Promise<string[]> {
         const failures: string[] = [];
 
-        for (const [tableName, records] of Object.entries(tables)) {
+        for (const [tableName, ids] of writtenIdsByTable) {
             try {
                 if (await storage.tableExists(tableName)) {
-                    await storage.deleteMany(
-                        tableName,
-                        records.map((record: ITableRecord) => record.id),
-                    );
+                    await storage.deleteMany(tableName, ids);
                 }
             } catch (error: unknown) {
                 failures.push(
@@ -190,13 +195,13 @@ export default class ImportPersistedStorageService {
 
     private static async rollbackImport(
         storage: ITableService<ITableRecord>,
-        tables: TPersistedStorageTables,
+        writtenIdsByTable: Map<string, string[]>,
         metadataRepository: StorageMetadataStorageRepository,
     ): Promise<string[]> {
         const failures: string[] =
             await ImportPersistedStorageService.removeImportedRecords(
                 storage,
-                tables,
+                writtenIdsByTable,
             );
 
         if (failures.length) {
@@ -272,6 +277,8 @@ export default class ImportPersistedStorageService {
                     async () => [],
                 );
 
+                const writtenIdsByTable: Map<string, string[]> = new Map();
+
                 await ImportPersistedStorageService.runImportStep(
                     async () => {
                         await metadataRepository.markImportInProgress();
@@ -279,6 +286,7 @@ export default class ImportPersistedStorageService {
                         await ImportPersistedStorageService.writeTables(
                             storage,
                             tables,
+                            writtenIdsByTable,
                         );
 
                         await metadataRepository.restoreVersion(
@@ -288,7 +296,7 @@ export default class ImportPersistedStorageService {
                     () =>
                         ImportPersistedStorageService.rollbackImport(
                             storage,
-                            tables,
+                            writtenIdsByTable,
                             metadataRepository,
                         ),
                 );

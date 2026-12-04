@@ -12,6 +12,7 @@ const WEB_LOCK_MODES: Record<OperationScopeMode, LockMode> = {
 export default class StorageAccessGuard {
     private static readonly processGuard: ConcurrentOperationGuardService =
         new ConcurrentOperationGuardService();
+    private static exclusiveFinished: Promise<void> | null = null;
 
     private static getLockManager(): LockManager | null {
         return typeof navigator !== "undefined" && navigator.locks
@@ -23,10 +24,11 @@ export default class StorageAccessGuard {
         lockManager: LockManager,
         mode: OperationScopeMode,
         operation: () => Promise<T>,
+        wait: boolean = false,
     ): Promise<T> {
         return await lockManager.request(
             PERSISTED_STORAGE_LOCK_NAME,
-            { mode: WEB_LOCK_MODES[mode], ifAvailable: true },
+            { mode: WEB_LOCK_MODES[mode], ifAvailable: !wait },
             (lock: Lock | null): Promise<T> => {
                 if (!lock) {
                     throw new StorageBusyError();
@@ -53,8 +55,25 @@ export default class StorageAccessGuard {
         );
     }
 
-    private static run<T>(
-        mode: OperationScopeMode,
+    public static runShared<T>(operation: () => Promise<T>): Promise<T> {
+        const lockManager: LockManager | null =
+            StorageAccessGuard.getLockManager();
+
+        if (lockManager) {
+            return StorageAccessGuard.runWithWebLock(
+                lockManager,
+                OperationScopeMode.SHARED,
+                operation,
+            );
+        }
+
+        return StorageAccessGuard.runInProcess(
+            OperationScopeMode.SHARED,
+            operation,
+        );
+    }
+
+    public static async runSharedWhenAvailable<T>(
         operation: () => Promise<T>,
     ): Promise<T> {
         const lockManager: LockManager | null =
@@ -63,19 +82,61 @@ export default class StorageAccessGuard {
         if (lockManager) {
             return StorageAccessGuard.runWithWebLock(
                 lockManager,
-                mode,
+                OperationScopeMode.SHARED,
+                operation,
+                true,
+            );
+        }
+
+        while (StorageAccessGuard.exclusiveFinished) {
+            await StorageAccessGuard.exclusiveFinished;
+        }
+
+        return StorageAccessGuard.runInProcess(
+            OperationScopeMode.SHARED,
+            operation,
+        );
+    }
+
+    public static runExclusive<T>(operation: () => Promise<T>): Promise<T> {
+        const lockManager: LockManager | null =
+            StorageAccessGuard.getLockManager();
+
+        if (lockManager) {
+            return StorageAccessGuard.runWithWebLock(
+                lockManager,
+                OperationScopeMode.EXCLUSIVE,
                 operation,
             );
         }
 
-        return StorageAccessGuard.runInProcess(mode, operation);
-    }
+        let acquired: boolean = false;
+        const result: Promise<T> = StorageAccessGuard.runInProcess(
+            OperationScopeMode.EXCLUSIVE,
+            () => {
+                acquired = true;
 
-    public static runShared<T>(operation: () => Promise<T>): Promise<T> {
-        return StorageAccessGuard.run(OperationScopeMode.SHARED, operation);
-    }
+                return Promise.resolve().then(operation);
+            },
+        );
 
-    public static runExclusive<T>(operation: () => Promise<T>): Promise<T> {
-        return StorageAccessGuard.run(OperationScopeMode.EXCLUSIVE, operation);
+        if (!acquired) {
+            return result;
+        }
+
+        const finished: Promise<void> = result.then(
+            () => undefined,
+            () => undefined,
+        );
+
+        StorageAccessGuard.exclusiveFinished = finished;
+
+        void finished.then(() => {
+            if (StorageAccessGuard.exclusiveFinished === finished) {
+                StorageAccessGuard.exclusiveFinished = null;
+            }
+        });
+
+        return result;
     }
 }

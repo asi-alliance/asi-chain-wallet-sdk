@@ -8,7 +8,11 @@ import {
     STORAGE_SCHEMA_RECORD_ID,
     StorageMetadataStorageRepository,
 } from "@domains/StorageMetadataStorageRepository";
-import { PersistedStorageImportInterruptedError } from "@domains/CustomError";
+import {
+    PersistedStorageImportInterruptedError,
+    StorageOperation,
+    StorageOperationError,
+} from "@domains/CustomError";
 import { ITableRecord, ITableService } from "@domains/TableService";
 import { IStorageFabricOptions, storageFabric } from "@fabrics/storage";
 import StorageManager from "@services/StorageManager";
@@ -30,14 +34,33 @@ const MIGRATABLE_TABLES: string[] = Object.values(PERSISTED_STORAGE_TABLES);
 export const clearPersistedStorageTables = async (
     storage: ITableService<ITableRecord>,
 ): Promise<void> => {
-    for (const tableName of MIGRATABLE_TABLES) {
-        if (await storage.tableExists(tableName)) {
+    const tableNames: string[] = await storage.getTableNames();
+
+    for (const tableName of tableNames) {
+        if (
+            tableName !== STORAGE_METADATA_DATA_KEY &&
+            !MIGRATABLE_TABLES.includes(tableName) &&
+            (await storage.getAll(tableName)).length
+        ) {
+            throw new StorageOperationError(
+                StorageOperation.CLEAR_DATABASE,
+                tableName,
+                "an unrecognized table still holds records",
+            );
+        }
+    }
+
+    for (const tableName of tableNames) {
+        if (MIGRATABLE_TABLES.includes(tableName)) {
             await storage.clearTable(tableName);
         }
     }
 
-    if (await storage.tableExists(STORAGE_METADATA_DATA_KEY)) {
-        await storage.delete(STORAGE_METADATA_DATA_KEY, STORAGE_SCHEMA_RECORD_ID);
+    if (tableNames.includes(STORAGE_METADATA_DATA_KEY)) {
+        await storage.delete(
+            STORAGE_METADATA_DATA_KEY,
+            STORAGE_SCHEMA_RECORD_ID,
+        );
     }
 };
 

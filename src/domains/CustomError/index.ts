@@ -113,6 +113,7 @@ export enum CorruptedDataSource {
 
 export enum StorageOperation {
     OPEN_DATABASE = "open the database",
+    CLEAR_DATABASE = "clear the database",
     CREATE_TABLE = "create the table",
     DROP_TABLE = "drop the table",
     RUN_TRANSACTION = "run a transaction on the table",

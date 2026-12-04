@@ -25,6 +25,7 @@ import {
     StorageBusyError,
     StorageMigrationFailedError,
     StorageMigrationInterruptedError,
+    StorageOperationError,
     StorageVersionDowngradeError,
 } from "@domains/CustomError";
 import { IStorageFabricOptions, storageFabric } from "@fabrics/storage";
@@ -553,6 +554,7 @@ export const runPersistedStorageDumpContract = (
                 await storage.insert(SIGNERS_DATA_KEY, {
                     id: FOREIGN_SIGNER_ID,
                 });
+                await storage.insert(ACCOUNTS_DATA_KEY, { id: records[0].id });
 
                 throw new Error("disk is full");
             }
@@ -575,6 +577,7 @@ export const runPersistedStorageDumpContract = (
             ),
             [FOREIGN_SIGNER_ID],
         );
+        assert.equal(await countRecords(ACCOUNTS_DATA_KEY), 1);
     });
 
     test("concurrent imports of one dump keep the first import", async () => {
@@ -707,6 +710,35 @@ export const runPersistedStorageDumpContract = (
         const client: Client = await createClient();
 
         await client.close();
+    });
+
+    test("clear fails before deleting data in known tables", async () => {
+        await seedStorage();
+
+        const tableName: string = "UNKNOWN_TABLE";
+        await storage.createTable(tableName, "id");
+        await storage.insert(tableName, { id: "unknown-record" });
+
+        try {
+            await assert.rejects(
+                () => StorageBootstrap.clear(storageOptions),
+                (error: unknown) =>
+                    error instanceof StorageOperationError &&
+                    error.target === tableName,
+            );
+
+            assert.equal(await countRecords(tableName), 1);
+            assert.equal(
+                await countRecords(SIGNERS_DATA_KEY),
+                SEEDED_WALLETS_COUNT,
+            );
+            assert.equal(
+                await metadataRepository.getVersion(),
+                CURRENT_STORAGE_VERSION,
+            );
+        } finally {
+            await storage.dropTable(tableName);
+        }
     });
 
     test("clear empties a storage that a client refuses and lets a client start", async () => {
