@@ -109,6 +109,7 @@ export interface ITransferRequest {
     accountId: string;
     to: Address;
     amount: bigint;
+    shardId?: string;
 }
 
 export interface IDeployRequest {
@@ -1063,7 +1064,7 @@ export default class Client extends ClosableDomain {
     @TrackOperation
     @SharedStorageAccess
     public transfer(
-        { walletId, accountId, to, amount }: ITransferRequest,
+        { walletId, accountId, to, amount, shardId }: ITransferRequest,
         password?: string,
     ): Promise<IReservedOperationResult> {
         return ApiClientManager.getInstance().runNetworkOperation(
@@ -1093,6 +1094,7 @@ export default class Client extends ClosableDomain {
                         to,
                         amount,
                         asset: getNativeAsset(this.getCurrentNetwork().config),
+                        shardId,
                     },
                     passwordProvider,
                 );

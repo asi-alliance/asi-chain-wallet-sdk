@@ -9,6 +9,7 @@ import {
     createNetworkRecord,
     createUpdatedNetworkRecord,
 } from "@fabrics/network";
+import { isNetworkConfigChanged } from "@utils/functions";
 import {
     CUSTOM_NETWORK_CONFIG,
     NETWORKS_CONFIG,
@@ -110,6 +111,45 @@ test("adding a network with the same urls and another profile succeeds", () => {
     assert.equal(apiClientManager.getNetworks().length, 3);
 
     apiClientManager.close();
+});
+
+test("a signing shard pin does not make a duplicate network unique", (t) => {
+    const manager = initApiClientManager();
+    t.after(() => manager.close());
+
+    const second = manager.addNetwork(SECOND_CUSTOM_NETWORK, {
+        ...CUSTOM_NETWORK_CONFIG,
+        shardId: "second",
+    });
+    assert.throws(
+        () => manager.addNetwork(CUSTOM_NETWORK, CUSTOM_NETWORK_CONFIG),
+        SAME_CONFIG_ERROR,
+    );
+    assert.throws(
+        () => manager.addNetwork(CUSTOM_NETWORK, { ...CUSTOM_NETWORK_CONFIG, shardId: "first" }),
+        SAME_CONFIG_ERROR,
+    );
+    assert.equal(
+        isNetworkConfigChanged(second.config, { shardId: undefined }),
+        true,
+    );
+    manager.updateNetwork(second.id, { config: { shardId: undefined } });
+    assert.equal(manager.getNetwork(second.id).config.shardId, undefined);
+});
+
+test("network config rejects a blank signing shard on add and update", (t) => {
+    const manager = initApiClientManager();
+    t.after(() => manager.close());
+
+    assert.throws(
+        () => manager.addNetwork(CUSTOM_NETWORK, { ...CUSTOM_NETWORK_CONFIG, shardId: " " }),
+        /Network shard id must be a non-empty string/,
+    );
+    const record = manager.addNetwork(CUSTOM_NETWORK, CUSTOM_NETWORK_CONFIG);
+    assert.throws(
+        () => manager.updateNetwork(record.id, { config: { shardId: "" } }),
+        /Network shard id must be a non-empty string/,
+    );
 });
 
 test("adding a network with the name of a default network throws", () => {

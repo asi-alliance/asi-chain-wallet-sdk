@@ -641,31 +641,7 @@ export default class ReservationAdapter {
         const nativeTokenDecimals: number =
             ReservationAdapter.getNetworkPrecision(networkId);
 
-        const nodeApiProvider: NodeApiProvider = NodeApiProvider.getInstance();
-        const api: NodeApiAdapter = nodeApiProvider.getApi();
-
-        const requestedDetails: ITransferDetails = { ...details };
-
-        const { phloLimit, phloPrice, maxPhloCharge }: IDeployPhlo =
-            ReservationAdapter.resolveDeployPhlo(
-                api,
-                requestedDetails,
-                await nodeApiProvider.getNetworkSession().getPhloBounds(),
-                { context: "ReservationAdapter.transfer" },
-            );
-
-        const transferDetails: ITransferDetails = {
-            ...requestedDetails,
-            phloLimit,
-            phloPrice,
-        };
-
-        const gasCost: bigint = api.getTransferGasReserve(maxPhloCharge);
-        const pendingAmount: bigint = transferDetails.amount + gasCost;
-
-        ensureValid(validatePositiveAmount(pendingAmount), {
-            context: "ReservationAdapter.transfer",
-        });
+        const transferDetails: ITransferDetails = { ...details };
 
         return wallet.runAccountOperation(accountId, (account: Account) =>
             ReservationAdapter.operationsGuard.runReservationAction(
@@ -674,17 +650,33 @@ export default class ReservationAdapter {
                 () =>
                     ApiClientManager.getInstance().runNetworkOperation(
                         async () => {
-                            await this.ensureSufficientBalance(
-                                account,
-                                pendingAmount,
-                                { context: "ReservationAdapter.transfer" },
-                            );
+                            const api: NodeApiAdapter =
+                                NodeApiProvider.getInstance().getApi();
+                            const context = "ReservationAdapter.transfer";
+                            let gasCost!: bigint;
+                            let pendingAmount!: bigint;
 
                             const signedDeploy: SignedResult =
                                 await wallet.signTransfer(
                                     accountId,
                                     transferDetails,
                                     passwordProvider,
+                                    async (maxPhloCharge: bigint) => {
+                                        gasCost = api.getTransferGasReserve(
+                                            maxPhloCharge,
+                                        );
+                                        pendingAmount =
+                                            transferDetails.amount + gasCost;
+                                        ensureValid(
+                                            validatePositiveAmount(pendingAmount),
+                                            { context },
+                                        );
+                                        await this.ensureSufficientBalance(
+                                            account,
+                                            pendingAmount,
+                                            { context },
+                                        );
+                                    },
                                 );
 
                             const reservation: ITransactionReservation =
@@ -723,31 +715,7 @@ export default class ReservationAdapter {
 
         const nativeTokenDecimals: number =
             ReservationAdapter.getNetworkPrecision(networkId);
-        const nodeApiProvider: NodeApiProvider = NodeApiProvider.getInstance();
-        const api: NodeApiAdapter = nodeApiProvider.getApi();
-
-        const requestedDetails: TDeployDetails = { ...details };
-
-        const {
-            phloLimit,
-            phloPrice,
-            maxPhloCharge: pendingAmount,
-        }: IDeployPhlo = ReservationAdapter.resolveDeployPhlo(
-            api,
-            requestedDetails,
-            await nodeApiProvider.getNetworkSession().getPhloBounds(),
-            { context: "ReservationAdapter.deploy" },
-        );
-
-        const deployDetails: TDeployDetails = {
-            ...requestedDetails,
-            phloLimit,
-            phloPrice,
-        };
-
-        ensureValid(validatePositiveAmount(pendingAmount), {
-            context: "ReservationAdapter.deploy",
-        });
+        const deployDetails: TDeployDetails = { ...details };
 
         return wallet.runAccountOperation(accountId, (account: Account) =>
             ReservationAdapter.operationsGuard.runReservationAction(
@@ -756,17 +724,21 @@ export default class ReservationAdapter {
                 () =>
                     ApiClientManager.getInstance().runNetworkOperation(
                         async () => {
-                            await this.ensureSufficientBalance(
-                                account,
-                                pendingAmount,
-                                { context: "ReservationAdapter.deploy" },
-                            );
+                            let pendingAmount!: bigint;
 
                             const signedDeploy: SignedResult =
                                 await wallet.signDeploy(
                                     accountId,
                                     deployDetails,
                                     passwordProvider,
+                                    async (maxPhloCharge: bigint) => {
+                                        pendingAmount = maxPhloCharge;
+                                        await this.ensureSufficientBalance(
+                                            account,
+                                            pendingAmount,
+                                            { context: "ReservationAdapter.deploy" },
+                                        );
+                                    },
                                 );
 
                             const reservation: ITransactionReservation =

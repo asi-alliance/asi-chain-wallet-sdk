@@ -1,12 +1,8 @@
 import storage, { LocalStorage } from "node-persist";
 import { ITableRecord, ITableService } from "@domains/TableService";
-import {
-    EnsureDatabaseInitialized,
-    EnsureTableExists,
-    SkipIfDatabaseNotInitialized,
-    SkipIfTableExists,
-} from "@utils/decorators";
+import { createMissingTableError } from "@utils/decorators";
 import { DEFAULT_NODE_STORAGE_DIR } from "@config/index";
+import KeyedReadWriteLock from "@services/KeyedReadWriteLock";
 
 const TABLES_FOLDER_KEY: string = "__tables__";
 const TABLES_KEY_PREFIX: string = "table";
@@ -15,7 +11,9 @@ export default class NodeStorage implements ITableService<ITableRecord> {
     private static instance: NodeStorage | null = null;
 
     private readonly storageDir: string;
+    private readonly tablesLock: KeyedReadWriteLock = new KeyedReadWriteLock();
     private storageInterface: LocalStorage | null = null;
+    private pendingInit: Promise<LocalStorage> | null = null;
 
     public constructor(storageDir: string = DEFAULT_NODE_STORAGE_DIR) {
         this.storageDir = storageDir;
@@ -30,100 +28,212 @@ export default class NodeStorage implements ITableService<ITableRecord> {
     }
 
     public async init(): Promise<void> {
+        await this.getStorageInterface();
+    }
+
+    private getStorageInterface(): Promise<LocalStorage> {
         if (this.storageInterface) {
+            return Promise.resolve(this.storageInterface);
+        }
+
+        if (this.pendingInit) {
+            return this.pendingInit;
+        }
+
+        return this.startInitialization();
+    }
+
+    private startInitialization(): Promise<LocalStorage> {
+        const pendingInit: Promise<LocalStorage> = this.initialize().then(
+            (storageInterface) => {
+                this.finishInitialization(pendingInit, storageInterface);
+
+                return storageInterface;
+            },
+            (error: unknown) => {
+                this.finishInitialization(pendingInit);
+
+                throw error;
+            },
+        );
+        this.pendingInit = pendingInit;
+
+        return pendingInit;
+    }
+
+    private finishInitialization(
+        pendingInit: Promise<LocalStorage>,
+        storageInterface?: LocalStorage,
+    ): void {
+        if (this.pendingInit !== pendingInit) {
             return;
         }
 
-        this.storageInterface = storage.create({
+        this.storageInterface = storageInterface ?? null;
+        this.pendingInit = null;
+    }
+
+    private async initialize(): Promise<LocalStorage> {
+        const storageInterface: LocalStorage = storage.create({
             dir: this.storageDir,
+            writeQueue: false,
         });
 
-        await this.storageInterface.init();
+        await storageInterface.init();
+
+        return storageInterface;
     }
 
     private getTableKey(tableName: string): string {
+        if (typeof tableName !== "string") {
+            throw new TypeError("Table name must be a string");
+        }
+
         return `${TABLES_KEY_PREFIX}:${tableName}`;
     }
 
-    @EnsureDatabaseInitialized
-    @EnsureTableExists
+    private async readTable(
+        tableName: string,
+    ): Promise<Record<string, ITableRecord> | undefined> {
+        const storageInterface: LocalStorage = await this.getStorageInterface();
+
+        return storageInterface.getItem(this.getTableKey(tableName));
+    }
+
     private async getTable(
         tableName: string,
     ): Promise<Record<string, ITableRecord>> {
-        return this.storageInterface!.getItem(this.getTableKey(tableName));
+        const table: Record<string, ITableRecord> | undefined =
+            await this.readTable(tableName);
+
+        if (!table) {
+            throw createMissingTableError(tableName);
+        }
+
+        return table;
     }
 
-    @EnsureDatabaseInitialized
     private async saveTable(
         tableName: string,
         table: Record<string, ITableRecord>,
     ): Promise<void> {
-        await this.storageInterface!.setItem(
+        const storageInterface: LocalStorage = await this.getStorageInterface();
+
+        await storageInterface.setItem(this.getTableKey(tableName), table);
+    }
+
+    private async readTableNames(): Promise<string[]> {
+        const storageInterface: LocalStorage = await this.getStorageInterface();
+
+        return (await storageInterface.getItem(TABLES_FOLDER_KEY)) ?? [];
+    }
+
+    private readFromTable<T>(
+        tableName: string,
+        read: (table: Record<string, ITableRecord>) => T,
+    ): Promise<T> {
+        return this.tablesLock.runShared(
             this.getTableKey(tableName),
-            table,
+            async () => read(await this.getTable(tableName)),
         );
     }
 
-    @EnsureDatabaseInitialized
-    @SkipIfTableExists
+    private modifyTable(
+        tableName: string,
+        modify: (
+            table: Record<string, ITableRecord>,
+        ) => Record<string, ITableRecord>,
+    ): Promise<void> {
+        return this.tablesLock.runExclusive(
+            this.getTableKey(tableName),
+            async () => {
+                const table: Record<string, ITableRecord> =
+                    await this.getTable(tableName);
+
+                await this.saveTable(tableName, modify(table));
+            },
+        );
+    }
+
+    private modifyTableNames(
+        modify: (tableNames: string[]) => string[],
+    ): Promise<void> {
+        return this.tablesLock.runExclusive(TABLES_FOLDER_KEY, async () => {
+            const storageInterface: LocalStorage =
+                await this.getStorageInterface();
+            const tableNames: string[] = await this.readTableNames();
+
+            await storageInterface.setItem(
+                TABLES_FOLDER_KEY,
+                modify(tableNames),
+            );
+        });
+    }
+
+    private async addTable(tableName: string): Promise<void> {
+        if (await this.readTable(tableName)) {
+            return;
+        }
+
+        await this.saveTable(tableName, {});
+
+        await this.modifyTableNames((tableNames: string[]) => [
+            ...tableNames,
+            tableName,
+        ]);
+    }
+
     async createTable(tableName: string, _keyPath: string): Promise<void> {
-        await this.storageInterface!.setItem(this.getTableKey(tableName), {});
-
-        const tables =
-            (await this.storageInterface!.getItem(TABLES_FOLDER_KEY)) ?? [];
-
-        tables.push(tableName);
-
-        await this.storageInterface!.setItem(TABLES_FOLDER_KEY, tables);
+        await this.tablesLock.runExclusive(this.getTableKey(tableName), () =>
+            this.addTable(tableName),
+        );
     }
 
     async insert(tableName: string, record: ITableRecord): Promise<void> {
-        const table = await this.getTable(tableName);
+        await this.modifyTable(tableName, (table) => {
+            if (table[String(record.id)]) {
+                throw new Error(`Record with id '${record.id}' already exists`);
+            }
 
-        if (table[String(record.id)]) {
-            throw new Error(`Record with id '${record.id}' already exists`);
-        }
+            table[String(record.id)] = {
+                ...record,
+                createdAt: record.createdAt || Date.now(),
+                updatedAt: record.updatedAt ?? Date.now(),
+            };
 
-        table[String(record.id)] = {
-            ...record,
-            createdAt: record.createdAt || Date.now(),
-            updatedAt: record.updatedAt ?? Date.now(),
-        };
-
-        await this.saveTable(tableName, table);
+            return table;
+        });
     }
 
     async insertMany(
         tableName: string,
         records: ITableRecord[],
     ): Promise<void> {
-        const table: Record<string, ITableRecord> =
-            await this.getTable(tableName);
+        await this.modifyTable(tableName, (table) => {
+            for (const record of records) {
+                table[String(record.id)] = {
+                    ...record,
+                    createdAt: record.createdAt || Date.now(),
+                    updatedAt: record.updatedAt ?? Date.now(),
+                };
+            }
 
-        for (const record of records) {
-            table[String(record.id)] = {
-                ...record,
-                createdAt: record.createdAt || Date.now(),
-                updatedAt: record.updatedAt ?? Date.now(),
-            };
-        }
-
-        await this.saveTable(tableName, table);
+            return table;
+        });
     }
 
     async getById(
         tableName: string,
         id: string | number,
     ): Promise<ITableRecord | null> {
-        const table = await this.getTable(tableName);
-
-        return table[String(id)] || null;
+        return this.readFromTable(
+            tableName,
+            (table) => table[String(id)] || null,
+        );
     }
 
     async getAll(tableName: string): Promise<ITableRecord[]> {
-        const table = await this.getTable(tableName);
-
-        return Object.values(table);
+        return this.readFromTable(tableName, (table) => Object.values(table));
     }
 
     async update(
@@ -131,63 +241,66 @@ export default class NodeStorage implements ITableService<ITableRecord> {
         id: string | number,
         data: Partial<ITableRecord>,
     ): Promise<void> {
-        const table = await this.getTable(tableName);
+        await this.modifyTable(tableName, (table) => {
+            const existing = table[String(id)];
 
-        const existing = table[String(id)];
+            if (!existing) {
+                throw new Error(
+                    `Record with id '${id}' not found in table '${tableName}'`,
+                );
+            }
 
-        if (!existing) {
-            throw new Error(
-                `Record with id '${id}' not found in table '${tableName}'`,
-            );
-        }
+            table[String(id)] = {
+                ...existing,
+                ...data,
+                id: existing.id,
+                updatedAt: Date.now(),
+            };
 
-        table[String(id)] = {
-            ...existing,
-            ...data,
-            id: existing.id,
-            updatedAt: Date.now(),
-        };
-
-        await this.saveTable(tableName, table);
+            return table;
+        });
     }
 
     async delete(tableName: string, id: string | number): Promise<void> {
-        const table = await this.getTable(tableName);
+        await this.modifyTable(tableName, (table) => {
+            delete table[String(id)];
 
-        delete table[String(id)];
-
-        await this.saveTable(tableName, table);
+            return table;
+        });
     }
 
     async deleteMany(
         tableName: string,
         ids: (string | number)[],
     ): Promise<void> {
-        const table = await this.getTable(tableName);
+        await this.modifyTable(tableName, (table) => {
+            for (const id of ids) {
+                delete table[String(id)];
+            }
 
-        for (const id of ids) {
-            delete table[String(id)];
-        }
-
-        await this.saveTable(tableName, table);
+            return table;
+        });
     }
 
-    @EnsureTableExists
     async clearTable(tableName: string): Promise<void> {
-        await this.saveTable(tableName, {});
+        await this.modifyTable(tableName, () => ({}));
     }
 
-    @EnsureDatabaseInitialized
-    @EnsureTableExists
+    private async removeTable(tableName: string): Promise<void> {
+        const storageInterface: LocalStorage = await this.getStorageInterface();
+
+        await this.getTable(tableName);
+
+        await storageInterface.removeItem(this.getTableKey(tableName));
+
+        await this.modifyTableNames((tableNames: string[]) =>
+            tableNames.filter((name: string) => name !== tableName),
+        );
+    }
+
     async dropTable(tableName: string): Promise<void> {
-        await this.storageInterface!.removeItem(this.getTableKey(tableName));
-
-        const tables: any[] =
-            await this.storageInterface!.getItem(TABLES_FOLDER_KEY);
-
-        await this.storageInterface!.setItem(
-            TABLES_FOLDER_KEY,
-            tables.filter((name) => name !== tableName),
+        await this.tablesLock.runExclusive(this.getTableKey(tableName), () =>
+            this.removeTable(tableName),
         );
     }
 
@@ -195,27 +308,27 @@ export default class NodeStorage implements ITableService<ITableRecord> {
         return !!this.storageInterface;
     }
 
-    @EnsureDatabaseInitialized
-    public getKeys(): Promise<string[]> {
-        return this.storageInterface!.keys();
+    public async getKeys(): Promise<string[]> {
+        const storageInterface: LocalStorage = await this.getStorageInterface();
+
+        return storageInterface.keys();
     }
 
-    @EnsureDatabaseInitialized
-    public async getTableNames(): Promise<string[]> {
-        return (await this.storageInterface!.getItem(TABLES_FOLDER_KEY)) ?? [];
-    }
-
-    @EnsureDatabaseInitialized
-    async tableExists(tableName: string): Promise<boolean> {
-        const tableKeys = await this.storageInterface!.keys(
-            (item) => item.key === this.getTableKey(tableName),
+    public getTableNames(): Promise<string[]> {
+        return this.tablesLock.runShared(TABLES_FOLDER_KEY, () =>
+            this.readTableNames(),
         );
-
-        return tableKeys.length > 0;
     }
 
-    @SkipIfDatabaseNotInitialized
+    async tableExists(tableName: string): Promise<boolean> {
+        return this.tablesLock.runShared(
+            this.getTableKey(tableName),
+            async () => !!(await this.readTable(tableName)),
+        );
+    }
+
     async close(): Promise<void> {
+        this.pendingInit = null;
         this.storageInterface = null;
     }
 }

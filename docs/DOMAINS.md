@@ -473,7 +473,7 @@ interface IDeployRequest {
     term: string;
     phloLimit?: number;     // defaults to DEFAULT_PHLO_LIMIT
     phloPrice?: PhloPrice;  // defaults to the node minimum phlo price
-    shardId?: string;       // defaults to "root"
+    shardId?: string;       // optional, otherwise use the selected network's signing shard
 }
 
 interface ISignDeployRequest {
@@ -482,7 +482,7 @@ interface ISignDeployRequest {
     term: string;
     phloLimit?: number;     // defaults to DEFAULT_PHLO_LIMIT
     phloPrice?: PhloPrice;  // defaults to the node minimum phlo price
-    shardId?: string;       // defaults to "root"
+    shardId?: string;       // optional, otherwise use the selected network's signing shard
 }
 
 interface SignedResult {
@@ -493,7 +493,10 @@ interface SignedResult {
 }
 ```
 
-Both requests carry the full phlo settings and `shardId`. `phloPrice` accepts a
+Both requests carry the full phlo settings and `shardId`. The signing shard
+comes from the validator status, with an explicit request or network setting
+available when the validator omits it. An explicit value must agree with the
+network setting and the validator's reported shard when present. `phloPrice` accepts a
 number, a decimal string or a `bigint`, so a price above
 `Number.MAX_SAFE_INTEGER` can be passed exactly. Its upper bound depends on the
 node API profile of the current network: `Number.MAX_SAFE_INTEGER` on `scala`,
@@ -909,7 +912,7 @@ after `setNetwork`.
 
 Key payload types: `ICreateHDWalletPayload` (`{ mnemonic, accountName, index? }`),
 `ICreatePrivateKeyWalletPayload` (`{ privateKey, accountName }`),
-`ITransferRequest` (`{ walletId, accountId, to, amount }`, `amount` in atomic
+`ITransferRequest` (`{ walletId, accountId, to, amount, shardId? }`, `amount` in atomic
 units of the current network),
 `IDeployRequest` (`{ walletId, accountId, term, phloLimit?, phloPrice?, shardId? }`).
 
@@ -1963,8 +1966,15 @@ interface INetworkEndpoints {
     IndexerURL: string;
 }
 
-interface INetworkConfig extends INetworkEndpoints {
+interface INetworkServiceUrls {
+    BridgeBackendURL?: string;
+    ExplorerURL?: string;
+    FaucetURL?: string;
+}
+
+interface INetworkConfig extends INetworkEndpoints, INetworkServiceUrls {
     nodeApiProfile: NodeApiProfile; // required: which node implementation this network runs
+    shardId?: string;               // expected validator shard, if configured
     nativeTokenDecimals?: number;   // 0…18, defaults to 8; TODO(next-major): required
 }
 
@@ -2016,8 +2026,9 @@ interface INetworkContextInput extends Omit<INetworkContext, "config"> {
 type TNetworkBusyListener = (networkId: NetworkId, isBusy: boolean) => void;
 
 const NETWORK_URL_FIELDS: (keyof INetworkEndpoints)[];   // allowlist used by URL validation
-const NETWORK_CONNECTION_FIELDS: (keyof INetworkConfig)[]; // URLs + nodeApiProfile
-const NETWORK_CONFIG_FIELDS: (keyof INetworkConfig)[];     // connection fields + nativeTokenDecimals
+const NETWORK_SERVICE_URL_FIELDS: (keyof INetworkServiceUrls)[];
+const NETWORK_CONNECTION_FIELDS: (keyof INetworkConfig)[]; // node/indexer URLs + nodeApiProfile
+const NETWORK_CONFIG_FIELDS: (keyof INetworkConfig)[];     // connection, precision and service URL fields
 ```
 
 Built-in networks come from the `TNetworksConfig` passed to `Client.create`
@@ -2029,6 +2040,15 @@ persisted via `CustomNetworksStorageRepository`.
 non-URL `nodeApiProfile` field would make validation reject it as an invalid URL.
 `NETWORK_URL_FIELDS` is derived from a `Record<keyof INetworkEndpoints, true>`
 map, so adding a fourth endpoint without updating the allowlist fails to compile.
+`NETWORK_SERVICE_URL_FIELDS` is derived from `INetworkServiceUrls` in the same
+way and lists the optional bridge backend, explorer, and faucet URLs.
+
+The service URLs are per-network metadata for SDK consumers. A provided value
+must be a non-empty absolute HTTP(S) URL. They can be omitted from built-in and
+custom configs, including custom networks stored before these fields existed.
+They are exposed through network records such as `Client.getCurrentNetwork()`
+and are persisted with custom networks. The bridge URL is a base URL; consumers
+construct their own API requests.
 
 `nodeApiProfile` is required on every network, built-in and custom alike: it
 decides which HTTP contract and which Rholang terms are used, and a silent
@@ -2055,10 +2075,14 @@ Inputs that take a record or a context from the caller
 the previous types still compiles. An object of the output types built by hand
 (a test double, for example) must set `nativeTokenDecimals`.
 
+`shardId` is an optional config field that pins the validator's signing shard.
+It has no effect on network uniqueness or on reservation cleanup.
+
 `NETWORK_CONNECTION_FIELDS` are the fields that decide where and how the SDK
-talks to a node; `NETWORK_CONFIG_FIELDS` adds the precision. Network uniqueness
-compares all config fields, while clearing reservations on an update looks at
-the connection fields only (see `isNetworkConnectionChanged` in
+talks to a node; `NETWORK_CONFIG_FIELDS` adds the precision and optional service
+URLs. Network uniqueness compares the connection fields and precision. Clearing
+reservations on an update looks at the connection fields only (see
+`isNetworkConnectionChanged` in
 [UTILS.md](UTILS.md#network-config-comparison)).
 
 `INetworkContext` is a self-contained bundle of one network's identity, config,
@@ -2103,7 +2127,9 @@ that snapshot, so a missing precision and an explicit 8 are the same network.
 
 `initialize`/`add` validate URLs with `validateUrl` over `NETWORK_URL_FIELDS`
 (must be non-empty http/https for custom networks; built-in seed config may
-contain empty placeholder URLs), the profile with `validateNodeApiProfile`,
+contain empty placeholder URLs). Optional service URLs use the same validator
+when provided, and cannot be empty even in a built-in seed config. The profile is
+checked with `validateNodeApiProfile`,
 throwing `Invalid nodeApiProfile: …` on an unknown value, and the precision with
 `validateNativeTokenDecimals`. `update` validates whatever fields it receives; an
 absent `nodeApiProfile` or `nativeTokenDecimals` keeps the stored one, so a
@@ -2252,7 +2278,8 @@ interface INodePhloBounds {
     maxPhloLimit: bigint | null; // null when the node reported none
 }
 
-new NetworkSession(api: NodeApiAdapter)
+new NetworkSession(api: NodeApiAdapter, configuredShard?: string)
+getSigningParameters(requestedShard?: string): Promise<INodePhloBounds & { shardId: string }>
 getPhloBounds(): Promise<INodePhloBounds>   // reads the node status once, then returns the kept values
 getMinPhloPrice(): Promise<bigint>          // getPhloBounds().minPhloPrice
 getMaxPhloLimit(): Promise<bigint | null>   // getPhloBounds().maxPhloLimit
@@ -2271,20 +2298,26 @@ its own:
   it is a positive uint256. A missing or unusable value (`"0"`, `"2e7"`, `1.5`)
   leaves the maximum `null` and does not affect the minimum price.
 
-The read is lazy, so creating a client or switching a network sends no request;
-concurrent first calls share one request, and the price and the maximum always
-come from the same response. The status counts as read once it carries a usable
-`minPhloPrice`: from then on both values are kept for the life of the session,
-on the assumption that the node does not change them while a network is
-selected, and a status without `maxPhloLimit` keeps `null`. A failed request or
-a status without a usable minimum is not kept: the call returns
-`DEFAULT_PHLO_PRICE` (and the maximum, if that status had one) and the next call
-reads again. On `scala`, which reports neither field, the price stays
-`DEFAULT_PHLO_PRICE` and no limit is checked, as before.
+The read is lazy. Creating a client or switching a network sends no request,
+and concurrent first calls share one request. Fee lookups use the cached
+values once a usable `minPhloPrice` has been read. Until then, they return
+`DEFAULT_PHLO_PRICE` and the known maximum, and retry on the next call. On
+`scala`, which reports neither field, the price stays `DEFAULT_PHLO_PRICE` and
+no limit is checked.
 
-`TransactionService.signDeploy` and `ReservationAdapter.transfer` / `deploy`
-take both values with one `getPhloBounds()` call. The minimum is the default
-phlo price and the lower bound of an explicit one; the maximum is the upper
+`getSigningParameters` uses the same status request to look up the validator's
+`shardId`. After a successful status response that omits the shard, signing
+can reuse the same request or config fallback while the fee price is cached.
+An unsuccessful status request leaves shard discovery eligible for retry. A
+reported mismatch blocks signing until the validator reports the expected shard
+or the session changes. Shard discovery can also refresh the available fee
+bounds. Fee lookups keep their usual fallback values and ignore bounds from a
+mismatched validator.
+
+`TransactionService.signDeploy` receives the shard and both fee bounds from
+`getSigningParameters`. `ReservationAdapter.transfer` / `deploy` check the
+balance and reserve the budget calculated by the signing service. The minimum
+is the default phlo price and the lower bound of an explicit one. The maximum is the upper
 bound of an explicit phlo limit (`validatePhloSettings`), so a deploy the node
 would refuse is rejected before anything is signed or reserved. An omitted limit
 is `DEFAULT_PHLO_LIMIT`, or the maximum when it is lower (`createDeployPhlo`).
@@ -2838,17 +2871,12 @@ signing step inside it.
 `pendingAmount` already carries the whole locked cost — `amount` plus the
 transfer gas reserve of the network for a transfer (`GasFee.MAX` on `scala`,
 `phloLimit * phloPrice` on `rust`), `phloLimit * phloPrice` for a deploy — so the
-reserved balance is a plain sum with nothing added on top of it. The phlo values
-are read from `details` **once**, when the operation starts: `transfer` and
-`deploy` copy `details` before anything is awaited, read the node minimum phlo
-price and maximum phlo limit (`NetworkSession.getPhloBounds()`), validate the
-phlo values against the price bound of the current network, that minimum and
-that maximum, resolve them with `createDeployPhlo` (an omitted price becomes the
-minimum, an omitted limit `DEFAULT_PHLO_LIMIT` or the maximum when it is lower),
-and sign and reserve
-from that snapshot, so a caller changing the `details` object afterwards cannot
-make the reservation and the signed deploy disagree. Each reservation is created with the precision of
-the current network.
+reserved balance is a plain sum with nothing added on top of it. `transfer` and
+`deploy` copy `details` when the operation starts. `TransactionService` resolves
+the shard and fee bounds through `NetworkSession.getSigningParameters()` and
+calculates the maximum charge from the values it will sign. The reservation
+adapter uses that charge for the balance check before signing and for the
+reservation. Each reservation carries the precision of the selected network.
 
 `getPendingTransactions(accountId?)` is gone. It rendered stored reservations as
 transactions directly, which only worked for the sender; it is replaced by
