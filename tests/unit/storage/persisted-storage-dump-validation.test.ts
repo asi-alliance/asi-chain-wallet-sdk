@@ -13,6 +13,7 @@ import {
     PERSISTED_STORAGE_DUMP_TYPE,
     PERSISTED_STORAGE_DUMP_VERSION,
     CURRENT_STORAGE_VERSION,
+    NATIVE_TOKEN_DECIMALS_AMOUNT,
 } from "@config/index";
 import { arrayBufferToBase64, encodeBase16 } from "@utils/codec";
 import {
@@ -305,6 +306,39 @@ test("decrypted tables of a consistent storage are valid", () => {
         ).isValid,
         true,
         "a network with explicit native token decimals is valid",
+    );
+});
+
+test("dump network uniqueness uses the default native token decimals", () => {
+    const tables: TDumpTables = createTables();
+    const network: TDumpTableRecord = findRecord(
+        tables,
+        "CUSTOM_NETWORKS",
+        "custom-network",
+    );
+    const explicitNetwork: TDumpTableRecord = {
+        ...network,
+        id: "another-network",
+        name: "Another custom network",
+        config: {
+            ...network.config,
+            nativeTokenDecimals: NATIVE_TOKEN_DECIMALS_AMOUNT,
+        },
+    };
+    tables.CUSTOM_NETWORKS.push(explicitNetwork);
+
+    const duplicate: TPersistedStorageDumpValidation =
+        validatePersistedStorageTables(tables, PERSISTED_STORAGE_TABLES);
+    assert.equal(duplicate.isValid, false);
+    assert.equal(
+        !duplicate.isValid && duplicate.rejection,
+        PersistedStorageImportRejection.INVALID_FORMAT,
+    );
+
+    explicitNetwork.config.nativeTokenDecimals = 18;
+    assert.equal(
+        validatePersistedStorageTables(tables, PERSISTED_STORAGE_TABLES).isValid,
+        true,
     );
 });
 

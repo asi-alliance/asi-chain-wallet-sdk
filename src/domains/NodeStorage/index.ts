@@ -197,7 +197,7 @@ export default class NodeStorage implements ITableService<ITableRecord> {
 
             table[String(record.id)] = {
                 ...record,
-                createdAt: record.createdAt || Date.now(),
+                createdAt: record.createdAt ?? Date.now(),
                 updatedAt: record.updatedAt ?? Date.now(),
             };
 
@@ -213,7 +213,7 @@ export default class NodeStorage implements ITableService<ITableRecord> {
             for (const record of records) {
                 table[String(record.id)] = {
                     ...record,
-                    createdAt: record.createdAt || Date.now(),
+                    createdAt: record.createdAt ?? Date.now(),
                     updatedAt: record.updatedAt ?? Date.now(),
                 };
             }

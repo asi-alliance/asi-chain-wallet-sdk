@@ -324,6 +324,12 @@ export const runPersistedStorageDumpContract = (
     test("import restores wallets that a new client opens", async () => {
         await seedStorage();
 
+        const [customNetwork] = await storage.getAll(CUSTOM_NETWORKS_DATA_KEY);
+        assert.ok(customNetwork);
+        await storage.update(CUSTOM_NETWORKS_DATA_KEY, customNetwork.id, {
+            createdAt: 0,
+        });
+
         const signerIds: string[] = (await storage.getAll(SIGNERS_DATA_KEY)).map(
             (signer: ITableRecord) => signer.id,
         );

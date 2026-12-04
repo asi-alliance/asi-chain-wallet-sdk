@@ -54,7 +54,7 @@ export const runStorageContract = (
 
     test("insert keeps given timestamps and stamps missing ones", async () => {
         const storage = createStorage();
-        const createdAt: number = 1_700_000_000_000;
+        const createdAt: number = 0;
         const updatedAt: number = 1_700_000_100_000;
 
         await storage.createTable("timestamps");

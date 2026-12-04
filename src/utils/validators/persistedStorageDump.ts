@@ -1,6 +1,7 @@
 import {
     BASELINE_STORAGE_VERSION,
     CURRENT_STORAGE_VERSION,
+    NATIVE_TOKEN_DECIMALS_AMOUNT,
     PERSISTED_STORAGE_DUMP_TYPE,
     PERSISTED_STORAGE_DUMP_VERSION,
 } from "@config/index";
@@ -475,11 +476,10 @@ const readDumpNetworkConfig = (config: unknown): INetworkConfig | null => {
         return null;
     }
 
-    if (nativeTokenDecimals === undefined) {
-        return { ValidatorURL, ReadOnlyURL, IndexerURL, nodeApiProfile };
-    }
-
-    if (!isNativeTokenDecimals(nativeTokenDecimals)) {
+    if (
+        nativeTokenDecimals !== undefined &&
+        !isNativeTokenDecimals(nativeTokenDecimals)
+    ) {
         return null;
     }
 
@@ -488,7 +488,7 @@ const readDumpNetworkConfig = (config: unknown): INetworkConfig | null => {
         ReadOnlyURL,
         IndexerURL,
         nodeApiProfile,
-        nativeTokenDecimals,
+        nativeTokenDecimals: nativeTokenDecimals ?? NATIVE_TOKEN_DECIMALS_AMOUNT,
     };
 };
 
