@@ -192,7 +192,7 @@ useNativeAsset(currentNetwork: INetworkRecord | null): Asset
 
 Returns the native asset of the current network, `getNativeAsset(config)` from
 the SDK, so amounts are formatted and parsed with that network's
-`nativeTokenDecimals` (8 on DevNet, 18 on Dev and TestNet). Before a network is
+`nativeTokenDecimals` (8 on DevNet, 18 on Dev and Testnet). Before a network is
 known it returns `DEFAULT_ASSET`. Memoized on the network record, which is a new
 object on every `NETWORKS_CHANGED` event, so a precision change of the current
 network reaches every page. `AccountCard`, `DeployPage`, `TxHistoryPage`, and
@@ -235,9 +235,9 @@ of silently swallowed, and `security.autoLockMs` comes from
 ### networksConfig.ts
 
 Builds `NETWORKS_CONFIG: TNetworksConfig` from `import.meta.env` (`DevNet`, `Dev`,
-`AlexanderNet`, `TestNet`, plus an empty `MainNet` placeholder) and exposes
+`AlexanderNet`, `Testnet`, plus an empty `MainNet` placeholder) and exposes
 `DEFAULT_NETWORK` (default `"DevNet"`; set `VITE_DEFAULT_NETWORK` to `Dev` or
-`TestNet` to start on a Rust network).
+`Testnet` to start on a Rust network).
 
 `nodeApiProfile` is read from env per network rather than hardcoded, the same way
 `DEFAULT_NETWORK` already was:
@@ -251,7 +251,7 @@ Env keys: `VITE_DEVNET_NODE_API_PROFILE=scala`, `VITE_DEV_NODE_API_PROFILE=rust`
 `VITE_MAINNET_NODE_API_PROFILE`. New keys must also be declared in
 `playground/src/vite-env.d.ts`.
 
-TestNet endpoints come from env too (`VITE_TESTNET_VALIDATOR_URL`,
+Testnet endpoints come from env too (`VITE_TESTNET_VALIDATOR_URL`,
 `VITE_TESTNET_READONLY_URL`, `VITE_TESTNET_INDEXER_URL`), like the other
 networks.
 
@@ -272,7 +272,7 @@ Env keys: `VITE_DEVNET_NATIVE_TOKEN_DECIMALS`, `VITE_DEV_NATIVE_TOKEN_DECIMALS`,
 `VITE_MAINNET_NATIVE_TOKEN_DECIMALS`. A missing or blank key leaves the field
 unset, so the SDK applies 8; any other value is passed to the SDK as a number,
 and an invalid one (`19`, `1.5`, text) makes `Client.create` throw at startup
-rather than run with a wrong precision. Dev and TestNet run with 18 decimals,
+rather than run with a wrong precision. Dev and Testnet run with 18 decimals,
 DevNet with 8.
 
 For validators that omit `shardId` in `/api/status`, set a built-in network's
@@ -290,7 +290,7 @@ boot. An application that would rather refuse an unknown profile should throw in
 its own wrapper instead — the SDK still rejects an invalid value it is given
 directly.
 
-`DevNet` runs the legacy Scala node, `Dev` and `TestNet` the Rust node with the
+`DevNet` runs the legacy Scala node, `Dev` and `Testnet` the Rust node with the
 #881 API (profile `rust`). `AlexanderNet` is configured only through its env
 keys and is not a target of the SDK.
 
@@ -315,7 +315,7 @@ surfaces use, so the unit comes from `asset.getName()` rather than a hardcoded
 `"ASI"`.
 
 `formatTransactionAmount` renders a history amount, which the SDK passes on as
-the indexer returned it (the TestNet indexer sends 77 fractional digits). It
+the indexer returned it (the Testnet indexer sends 77 fractional digits). It
 converts exactly with the SDK (`fromAtomicAmount(toExactAtomicAmount(amount,
 decimals), decimals)`), which drops trailing zeros; a missing amount renders as
 `-`, and a value the conversion rejects (malformed, or with a nonzero digit

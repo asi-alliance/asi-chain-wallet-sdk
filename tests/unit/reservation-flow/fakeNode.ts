@@ -6,7 +6,7 @@ import { INetworkConfig, NetworkName, TNetworksConfig } from "@domains/Network";
 import { NodeApiProfile } from "@domains/NodeApiProfile";
 import { SignedResult } from "@services/Signer";
 
-export const FAKE_NETWORK: NetworkName = "FakeTestNet";
+export const FAKE_NETWORK: NetworkName = "FakeTestnet";
 
 const LATEST_BLOCK_NUMBER: number = 100;
 
