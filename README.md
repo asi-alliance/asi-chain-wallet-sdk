@@ -109,7 +109,7 @@ const networksConfig: TNetworksConfig = {
         IndexerURL: "",
         nodeApiProfile: NodeApiProfile.SCALA,
     },
-    TestNet: {
+    Testnet: {
         ValidatorURL: "",
         ReadOnlyURL: "",
         IndexerURL: "",
@@ -419,7 +419,7 @@ not kept and the operation falls back to `DEFAULT_PHLO_PRICE`. An explicit
 reserved. `await client.getMinPhloPrice()` returns the minimum and reads it if
 needed; `getTransferGasReserve()` is synchronous and uses the minimum already
 read, so call `getMinPhloPrice()` first when a network has just been selected.
-On TestNet the minimum is `100000000000`, so the default deploy budget and the
+On Testnet the minimum is `100000000000`, so the default deploy budget and the
 transfer gas reserve are `500000 * 10^11` atomic units (0.05 ASI).
 
 The same status read also gives the largest phlo limit the node accepts
