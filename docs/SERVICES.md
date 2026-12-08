@@ -252,10 +252,13 @@ confirmation, a deploy verdict (`Rejected`, `Expired`, `Failed`) or expiry
 removes it and fires the matching callback. Any other poller failure (a polling
 error or the watch timeout) only stops the watcher and fires `onFailed` — the
 reservation and its expiration timer stay, so the deploy status being unknown
-keeps the funds locked until the reservation genuinely expires. The expiration
-timer is set through `setLongTimeout`, so an expiry further away than
-`MAX_TIMER_DELAY_MS` (about 24.8 days) does not fire early. Implements
-`IClosable` (see [ClosableDomain](DOMAINS.md#closabledomain-srcdomainsclosabledomainindexts)).
+keeps the funds locked until the reservation genuinely expires. On the `rust`
+profile the watch timeout is the reservation's remaining lifetime instead of
+the fixed `DEPLOY_STATUS_POLLING_TIMEOUT`, because a queued deploy can outlive
+the fixed timeout and still land. The expiration timer is set through
+`setLongTimeout`, so an expiry further away than `MAX_TIMER_DELAY_MS` (about
+24.8 days) does not fire early. Implements `IClosable` (see
+[ClosableDomain](DOMAINS.md#closabledomain-srcdomainsclosabledomainindexts)).
 
 It extends `ItemManager<ITransactionReservation>`, so the map, the filtered
 reads, and `clear` come from there instead of being reimplemented over a private
@@ -660,8 +663,10 @@ sorts the rest newest-first. `paginatePendingTransactions` serves the
 pending-only source and is a plain slice of that list.
 
 A pending row is not necessarily newer than every indexed one — a reservation
-lives up to `RESERVATION_EXPIRATION_TIME`, and the indexer keeps returning older
-history — so the requested page cannot be split between the two sources.
+lives up to its profile's reservation TTL (`RESERVATION_EXPIRATION_TIME` on
+`scala`, `DEPLOY_PENDING_EXPIRATION_TIME` on `rust`), and the indexer keeps
+returning older history — so the requested page cannot be split between the two
+sources.
 `createHistoryWindow` widens the indexer request instead: the executed offset is
 the caller's offset minus the pending count (floored at `0`) and the executed
 limit is the caller's limit plus the pending count, which guarantees the merged
@@ -1350,9 +1355,9 @@ interface IDeployPayload {
 
 `signDeploy` is the shared core and is now **public**, because a caller that
 submits the deploy itself needs exactly this half: resolve the node API adapter
-of the current network → read the node minimum phlo price and maximum phlo limit
-(`nodeApiProvider.getNetworkSession().getPhloBounds()`, one status read per
-network) → validate the payload through `validateDeployPayload`
+of the current network → resolve its signing shard and fee bounds
+(`nodeApiProvider.getNetworkSession().getSigningParameters(shardId)`) →
+validate the payload through `validateDeployPayload`
 with the adapter's price bound, that minimum and that maximum (`ensureValid` turns a rejection
 into a thrown error) → resolve the phlo values with `createDeployPhlo` (an overflowing
 `phloLimit * phloPrice` is refused here, before any request) → read the latest
@@ -1361,8 +1366,7 @@ assemble the `DeployData` with the price in the adapter's format
 (`toDeployPhloPrice`) → serialize with the adapter (`serializeDeployData`) +
 `blake2b-256` hash + sign, and return the `SignedResult`. Defaults
 `phloLimit` from config (or to the node maximum when it is lower), `phloPrice`
-to the node minimum and `shardId` to
-`"root"`, and sets
+to the node minimum and `shardId` to the resolved shard, and sets
 `validAfterBlockNumber` to the chain head minus one.
 
 The adapter is resolved once per call, so the bound, the price format and the
@@ -1412,6 +1416,9 @@ interface IDeployWatchCallbacks {
 
 `IDeployWatchHandle = { cancel(): void; done: Promise<IDeployConfirmedResult> }`.
 Defaults: 5s interval, 180s timeout. Re-entrancy is guarded so ticks never overlap.
+`TransactionReservationsManager` overrides the timeout on the `rust` profile with
+the reservation's remaining lifetime, so a deploy that waits in the node's queue
+is still watched when the fixed 180s deadline would have passed.
 The timeout is a timer of its own (`setLongTimeout`), so it fires on time even
 while a status request is still outstanding, and a timeout above
 `MAX_TIMER_DELAY_MS` (about 24.8 days, or `Infinity`) does not fire early.
@@ -1469,7 +1476,7 @@ direction. `queryOptions.ts` defines `Pagination` (`{ offset?, limit? }`),
 
 Amounts (`amount_asi`, gas) are display strings in ASI and are passed on as the
 indexer returns them, without rounding: a string must be a decimal
-(`DECIMAL_REGEX`) and is kept verbatim, including trailing zeros (the TestNet
+(`DECIMAL_REGEX`) and is kept verbatim, including trailing zeros (the Testnet
 indexer returns 77 fractional digits); a JSON number, which the DevNet indexer
 still returns, is turned into a string only when it is finite and within
 `Number.MAX_SAFE_INTEGER` (`TODO`: accept strings only once that indexer

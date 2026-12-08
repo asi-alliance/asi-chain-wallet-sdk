@@ -83,6 +83,15 @@ export default abstract class NodeApiAdapter {
         };
     }
 
+    protected getDeployStatusErrorResult(
+        error: unknown,
+    ): IDeployStatusResult {
+        return {
+            status: DeployStatus.CHECK_ERROR,
+            errorMessage: getErrorMessage(error, UnknownErrorReason.NODE_API),
+        };
+    }
+
     public async getDeployStatus(
         deployHash: string,
     ): Promise<IDeployStatusResult> {
@@ -97,13 +106,7 @@ export default abstract class NodeApiAdapter {
 
             return this.getIncludedDeployStatus(deploy);
         } catch (error) {
-            return {
-                status: DeployStatus.CHECK_ERROR,
-                errorMessage: getErrorMessage(
-                    error,
-                    UnknownErrorReason.NODE_API,
-                ),
-            };
+            return this.getDeployStatusErrorResult(error);
         }
     }
 

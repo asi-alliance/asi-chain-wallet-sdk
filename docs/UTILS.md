@@ -28,8 +28,16 @@ Runtime defaults used across the SDK.
   the transfer gas reserve on the `scala` profile; on `rust` a transfer reserves
   its signed budget, `phloLimit * phloPrice` (see `NodeApiAdapter` in
   `DOMAINS.md`).
-- `DEPLOY_STATUS_POLLING_TIMEOUT: number` — reservation deploy watch timeout (3 min).
-- `RESERVATION_EXPIRATION_TIME: number` — reservation TTL (5 min).
+- `DEPLOY_STATUS_POLLING_TIMEOUT: number` — deploy watch timeout (3 min). A
+  `TransactionReservationsManager` watch on the `rust` profile uses the
+  reservation's remaining lifetime instead, so a queued deploy keeps being
+  watched (see `SERVICES.md`).
+- `RESERVATION_EXPIRATION_TIME: number` — reservation TTL on the `scala` profile
+  (5 min).
+- `DEPLOY_PENDING_EXPIRATION_TIME: number` — reservation TTL on the `rust`
+  profile (45 min), because an accepted deploy can wait in the node's deploy
+  queue for longer than the fixed watch timeout and reservation TTL (see
+  `SERVICES.md`).
 - `DEPLOY_VERDICT_REQUEST_TIMEOUT: number` — the longest a validator verdict
   request may take (2s); a client configured with a shorter timeout keeps its
   own (see `ValidatorClient` in `DOMAINS.md`).
@@ -273,13 +281,21 @@ isSameNetworkConfig(first: INetworkConfig, second: INetworkConfig): boolean
 
 `isNetworkConfigChanged` reports whether an update changes any field of
 `NETWORK_CONFIG_FIELDS` (the endpoint URLs, `nodeApiProfile` and
-`nativeTokenDecimals`); `isNetworkConnectionChanged` looks only at
-`NETWORK_CONNECTION_FIELDS` (the URLs and `nodeApiProfile`). A field the update
-leaves `undefined` counts as unchanged. `Client.updateNetwork` drops the
+`nativeTokenDecimals`, and the optional service URLs).
+`isNetworkConnectionChanged` looks only at `NETWORK_CONNECTION_FIELDS` (the
+node and indexer URLs and `nodeApiProfile`). A field the update leaves
+`undefined` counts as unchanged. `Client.updateNetwork` drops the
 reservations of open wallets only on a connection change: every reservation
 carries its own precision, so a change of `nativeTokenDecimals` alone keeps
 them. `isSameNetworkConfig` (behind `validateNetworkUniqueness`) still compares
-the precision, so two networks that differ only in decimals are distinct.
+the precision, so two networks that differ only in decimals are distinct. It
+does not compare the optional service URLs, so those URLs alone do not make a
+network distinct.
+
+The optional `shardId` also participates in config change detection.
+Setting it to `undefined` explicitly clears the signing shard. Omitting it
+keeps the current value. The shard setting has no effect on network
+uniqueness or reservation cleanup.
 
 ### Error messages
 
@@ -428,12 +444,14 @@ zeros (`"0123"`) are rejected. `RustNodeApiAdapter.getLatestBlockNumber` throws
 on a failed check, and `BlockService` turns that into `INVALID_BLOCK_NUMBER`.
 
 `validateNetworkConfigUrls` runs `validateUrl` over every endpoint field present
-in the config (`NETWORK_URL_FIELDS`); `allowEmpty` lets the built-in seed config
-keep empty placeholder URLs. `validateNetworkUniqueness` rejects a network whose
-endpoints and profile equal another network's ("Network with the same config
-already exists") or whose name is taken ("Network with the same name already
-exists"); callers pass the other networks, excluding the one being updated. Both
-are used by the network fabric and by `NetworkConfigProvider.set`.
+in the config (`NETWORK_URL_FIELDS` and `NETWORK_SERVICE_URL_FIELDS`); `allowEmpty`
+lets the built-in seed config keep empty node and indexer URL placeholders.
+Optional service URLs must be non-empty when supplied.
+`validateNetworkUniqueness` rejects a network whose endpoints, profile and
+precision equal another network's ("Network with the same config already
+exists") or whose name is taken ("Network with the same name already exists");
+callers pass the other networks, excluding the one being updated. Both are used
+by the network fabric and by `NetworkConfigProvider.set`.
 
 `validatePrivateKey` checks both things a raw key can get wrong: the byte length
 (`PRIVATE_KEY_LENGTH`, 32) and membership in the secp256k1 scalar range, via

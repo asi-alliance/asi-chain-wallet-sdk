@@ -12,8 +12,16 @@ export interface INetworkEndpoints {
     IndexerURL: string;
 }
 
-export interface INetworkConfig extends INetworkEndpoints {
+export interface INetworkServiceUrls {
+    BridgeBackendURL?: string | undefined;
+    ExplorerURL?: string | undefined;
+    FaucetURL?: string | undefined;
+}
+
+export interface INetworkConfig extends INetworkEndpoints, INetworkServiceUrls {
     nodeApiProfile: NodeApiProfile;
+    /** Optional expected signing shard. Defaults to the validator's advertised shard. */
+    shardId?: string;
     // TODO(next-major): make nativeTokenDecimals required like nodeApiProfile
     // and migrate stored custom networks that were saved without it.
     nativeTokenDecimals?: number;
@@ -83,6 +91,15 @@ export const NETWORK_URL_FIELDS: (keyof INetworkEndpoints)[] = Object.keys(
     NETWORK_URL_FIELD_MAP,
 ) as (keyof INetworkEndpoints)[];
 
+const NETWORK_SERVICE_URL_FIELD_MAP: Record<keyof INetworkServiceUrls, true> = {
+    BridgeBackendURL: true,
+    ExplorerURL: true,
+    FaucetURL: true,
+};
+
+export const NETWORK_SERVICE_URL_FIELDS: (keyof INetworkServiceUrls)[] =
+    Object.keys(NETWORK_SERVICE_URL_FIELD_MAP) as (keyof INetworkServiceUrls)[];
+
 export const NETWORK_CONNECTION_FIELDS: (keyof INetworkConfig)[] = [
     ...NETWORK_URL_FIELDS,
     "nodeApiProfile",
@@ -90,5 +107,7 @@ export const NETWORK_CONNECTION_FIELDS: (keyof INetworkConfig)[] = [
 
 export const NETWORK_CONFIG_FIELDS: (keyof INetworkConfig)[] = [
     ...NETWORK_CONNECTION_FIELDS,
+    "shardId",
     "nativeTokenDecimals",
+    ...NETWORK_SERVICE_URL_FIELDS,
 ];

@@ -12,6 +12,8 @@ import {
     INetworkConfig,
     INetworkRecord,
     INetworkRecordInput,
+    INetworkServiceUrls,
+    INetworkUpdate,
     IResolvedNetworkConfig,
 } from "@domains/Network";
 import { NodeApiProfile } from "@domains/NodeApiProfile";
@@ -271,6 +273,82 @@ test("precision takes part in config changes and duplicates but not in connectio
         }),
         true,
     );
+});
+
+test("service URLs change metadata without changing network identity or connection", () => {
+    const config: IResolvedNetworkConfig = createNetworkConfigSnapshot(
+        createConfig(),
+    );
+    const urls = {
+        BridgeBackendURL: "https://bridge.example",
+        ExplorerURL: "https://explorer.example",
+        FaucetURL: "https://faucet.example",
+    };
+
+    assert.equal(isNetworkConfigChanged(config, urls), true);
+    assert.equal(isNetworkConnectionChanged(config, urls), false);
+    assert.equal(isSameNetworkConfig(config, { ...config, ...urls }), true);
+});
+
+test("explicitly clearing a service URL changes the config but not the connection", () => {
+    const config: IResolvedNetworkConfig = createNetworkConfigSnapshot({
+        ...createConfig(),
+        BridgeBackendURL: "https://bridge.example",
+        ExplorerURL: "https://explorer.example",
+        FaucetURL: "https://faucet.example",
+    });
+    const fields: (keyof INetworkServiceUrls)[] = [
+        "BridgeBackendURL",
+        "ExplorerURL",
+        "FaucetURL",
+    ];
+    const clearAll: INetworkUpdate = {
+        config: {
+            BridgeBackendURL: undefined,
+            ExplorerURL: undefined,
+            FaucetURL: undefined,
+        },
+    };
+
+    assert.equal(isNetworkConfigChanged(config, clearAll.config), true);
+
+    for (const field of fields) {
+        const update: INetworkUpdate = { config: { [field]: undefined } };
+
+        assert.equal(isNetworkConfigChanged(config, update.config), true);
+        assert.equal(isNetworkConnectionChanged(config, update.config), false);
+        assert.equal(
+            isNetworkConfigChanged(
+                { ...config, [field]: undefined },
+                update.config,
+            ),
+            false,
+        );
+    }
+
+    assert.equal(isNetworkConfigChanged(config, {}), false);
+    assert.equal(
+        isNetworkConfigChanged(config, { nativeTokenDecimals: undefined }),
+        false,
+    );
+});
+
+test("default network configuration exposes optional service URLs", () => {
+    const provider: NetworkConfigProvider = new NetworkConfigProvider();
+    const urls = {
+        BridgeBackendURL: "https://bridge.example",
+        ExplorerURL: "https://explorer.example",
+        FaucetURL: "https://faucet.example",
+    };
+
+    provider.initialize({ example: { ...createConfig(), ...urls } });
+
+    assert.equal(
+        provider.get("example").config.BridgeBackendURL,
+        urls.BridgeBackendURL,
+    );
+    assert.equal(provider.get("example").config.ExplorerURL, urls.ExplorerURL);
+    assert.equal(provider.get("example").config.FaucetURL, urls.FaucetURL);
 });
 
 test("invalid explicit precision is rejected by configuration and never falls back to 8", () => {

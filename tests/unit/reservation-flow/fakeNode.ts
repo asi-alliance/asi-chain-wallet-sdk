@@ -6,7 +6,7 @@ import { INetworkConfig, NetworkName, TNetworksConfig } from "@domains/Network";
 import { NodeApiProfile } from "@domains/NodeApiProfile";
 import { SignedResult } from "@services/Signer";
 
-export const FAKE_NETWORK: NetworkName = "FakeTestNet";
+export const FAKE_NETWORK: NetworkName = "FakeTestnet";
 
 const LATEST_BLOCK_NUMBER: number = 100;
 
@@ -183,6 +183,10 @@ export const startFakeNode = async (): Promise<IFakeNode> => {
         response: http.ServerResponse,
     ): Promise<void> => {
         const url: string = request.url ?? "";
+        if (url === "/api/status") {
+            sendJson(response, { shardId: "root", minPhloPrice: 1 });
+            return;
+        }
 
         if (url.startsWith("/api/deploy-finalization-status/")) {
             sendJson(response, {
@@ -195,8 +199,13 @@ export const startFakeNode = async (): Promise<IFakeNode> => {
         }
 
         if (url.startsWith("/api/deploy/")) {
-            response.writeHead(404, { "content-type": "text/plain" });
-            response.end("Not found");
+            response.writeHead(404, { "content-type": "application/json" });
+            response.end(
+                JSON.stringify({
+                    error: "deploy_not_found",
+                    message: "No deploy with this ID found in any finalized block",
+                }),
+            );
 
             return;
         }

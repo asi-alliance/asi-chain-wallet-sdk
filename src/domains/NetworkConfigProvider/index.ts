@@ -13,6 +13,7 @@ import {
     ensureValid,
     generateRandomId,
     validateNativeTokenDecimals,
+    validateNetworkShardId,
     validateNetworkConfigUrls,
     validateNetworkUniqueness,
     validateNodeApiProfile,
@@ -74,6 +75,14 @@ export default class NetworkConfigProvider {
             ) {
                 console.warn(
                     `NetworkConfigProvider: Skipped stored network "${record.name}" with invalid nativeTokenDecimals`,
+                );
+
+                return;
+            }
+
+            if (!validateNetworkShardId(record.config.shardId).isValid) {
+                console.warn(
+                    `NetworkConfigProvider: Skipped stored network "${record.name}" with invalid shardId`,
                 );
 
                 return;
