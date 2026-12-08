@@ -227,7 +227,7 @@ const createPoller = (
 
     const networkContext: INetworkContextInput = {
         networkId: "rust-test",
-        name: "RustTestNet",
+        name: "RustTestnet",
         config: NETWORK_CONFIG,
         clients,
         api: createNodeApiAdapter(NodeApiProfile.RUST, clients),

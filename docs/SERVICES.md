@@ -1476,7 +1476,7 @@ direction. `queryOptions.ts` defines `Pagination` (`{ offset?, limit? }`),
 
 Amounts (`amount_asi`, gas) are display strings in ASI and are passed on as the
 indexer returns them, without rounding: a string must be a decimal
-(`DECIMAL_REGEX`) and is kept verbatim, including trailing zeros (the TestNet
+(`DECIMAL_REGEX`) and is kept verbatim, including trailing zeros (the Testnet
 indexer returns 77 fractional digits); a JSON number, which the DevNet indexer
 still returns, is turned into a string only when it is finite and within
 `Number.MAX_SAFE_INTEGER` (`TODO`: accept strings only once that indexer
