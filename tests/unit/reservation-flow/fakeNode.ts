@@ -199,8 +199,13 @@ export const startFakeNode = async (): Promise<IFakeNode> => {
         }
 
         if (url.startsWith("/api/deploy/")) {
-            response.writeHead(404, { "content-type": "text/plain" });
-            response.end("Not found");
+            response.writeHead(404, { "content-type": "application/json" });
+            response.end(
+                JSON.stringify({
+                    error: "deploy_not_found",
+                    message: "No deploy with this ID found in any finalized block",
+                }),
+            );
 
             return;
         }

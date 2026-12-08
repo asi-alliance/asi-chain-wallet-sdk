@@ -30,6 +30,7 @@ interface IReservationPayload {
     pendingAmount: bigint;
     kind: TransactionReservationKind;
     gasCost?: bigint;
+    expirationTime?: number;
 }
 
 export interface ICreateTransferReservationPayload extends IReservationPayload {
@@ -87,7 +88,9 @@ export default class TransactionReservationFabric {
             networkId,
             accountId: account.getId(),
             pendingAmount: pendingAmount.toString(),
-            expirationTime: Date.now() + RESERVATION_EXPIRATION_TIME,
+            expirationTime:
+                payload.expirationTime ??
+                Date.now() + RESERVATION_EXPIRATION_TIME,
             kind,
             details,
         };
