@@ -284,8 +284,8 @@ The value is narrowed through `toNodeApiProfile` rather than cast with
 `as NodeApiProfile`: env vars are strings of unknown content, and a cast only
 hides that from the type checker until `Client.create` throws at startup. The
 helper runs the SDK's own `isNodeApiProfile` guard and falls back to
-`DEFAULT_NODE_API_PROFILE` (`scala`) when the key is missing or misspelled, so a
-typo in `.env` starts the playground on the legacy profile instead of failing to
+`DEFAULT_NODE_API_PROFILE` (`rust`) when the key is missing or misspelled, so a
+typo in `.env` starts the playground on the Rust profile instead of failing to
 boot. An application that would rather refuse an unknown profile should throw in
 its own wrapper instead — the SDK still rejects an invalid value it is given
 directly.
@@ -666,9 +666,10 @@ submit it emits an `INetworkModalPayload`; the page maps that to
 `addNetwork(name, config)` or `updateNetwork(id, { name, config })`.
 
 The profile is a `<select>` populated from `NODE_API_PROFILE_DESCRIPTORS`, with
-options labelled `"<label> (<stability>)"` — e.g. `Rust node (experimental)`. It
-defaults to `initialConfig?.nodeApiProfile ?? DEFAULT_NODE_API_PROFILE`, so
-editing preselects the network's current profile and adding preselects `scala`.
+options labelled `"<label> (<stability>)"` - e.g. `Rust node (stable)` and
+`Scala node (legacy)`. It defaults to
+`initialConfig?.nodeApiProfile ?? DEFAULT_NODE_API_PROFILE`, so editing
+preselects the network's current profile and adding preselects `rust`.
 On submit the selected value goes through `toNodeApiProfile` rather than a cast,
 so form data that is not a known profile falls back instead of reaching
 `Client.create` as a lie about its type. This is the one place a default profile
