@@ -197,6 +197,18 @@ class Account {
             networkId,
         );
     }
+
+    public async getPendingDeployTransactions(
+        networkId?: NetworkId,
+        pagination?: Pagination,
+    ): Promise<Transaction[]> {
+        return ApiServiceRegistry.getInstance().accountData.getPendingDeployTransactions(
+            this.address,
+            encodeBase16(this.publicKey),
+            pagination,
+            networkId,
+        );
+    }
 }
 
 export default Account;

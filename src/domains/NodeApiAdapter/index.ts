@@ -16,7 +16,10 @@ import { GasFee } from "@config/index";
 import { UnknownErrorReason } from "@domains/CustomError";
 import SignerService from "@services/Signer";
 import type { IApiClients } from "@domains/ApiClientManager";
-import type { TransactionHistoryQueryData } from "@services/GraphqlParser";
+import type {
+    PendingDeploysQueryData,
+    TransactionHistoryQueryData,
+} from "@services/GraphqlParser";
 import type { Pagination } from "@services/GraphqlParser/queryOptions";
 import type { SignedResult } from "@services/Signer";
 
@@ -142,5 +145,13 @@ export default abstract class NodeApiAdapter {
             publicKey,
             pagination,
         );
+    }
+
+    public getPendingDeploys(
+        _address: string,
+        _publicKey: string,
+        _pagination: Pagination = {},
+    ): Promise<PendingDeploysQueryData | undefined> {
+        return Promise.resolve(undefined);
     }
 }

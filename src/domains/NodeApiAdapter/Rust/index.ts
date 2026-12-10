@@ -17,6 +17,8 @@ import {
     IDeployInfo,
     IDeployStatusResult,
 } from "@domains/Deploy";
+import type { PendingDeploysQueryData } from "@services/GraphqlParser";
+import type { Pagination } from "@services/GraphqlParser/queryOptions";
 import SignerService from "@services/Signer";
 
 interface ISimpleExploreDeployRequest {
@@ -44,6 +46,18 @@ const LATEST_BLOCK_PARAMS: IGetBlocksParams = {
 export default class RustNodeApiAdapter extends NodeApiAdapter {
     public getProfile(): NodeApiProfile {
         return NodeApiProfile.RUST;
+    }
+
+    public getPendingDeploys(
+        address: string,
+        publicKey: string,
+        pagination: Pagination = {},
+    ): Promise<PendingDeploysQueryData> {
+        return this.clients.indexer.getPendingDeploys(
+            address,
+            publicKey,
+            pagination,
+        );
     }
 
     public getMaxPhloPrice(): bigint {

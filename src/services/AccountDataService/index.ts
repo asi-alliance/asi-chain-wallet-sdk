@@ -66,4 +66,43 @@ export default class AccountDataService {
             return [];
         }
     }
+
+    public async getPendingDeployTransactions(
+        address: string,
+        publicKey: string,
+        pagination: Pagination = {},
+        networkId?: NetworkId,
+    ): Promise<Transaction[]> {
+        try {
+            const source: THistorySource = this.getHistorySource(networkId);
+
+            const response = await source.api.getPendingDeploys(
+                address,
+                publicKey,
+                pagination,
+            );
+
+            return response
+                ? GraphqlParser.mapPendingDeploys(
+                      response,
+                      source.networkId,
+                  )
+                : [];
+        } catch (error) {
+            if (GraphqlParser.isRecoverableNetworkError(error)) {
+                console.warn(
+                    "[GraphQL] Network error while loading pending deploys. Returning no pending rows.",
+                );
+
+                return [];
+            }
+
+            console.error(
+                "AccountDataService.getPendingDeployTransactions:",
+                error,
+            );
+
+            return [];
+        }
+    }
 }
