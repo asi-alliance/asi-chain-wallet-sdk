@@ -2604,7 +2604,8 @@ Both base clients install the same Axios `transformResponse`:
 `HttpResponseParser.parseWithBigIntegersAsStrings`. Chain amounts routinely
 exceed `Number.MAX_SAFE_INTEGER`, and Axios' default `JSON.parse` would round
 them off before any SDK code sees the response. The parser re-quotes unsafe
-integer literals so they survive as strings and can be turned into `BigInt`
+integer literals and non-canonical integer tokens in `ExprInt.data` and
+`ExprBigInt.data` so they survive as strings and can be turned into `BigInt`
 losslessly. See
 [HttpResponseParser](SERVICES.md#httpresponseparser-srcserviceshttpresponseparserindexts).
 

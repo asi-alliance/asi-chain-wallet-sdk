@@ -1541,19 +1541,28 @@ representable double. By the time SDK code sees the value, the precision is
 already gone — `BigInt` conversion afterwards cannot recover it.
 
 The parser scans the raw response text and re-quotes any **integer literal that
-is not a safe integer**, turning it into a string before parsing. Non-integers
-(floats, exponent notation) are left alone, since they were never exact to begin
-with.
+is not a safe integer**, turning it into a string before parsing. It also
+re-quotes a non-canonical integer token in `ExprInt.data` or `ExprBigInt.data`
+(for example `1.0`, `100.0`, `1e2` or `1.00000000000000001`) when the token
+parses to a non-negative safe integer. Those fields carry balances; quoting
+them preserves the source text so `AssetsService` rejects the value instead of
+accepting a rounded `Number`. Other numeric fields keep their JSON number type,
+including `ExprFloat.data`, `faultTolerance` and genuine fractional or
+out-of-range values.
 
 The scan is done by `JsonTextScanner.replaceNumbersOutsideStrings(json,
-replaceNumber)` (`src/services/JsonTextScanner`). It finds the next quote or
-number with a simple regex and, on a quote, walks to the end of the string with a
-plain loop that skips escaped characters, so digits inside a quoted string are
-never touched. The earlier version matched whole string literals with one
-backtracking regex, which a crafted response of unterminated, escaped quotes
-could drive into quadratic time; the scanner is linear in the response length,
-and the response size is no longer capped. The parse result is the same as
-before.
+replaceNumber)` (`src/services/JsonTextScanner`). The replacer receives the
+token and a context with the immediately preceding object key and its parent
+key, or `null` when they are unavailable, so `HttpResponseParser` can scope the
+non-canonical check to `ExprInt.data` and `ExprBigInt.data`.
+
+The scanner walks the response once and tracks the enclosing object keys. It
+skips quoted strings with a plain loop that handles escaped characters, so
+digits inside a string are never touched. The earlier version matched whole
+string literals with one backtracking regex, which a crafted response of
+unterminated, escaped quotes could drive into quadratic time; the scanner is
+linear in the response length, and the response size is no longer capped. The
+parse result for valid responses is the same as before.
 
 It is deliberately total: a non-string input is returned unchanged, and a parse
 failure falls back to the raw data instead of throwing, so a malformed response
