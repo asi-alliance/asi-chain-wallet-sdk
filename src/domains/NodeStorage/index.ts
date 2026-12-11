@@ -1,4 +1,5 @@
 import storage, { LocalStorage } from "node-persist";
+import { resolve } from "path";
 import { ITableRecord, ITableService } from "@domains/TableService";
 import { createMissingTableError } from "@utils/decorators";
 import { DEFAULT_NODE_STORAGE_DIR } from "@config/index";
@@ -16,7 +17,7 @@ export default class NodeStorage implements ITableService<ITableRecord> {
     private pendingInit: Promise<LocalStorage> | null = null;
 
     public constructor(storageDir: string = DEFAULT_NODE_STORAGE_DIR) {
-        this.storageDir = storageDir;
+        this.storageDir = resolve(storageDir);
     }
 
     public static getInstance(storageDir?: string): NodeStorage {
@@ -29,6 +30,10 @@ export default class NodeStorage implements ITableService<ITableRecord> {
 
     public async init(): Promise<void> {
         await this.getStorageInterface();
+    }
+
+    public usesDirectory(storageDir: string): boolean {
+        return this.storageDir === resolve(storageDir);
     }
 
     private getStorageInterface(): Promise<LocalStorage> {
@@ -171,16 +176,15 @@ export default class NodeStorage implements ITableService<ITableRecord> {
     }
 
     private async addTable(tableName: string): Promise<void> {
-        if (await this.readTable(tableName)) {
-            return;
+        if (!(await this.readTable(tableName))) {
+            await this.saveTable(tableName, {});
         }
 
-        await this.saveTable(tableName, {});
-
-        await this.modifyTableNames((tableNames: string[]) => [
-            ...tableNames,
-            tableName,
-        ]);
+        await this.modifyTableNames((tableNames: string[]) =>
+            tableNames.includes(tableName)
+                ? tableNames
+                : [...tableNames, tableName],
+        );
     }
 
     async createTable(tableName: string, _keyPath: string): Promise<void> {
@@ -283,7 +287,16 @@ export default class NodeStorage implements ITableService<ITableRecord> {
     }
 
     async clearTable(tableName: string): Promise<void> {
-        await this.modifyTable(tableName, () => ({}));
+        await this.tablesLock.runExclusive(
+            this.getTableKey(tableName),
+            async () => {
+                if (!(await this.getTableNames()).includes(tableName)) {
+                    throw createMissingTableError(tableName);
+                }
+
+                await this.saveTable(tableName, {});
+            },
+        );
     }
 
     private async removeTable(tableName: string): Promise<void> {

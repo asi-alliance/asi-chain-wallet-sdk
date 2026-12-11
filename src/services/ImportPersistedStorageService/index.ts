@@ -9,11 +9,12 @@ import {
     PersistedStorageImportError,
     PersistedStorageImportRejectedError,
     PersistedStorageImportRejection,
+    StorageOperation,
     UnknownErrorReason,
     UnsupportedEncryptionVersionError,
 } from "@domains/CustomError";
 import SecretsProvider from "@domains/SecretsProvider";
-import { IStorageFabricOptions, storageFabric } from "@fabrics/storage";
+import { IStorageFabricOptions, persistedStorageFabric } from "@fabrics/storage";
 import CryptoService from "@services/Crypto";
 import {
     IPersistedStorageDump,
@@ -153,8 +154,13 @@ export default class ImportPersistedStorageService {
         tables: TPersistedStorageTables,
         writtenIdsByTable: Map<string, string[]>,
     ): Promise<void> {
+        const registeredTables = new Set(await storage.getTableNames());
+
         for (const [tableName, records] of Object.entries(tables)) {
-            if (!(await storage.tableExists(tableName))) {
+            if (
+                !registeredTables.has(tableName) ||
+                !(await storage.tableExists(tableName))
+            ) {
                 await storage.createTable(tableName, "id");
             }
 
@@ -255,7 +261,10 @@ export default class ImportPersistedStorageService {
                 passwordProvider,
             );
 
-        const storage: ITableService<ITableRecord> = storageFabric(options);
+        const storage = persistedStorageFabric(
+            StorageOperation.OPEN_DATABASE,
+            options,
+        );
 
         const metadataRepository: StorageMetadataStorageRepository =
             StorageMetadataStorageRepository.getInstance(options);

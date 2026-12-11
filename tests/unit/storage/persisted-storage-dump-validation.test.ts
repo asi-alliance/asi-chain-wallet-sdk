@@ -744,6 +744,19 @@ test("malformed decrypted tables are rejected with their reason", () => {
             PersistedStorageImportRejection.INVALID_FORMAT,
         ],
         [
+            "network with an invalid shard id",
+            (tables) => {
+                findRecord(
+                    tables,
+                    "CUSTOM_NETWORKS",
+                    "custom-network",
+                ).config.shardId = " ";
+
+                return tables;
+            },
+            PersistedStorageImportRejection.INVALID_FORMAT,
+        ],
+        [
             "two networks with one name",
             (tables) => {
                 const network: TDumpTableRecord = findRecord(

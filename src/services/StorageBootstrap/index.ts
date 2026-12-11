@@ -14,7 +14,7 @@ import {
     StorageOperationError,
 } from "@domains/CustomError";
 import { ITableRecord, ITableService } from "@domains/TableService";
-import { IStorageFabricOptions, storageFabric } from "@fabrics/storage";
+import { IStorageFabricOptions, persistedStorageFabric } from "@fabrics/storage";
 import StorageManager from "@services/StorageManager";
 import InsensitiveCacheStorageManager from "@services/InsensitiveCacheStorageManager";
 import StorageMigrationRunner from "@services/StorageMigrationRunner";
@@ -50,13 +50,16 @@ export const clearPersistedStorageTables = async (
         }
     }
 
+    // In NodeStorage this also checks that the metadata file is readable.
+    const hasMetadata: boolean = await storage.tableExists(STORAGE_METADATA_DATA_KEY);
+
     for (const tableName of tableNames) {
         if (MIGRATABLE_TABLES.includes(tableName)) {
             await storage.clearTable(tableName);
         }
     }
 
-    if (tableNames.includes(STORAGE_METADATA_DATA_KEY)) {
+    if (hasMetadata) {
         await storage.delete(
             STORAGE_METADATA_DATA_KEY,
             STORAGE_SCHEMA_RECORD_ID,
@@ -112,8 +115,10 @@ class StorageBootstrap {
         storageOptions?: IStorageFabricOptions,
     ): Promise<void> =>
         StorageAccessGuard.runExclusive(async () => {
-            const storage: ITableService<ITableRecord> =
-                storageFabric(storageOptions);
+            const storage = persistedStorageFabric(
+                StorageOperation.CLEAR_DATABASE,
+                storageOptions,
+            );
 
             await storage.init();
 

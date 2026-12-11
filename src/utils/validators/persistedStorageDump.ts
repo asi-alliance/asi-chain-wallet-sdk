@@ -27,6 +27,7 @@ import { isIntegerInRange } from "./primitives";
 import {
     isAddress,
     validateNetworkConfigUrls,
+    validateNetworkShardId,
     validateNetworkUniqueness,
 } from "./domain";
 
@@ -465,13 +466,15 @@ const readDumpNetworkConfig = (config: unknown): INetworkConfig | null => {
         IndexerURL,
         nodeApiProfile,
         nativeTokenDecimals,
+        shardId,
     } = config;
 
     if (
         typeof ValidatorURL !== "string" ||
         typeof ReadOnlyURL !== "string" ||
         typeof IndexerURL !== "string" ||
-        !isNodeApiProfile(nodeApiProfile)
+        !isNodeApiProfile(nodeApiProfile) ||
+        !validateNetworkShardId(shardId).isValid
     ) {
         return null;
     }

@@ -6,10 +6,11 @@ import {
 } from "@domains/StorageMetadataStorageRepository";
 import {
     PersistedStorageExportError,
+    StorageOperation,
     UnknownErrorReason,
 } from "@domains/CustomError";
 import SecretsProvider from "@domains/SecretsProvider";
-import { IStorageFabricOptions, storageFabric } from "@fabrics/storage";
+import { IStorageFabricOptions, persistedStorageFabric } from "@fabrics/storage";
 import { createPersistedStorageDump } from "@fabrics/storageDump";
 import { EncryptedData } from "@services/Crypto";
 import { PERSISTED_STORAGE_TABLES } from "@services/StorageBootstrap";
@@ -49,9 +50,8 @@ export interface IPersistedStorageDump extends IPersistedStorageDumpHeader {
 export default class ExportPersistedStorageService {
     private static async readSchemaRecord(
         storage: ITableService<ITableRecord>,
-        tableNames: string[],
     ): Promise<IStorageMetadataRecord | null> {
-        if (!tableNames.includes(STORAGE_METADATA_DATA_KEY)) {
+        if (!(await storage.tableExists(STORAGE_METADATA_DATA_KEY))) {
             return null;
         }
 
@@ -102,17 +102,17 @@ export default class ExportPersistedStorageService {
         passwordProvider: SecretsProvider,
         options?: IStorageFabricOptions,
     ): Promise<IPersistedStorageDump> {
-        const storage: ITableService<ITableRecord> = storageFabric(options);
+        const storage = persistedStorageFabric(
+            StorageOperation.OPEN_DATABASE,
+            options,
+        );
 
         await storage.init();
 
         const tableNames: string[] = await storage.getTableNames();
 
         const schemaRecord: IStorageMetadataRecord | null =
-            await ExportPersistedStorageService.readSchemaRecord(
-                storage,
-                tableNames,
-            );
+            await ExportPersistedStorageService.readSchemaRecord(storage);
 
         if (schemaRecord?.importInProgress) {
             throw new PersistedStorageExportError(
