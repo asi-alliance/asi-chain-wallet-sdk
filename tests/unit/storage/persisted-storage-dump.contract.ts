@@ -715,6 +715,10 @@ export const runPersistedStorageDumpContract = (
                 StorageBusyError,
             );
             await assert.rejects(() => createClient(), StorageBusyError);
+            await assert.rejects(
+                () => StorageBootstrap.init({ storageOptions }),
+                StorageBusyError,
+            );
         } finally {
             transfer.release();
             await transfer.held;

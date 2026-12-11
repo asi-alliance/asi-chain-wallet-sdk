@@ -19,6 +19,7 @@ import StorageManager from "@services/StorageManager";
 import InsensitiveCacheStorageManager from "@services/InsensitiveCacheStorageManager";
 import StorageMigrationRunner from "@services/StorageMigrationRunner";
 import StorageAccessGuard from "@services/StorageAccessGuard";
+import { SharedStorageAccess } from "@utils/decorators";
 import type { IPersistedStorageTableNames } from "@utils/validators";
 
 export const PERSISTED_STORAGE_TABLES: IPersistedStorageTableNames = {
@@ -84,10 +85,11 @@ class StorageBootstrap {
         });
     };
 
-    public static init = async ({
+    @SharedStorageAccess
+    public static async init({
         storageOptions,
         withInsensitiveCacheStorage,
-    }: IStorageBootstrapOptions = {}): Promise<void> => {
+    }: IStorageBootstrapOptions = {}): Promise<void> {
         const metadataRepository: StorageMetadataStorageRepository =
             StorageMetadataStorageRepository.getInstance(storageOptions);
 
@@ -109,7 +111,7 @@ class StorageBootstrap {
         }
 
         await runner.run();
-    };
+    }
 
     public static clear = (
         storageOptions?: IStorageFabricOptions,
