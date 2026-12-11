@@ -341,16 +341,24 @@ export default class Client extends ClosableDomain {
         return KeysManager.generateKeyPair().privateKey;
     }
 
-    private cacheInsensitiveAccountsData(accounts: Account[]): void {
+    private async cacheInsensitiveAccountsData(
+        accounts: Account[],
+    ): Promise<void> {
         if (!this.flags?.withInsensitiveCacheStorage) {
             return;
         }
 
-        for (const account of accounts) {
-            InsensitiveCacheStorageManager.save(
-                InsensitiveCacheStorageSerializer.serialize(account),
-            );
-        }
+        await Promise.all(
+            accounts.map(async (account: Account) => {
+                try {
+                    await InsensitiveCacheStorageManager.save(
+                        InsensitiveCacheStorageSerializer.serialize(account),
+                    );
+                } catch {
+                    InsensitiveCacheStorageManager.reportUpdateFailure();
+                }
+            }),
+        );
     }
 
     private discardWallet(wallet: Wallet): void {
@@ -402,7 +410,7 @@ export default class Client extends ClosableDomain {
 
         this.emitWalletsChanged();
 
-        this.cacheInsensitiveAccountsData(wallet.getAccounts());
+        await this.cacheInsensitiveAccountsData(wallet.getAccounts());
 
         return wallet;
     }
@@ -439,7 +447,7 @@ export default class Client extends ClosableDomain {
 
         this.emitWalletsChanged();
 
-        this.cacheInsensitiveAccountsData(wallet.getAccounts());
+        await this.cacheInsensitiveAccountsData(wallet.getAccounts());
 
         return wallet;
     }
@@ -464,9 +472,9 @@ export default class Client extends ClosableDomain {
         );
 
         if (this.flags?.withInsensitiveCacheStorage) {
-            InsensitiveCacheStorageManager.deleteAll(
+            await InsensitiveCacheStorageManager.deleteAll(
                 Array.from(removedWallet.getAccountsMap().keys()),
-            );
+            ).catch(InsensitiveCacheStorageManager.reportUpdateFailure);
         }
 
         this.emitWalletsChanged();
@@ -622,7 +630,7 @@ export default class Client extends ClosableDomain {
 
         this.emitAccountsChanged(walletId);
 
-        this.cacheInsensitiveAccountsData([createdAccountData.account]);
+        await this.cacheInsensitiveAccountsData([createdAccountData.account]);
 
         return createdAccountData;
     }
@@ -639,7 +647,9 @@ export default class Client extends ClosableDomain {
         );
 
         if (this.flags?.withInsensitiveCacheStorage) {
-            InsensitiveCacheStorageManager.delete(removedAccount.getId());
+            await InsensitiveCacheStorageManager.delete(
+                removedAccount.getId(),
+            ).catch(InsensitiveCacheStorageManager.reportUpdateFailure);
         }
 
         this.emitAccountsChanged(walletId);
@@ -736,7 +746,7 @@ export default class Client extends ClosableDomain {
         );
 
         this.emitWalletsChanged();
-        this.cacheInsensitiveAccountsData(wallet.getAccounts());
+        await this.cacheInsensitiveAccountsData(wallet.getAccounts());
 
         return wallet;
     }
@@ -779,7 +789,7 @@ export default class Client extends ClosableDomain {
             this.emitWalletsChanged();
         }
 
-        this.cacheInsensitiveAccountsData(accounts);
+        await this.cacheInsensitiveAccountsData(accounts);
 
         return {
             signerId,

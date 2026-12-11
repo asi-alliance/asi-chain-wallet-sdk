@@ -1,5 +1,6 @@
 import { TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { setImmediate } from "node:timers/promises";
 
 import Client from "@domains/Client";
 import Wallet from "@domains/Wallet";
@@ -36,6 +37,7 @@ import ExportPersistedStorageService, {
 } from "@services/ExportPersistedStorageService";
 import CryptoService from "@services/Crypto";
 import ImportPersistedStorageService from "@services/ImportPersistedStorageService";
+import InsensitiveCacheStorageManager from "@services/InsensitiveCacheStorageManager";
 import StorageAccessGuard from "@services/StorageAccessGuard";
 import StorageBootstrap, {
     PERSISTED_STORAGE_TABLES,
@@ -650,6 +652,48 @@ export const runPersistedStorageDumpContract = (
         }
 
         assert.equal(await countRecords(SIGNERS_DATA_KEY), SEEDED_WALLETS_COUNT);
+    });
+
+    test("export refuses while a wallet cache write is pending", async (t) => {
+        await clearTables(false);
+        const client: Client = await createClient();
+        const save = InsensitiveCacheStorageManager.save;
+        const { promise: started, resolve: signalStarted } =
+            Promise.withResolvers<void>();
+        const { promise: gate, resolve: release } =
+            Promise.withResolvers<void>();
+
+        t.mock.method(InsensitiveCacheStorageManager, "save", async (record) => {
+            signalStarted();
+            await gate;
+            await save(record);
+        });
+
+        const create = client.createPrivateKeyWallet(
+            { privateKey: client.generatePrivateKey(), accountName: "Cached" },
+            WALLET_PASSWORD,
+        );
+
+        try {
+            await Promise.race([started, create]);
+            await setImmediate();
+            await assert.rejects(() => exportStorage(), StorageBusyError);
+        } finally {
+            release();
+            try {
+                await create;
+            } finally {
+                await client.close();
+            }
+        }
+
+        const dump = await exportStorage();
+        const tables =
+            await ImportPersistedStorageService.decryptPersistedStorageTables(
+                dump,
+                createPasswordProvider(BACKUP_PASSWORD),
+            );
+        assert.equal(tables[INSENSITIVE_CACHE_TABLE_KEY].length, 1);
     });
 
     test("client writes refuse while a storage transfer runs", async () => {
