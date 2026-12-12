@@ -86,3 +86,37 @@ export const createRustTransferDeploy = (
         }
     `;
 };
+
+const createRustPoSDeploy = (call: string): string => `
+    new deployId(\`rho:system:deployId\`),
+        deployerId(\`rho:system:deployerId\`),
+        rl(\`rho:registry:lookup\`),
+        poSCh,
+        resultCh
+    in {
+        rl!(\`rho:system:pos\`, *poSCh) |
+        for (@(_, PoS) <- poSCh) { ${call} } |
+        for (@result <- resultCh) { deployId!(result) }
+    }
+`;
+
+export const createRustBondDeploy = (stake: bigint): string => {
+    if (typeof stake !== "bigint") {
+        throw new Error("Bond stake must be a bigint");
+    }
+
+    if (stake <= 0n) {
+        throw new Error("Bond stake must be greater than zero");
+    }
+
+    if (!isUint256(stake)) {
+        throw new Error("Bond stake exceeds uint256");
+    }
+
+    return createRustPoSDeploy(
+        `@PoS!("bond", *deployerId, ${stake}n, *resultCh)`,
+    );
+};
+
+export const createRustWithdrawDeploy = (): string =>
+    createRustPoSDeploy(`@PoS!("withdraw", *deployerId, *resultCh)`);
