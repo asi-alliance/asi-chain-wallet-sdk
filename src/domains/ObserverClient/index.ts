@@ -50,4 +50,21 @@ export default class ObserverClient extends BaseHttpClient {
     public submitExploratoryDeploy(body: unknown): Promise<any> {
         return this.post("/api/explore-deploy", body);
     }
+
+    public getDataAtNameByBlockHash(
+        deployId: string,
+        blockHash: string,
+    ): Promise<unknown> {
+        const body: IDataAtNameByBlockHashBody = {
+            name: { UnforgDeploy: { data: deployId } },
+            blockHash,
+        };
+
+        return this.post("/api/data-at-name-by-block-hash", body);
+    }
+}
+
+export interface IDataAtNameByBlockHashBody {
+    name: { UnforgDeploy: { data: string } };
+    blockHash: string;
 }
