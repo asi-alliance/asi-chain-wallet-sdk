@@ -28,8 +28,16 @@ Runtime defaults used across the SDK.
   the transfer gas reserve on the `scala` profile; on `rust` a transfer reserves
   its signed budget, `phloLimit * phloPrice` (see `NodeApiAdapter` in
   `DOMAINS.md`).
-- `DEPLOY_STATUS_POLLING_TIMEOUT: number` — reservation deploy watch timeout (3 min).
-- `RESERVATION_EXPIRATION_TIME: number` — reservation TTL (5 min).
+- `DEPLOY_STATUS_POLLING_TIMEOUT: number` — deploy watch timeout (3 min). A
+  `TransactionReservationsManager` watch on the `rust` profile uses the
+  reservation's remaining lifetime instead, so a queued deploy keeps being
+  watched (see `SERVICES.md`).
+- `RESERVATION_EXPIRATION_TIME: number` — reservation TTL on the `scala` profile
+  (5 min).
+- `DEPLOY_PENDING_EXPIRATION_TIME: number` — reservation TTL on the `rust`
+  profile (45 min), because an accepted deploy can wait in the node's deploy
+  queue for longer than the fixed watch timeout and reservation TTL (see
+  `SERVICES.md`).
 - `DEPLOY_VERDICT_REQUEST_TIMEOUT: number` — the longest a validator verdict
   request may take (2s); a client configured with a shorter timeout keeps its
   own (see `ValidatorClient` in `DOMAINS.md`).

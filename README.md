@@ -109,7 +109,7 @@ const networksConfig: TNetworksConfig = {
         IndexerURL: "",
         nodeApiProfile: NodeApiProfile.SCALA,
     },
-    TestNet: {
+    Testnet: {
         ValidatorURL: "",
         ReadOnlyURL: "",
         IndexerURL: "",
@@ -419,7 +419,7 @@ not kept and the operation falls back to `DEFAULT_PHLO_PRICE`. An explicit
 reserved. `await client.getMinPhloPrice()` returns the minimum and reads it if
 needed; `getTransferGasReserve()` is synchronous and uses the minimum already
 read, so call `getMinPhloPrice()` first when a network has just been selected.
-On TestNet the minimum is `100000000000`, so the default deploy budget and the
+On Testnet the minimum is `100000000000`, so the default deploy budget and the
 transfer gas reserve are `500000 * 10^11` atomic units (0.05 ASI).
 
 The same status read also gives the largest phlo limit the node accepts
@@ -470,8 +470,10 @@ await client.removeTransactionReservation(hdWallet.getId(), reservation.id);
 `pendingAmount` is the total to lock and must cover `amount + gasCost`; a
 reservation that does not is rejected rather than under-locking the balance. The
 whole available balance may be reserved. A reservation still expires on its own
-after `RESERVATION_EXPIRATION_TIME` and is released when the deploy is confirmed,
-so these calls are a correction channel, not a lifecycle to manage by hand.
+after `RESERVATION_EXPIRATION_TIME` on the `scala` profile, or after
+`DEPLOY_PENDING_EXPIRATION_TIME` on the `rust` profile, and is released when the
+deploy is confirmed or receives a terminal verdict, so these calls are a
+correction channel, not a lifecycle to manage by hand.
 
 Concurrent actions on the same account, deploy, or reservation are refused with
 `ReservationActionInProgressError` (status `409`) rather than interleaved. See

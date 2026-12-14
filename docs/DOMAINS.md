@@ -2461,12 +2461,12 @@ by the node maximum from the same session when the node reports one (Rust nodes
 since node PR #1081; `scala` reports none). On `rust` the gas a
 transfer reserves equals the budget it is signed with (`phloLimit * phloPrice`,
 `500000 * minimum phlo price` by default: 500000 with a minimum of 1,
-`5 * 10^16` on TestNet with `10^11`). On `scala` it does not: a default transfer
+`5 * 10^16` on Testnet with `10^11`). On `scala` it does not: a default transfer
 is signed with a budget of `500000 * minimum phlo price` but reserves
 `GasFee.MAX` (250000), as before.
 
 `RustNodeApiAdapter` reads the latest block through the path with a depth
-(`/api/blocks/1`), because the TestNet gateway does not serve `/api/blocks`
+(`/api/blocks/1`), because the Testnet gateway does not serve `/api/blocks`
 without one; the result is the same block on the other Rust networks. A missing
 or malformed `blockInfo.blockNumber` (including the flat Scala shape) is a
 validation error, which `BlockService.getLatestBlockNumber` turns into
@@ -2492,10 +2492,12 @@ and returns the observer status. The validator alone never confirms a deploy:
 until the observer reports it, so the observer decides on execution. A failed
 or malformed validator answer is ignored as well.
 
-Known limitation
-([#230](https://github.com/asi-alliance/asi-chain-wallet-sdk/issues/230)): a
-deploy not yet in a block (HTTP 404 `deploy_not_found` from the observer)
-reports `CHECK_ERROR`, as before.
+Before a deploy is included, the observer answers HTTP 404 with
+`{ "error": "deploy_not_found" }`. On the `rust` profile that response is the
+normal waiting state and reports `DEPLOYING`; any other observer request error
+(including a 404 with another code) still reports `CHECK_ERROR` with the
+request message. The `scala` profile keeps reporting every observer request
+error, `deploy_not_found` included, as `CHECK_ERROR`.
 
 `ScalaNodeApiAdapter` is `getProfile()` and nothing else — the base *is* the Scala
 behavior. `RustNodeApiAdapter` overrides the profile, the protocol members
@@ -2672,7 +2674,7 @@ response. The Rust node returns `blockInfo` as an object with the number in
 `blockInfo.blockNumber`; `getBlocks` keeps its declared type for compatibility
 (`TODO(next-major)`: type the response for both profiles), and
 `RustNodeApiAdapter` reads the Rust shape through guards. Without `depth`,
-`getBlocks` requests `/api/blocks` exactly as before; the TestNet gateway answers
+`getBlocks` requests `/api/blocks` exactly as before; the Testnet gateway answers
 that path without a depth with 404, so a direct `getBlocks()` /
 `BlockService.getLatestBlock()` call fails there.
 
@@ -2721,7 +2723,7 @@ interface Transaction {
 `amount` and `gasCost` are display strings in ASI, not atomic units. A pending
 row carries the `nativeTokenDecimals` of its reservation; an executed row has
 none, and its precision is that of its network. Executed amounts are passed on
-as the indexer returns them: a decimal string is kept as is (the TestNet indexer
+as the indexer returns them: a decimal string is kept as is (the Testnet indexer
 returns `amount_asi` with 77 fractional digits; trim it for display with
 `fromAtomicAmount(toExactAtomicAmount(amount, decimals), decimals)`, and show
 the original string when that throws, for example on a nonzero digit beyond the
@@ -2921,7 +2923,9 @@ run in this order:
    signature becomes the `deployId`;
 3. build the reservation through `TransactionReservationFabric.createTransfer`
    or `createDeploy` and **persist** it encrypted (expiring after
-   `RESERVATION_EXPIRATION_TIME`);
+   `RESERVATION_EXPIRATION_TIME` on `scala` and
+   `DEPLOY_PENDING_EXPIRATION_TIME` on `rust`, so a queued deploy is not
+   released while the node can still include it);
 4. **submit** the signed deploy, refusing with `DomainClosedError` if the
    adapter was closed meanwhile (`@EnsureReservationsManagerActive`);
 5. on success, track the reservation until confirmation, a verdict or expiry.
@@ -2940,7 +2944,9 @@ attaches deploy-watch callbacks to that reservation's poller. Apart from a refus
 or cancelled submission, only confirmation, a verdict (`Rejected`, `Expired`,
 `Failed`) and expiry delete the stored record — a watch timeout or a polling
 error leaves the reservation to its expiration timer, so memory and storage
-never disagree.
+never disagree. On the `rust` profile the poller's timeout is the reservation's
+remaining lifetime, so a deploy that keeps answering `Deploying` or `Pending`
+is watched until its reservation expires.
 
 `IReservationAdapterOptions` (accepted by the constructor and by `create`)
 extends `ITransactionReservationsManagerOptions` with
