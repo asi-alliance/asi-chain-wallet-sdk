@@ -1,5 +1,4 @@
 import storage, { LocalStorage } from "node-persist";
-import { resolve } from "path";
 import { ITableRecord, ITableService } from "@domains/TableService";
 import { createMissingTableError } from "@utils/decorators";
 import { DEFAULT_NODE_STORAGE_DIR } from "@config/index";
@@ -17,7 +16,7 @@ export default class NodeStorage implements ITableService<ITableRecord> {
     private pendingInit: Promise<LocalStorage> | null = null;
 
     public constructor(storageDir: string = DEFAULT_NODE_STORAGE_DIR) {
-        this.storageDir = resolve(storageDir);
+        this.storageDir = storageDir;
     }
 
     public static getInstance(storageDir?: string): NodeStorage {
@@ -30,10 +29,6 @@ export default class NodeStorage implements ITableService<ITableRecord> {
 
     public async init(): Promise<void> {
         await this.getStorageInterface();
-    }
-
-    public usesDirectory(storageDir: string): boolean {
-        return this.storageDir === resolve(storageDir);
     }
 
     private getStorageInterface(): Promise<LocalStorage> {
@@ -176,15 +171,16 @@ export default class NodeStorage implements ITableService<ITableRecord> {
     }
 
     private async addTable(tableName: string): Promise<void> {
-        if (!(await this.readTable(tableName))) {
-            await this.saveTable(tableName, {});
+        if (await this.readTable(tableName)) {
+            return;
         }
 
-        await this.modifyTableNames((tableNames: string[]) =>
-            tableNames.includes(tableName)
-                ? tableNames
-                : [...tableNames, tableName],
-        );
+        await this.saveTable(tableName, {});
+
+        await this.modifyTableNames((tableNames: string[]) => [
+            ...tableNames,
+            tableName,
+        ]);
     }
 
     async createTable(tableName: string, _keyPath: string): Promise<void> {
@@ -201,8 +197,8 @@ export default class NodeStorage implements ITableService<ITableRecord> {
 
             table[String(record.id)] = {
                 ...record,
-                createdAt: record.createdAt ?? Date.now(),
-                updatedAt: record.updatedAt ?? Date.now(),
+                createdAt: record.createdAt || Date.now(),
+                updatedAt: Date.now(),
             };
 
             return table;
@@ -217,8 +213,8 @@ export default class NodeStorage implements ITableService<ITableRecord> {
             for (const record of records) {
                 table[String(record.id)] = {
                     ...record,
-                    createdAt: record.createdAt ?? Date.now(),
-                    updatedAt: record.updatedAt ?? Date.now(),
+                    createdAt: record.createdAt || Date.now(),
+                    updatedAt: Date.now(),
                 };
             }
 
@@ -287,16 +283,7 @@ export default class NodeStorage implements ITableService<ITableRecord> {
     }
 
     async clearTable(tableName: string): Promise<void> {
-        await this.tablesLock.runExclusive(
-            this.getTableKey(tableName),
-            async () => {
-                if (!(await this.getTableNames()).includes(tableName)) {
-                    throw createMissingTableError(tableName);
-                }
-
-                await this.saveTable(tableName, {});
-            },
-        );
+        await this.modifyTable(tableName, () => ({}));
     }
 
     private async removeTable(tableName: string): Promise<void> {

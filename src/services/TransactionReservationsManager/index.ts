@@ -34,8 +34,6 @@ export interface ITransactionReservationsManagerOptions {
     watchOptions?: IDeployWatchOptions;
 }
 
-type TBackgroundReleaseRunner = (release: () => Promise<void>) => Promise<void>;
-
 export default class TransactionReservationsManager
     extends ItemManager<ITransactionReservation>
     implements IClosable
@@ -45,7 +43,6 @@ export default class TransactionReservationsManager
         new Map();
     private readonly expirationTimers: Map<string, TCancelTimer> = new Map();
     private readonly exclusiveIds: Set<string> = new Set();
-    private readonly pendingReleases: Set<ITransactionReservation> = new Set();
     private active: boolean = true;
 
     private readonly onAdded?: (reservation: ITransactionReservation) => void;
@@ -67,12 +64,10 @@ export default class TransactionReservationsManager
     ) => void;
     private readonly watchCallbacks?: IDeployWatchCallbacks;
     private readonly watchOptions?: IDeployWatchOptions;
-    private readonly runBackgroundRelease: TBackgroundReleaseRunner;
 
     constructor(
         reservations: ITransactionReservation[],
         options: ITransactionReservationsManagerOptions = {},
-        runBackgroundRelease: TBackgroundReleaseRunner = (release) => release(),
     ) {
         super();
 
@@ -84,7 +79,6 @@ export default class TransactionReservationsManager
         this.onFailed = options.onFailed;
         this.onReleased = options.onReleased;
         this.watchCallbacks = options.watchCallbacks;
-        this.runBackgroundRelease = runBackgroundRelease;
         this.watchOptions = {
             ...options.watchOptions,
             timeoutMs:
@@ -286,10 +280,7 @@ export default class TransactionReservationsManager
                         callbacks.onError?.(error),
                     );
 
-                    if (
-                        !this.has(reservation.id) ||
-                        this.pendingReleases.has(reservation)
-                    ) {
+                    if (!this.has(reservation.id)) {
                         this.stopWatch(reservation.id);
 
                         return;
@@ -376,61 +367,35 @@ export default class TransactionReservationsManager
         }
     }
 
-    private release(
-        reservation: ITransactionReservation,
-        notifyReleased: () => void,
-        stopWatch: boolean = true,
-    ): void {
-        if (this.pendingReleases.has(reservation)) {
-            return;
-        }
-
-        const { id } = reservation;
-
-        this.pendingReleases.add(reservation);
-
-        TransactionReservationsManager.runCallback(async () => {
-            try {
-                await this.runBackgroundRelease(async () => {
-                    if (
-                        !this.active ||
-                        this.get(id) !== reservation ||
-                        this.isExclusiveReservation(id)
-                    ) {
-                        return;
-                    }
-
-                    if (stopWatch) {
-                        this.stopWatch(id);
-                    }
-
-                    this.clearExpiration(id);
-                    this.items.delete(id);
-
-                    await notifyReleased();
-                });
-            } finally {
-                this.pendingReleases.delete(reservation);
-            }
-        });
-    }
-
     private handleConfirmed(reservation: ITransactionReservation): void {
-        this.release(reservation, () => this.onConfirmed?.(reservation));
+        this.stopWatch(reservation.id);
+        this.clearExpiration(reservation.id);
+        this.items.delete(reservation.id);
+
+        TransactionReservationsManager.runCallback(() =>
+            this.onConfirmed?.(reservation),
+        );
     }
 
     private handleExpired(reservation: ITransactionReservation): void {
-        this.release(reservation, () => this.onExpired?.(reservation));
+        this.stopWatch(reservation.id);
+        this.clearExpiration(reservation.id);
+        this.items.delete(reservation.id);
+
+        TransactionReservationsManager.runCallback(() =>
+            this.onExpired?.(reservation),
+        );
     }
 
     private handleReleased(
         reservation: ITransactionReservation,
         verdict: DeployVerdictError,
     ): void {
-        this.release(
-            reservation,
-            () => this.onReleased?.(reservation, verdict),
-            false,
+        this.clearExpiration(reservation.id);
+        this.items.delete(reservation.id);
+
+        TransactionReservationsManager.runCallback(() =>
+            this.onReleased?.(reservation, verdict),
         );
     }
 

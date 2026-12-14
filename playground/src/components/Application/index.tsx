@@ -6,7 +6,7 @@ import ApplicationContext, {
 } from "./context";
 import { useSdk, SdkContext, type SdkContextValue } from "../../sdk-react-kit";
 import FullscreenLoader from "@components/FullScreenLoader";
-import { ReactElement, useEffect, useRef, useState } from "react";
+import { ReactElement, useState } from "react";
 import { PersistentPageRoutes } from "@router/index";
 import Header from "./Header";
 import "./style.css";
@@ -14,13 +14,6 @@ import "./style.css";
 const Application = (): ReactElement => {
     const { isLoading, withLoader } = useLoader();
     const [modalState, setModalState] = useState<ModalState>({ type: null });
-    const contentRef = useRef<HTMLDivElement>(null);
-
-    useEffect(() => {
-        if (contentRef.current) {
-            contentRef.current.inert = isLoading;
-        }
-    }, [isLoading]);
 
     const applicationContextValue = {
         modalState,
@@ -35,17 +28,15 @@ const Application = (): ReactElement => {
     return (
         <main>
             <ApplicationContext.Provider value={applicationContextValue}>
-                <div ref={contentRef} className="app-content">
-                    <SdkContext.Provider value={sdkContextValue}>
-                        <Header />
-                        <PersistentPageRoutes />
-                    </SdkContext.Provider>
+                <SdkContext.Provider value={sdkContextValue}>
+                    <Header />
+                    <PersistentPageRoutes />
+                </SdkContext.Provider>
 
-                    <ModalManager
-                        currentModal={modalState.type}
-                        modalProps={modalState.props}
-                    />
-                </div>
+                <ModalManager
+                    currentModal={modalState.type}
+                    modalProps={modalState.props}
+                />
 
                 {isLoading && <FullscreenLoader />}
             </ApplicationContext.Provider>
