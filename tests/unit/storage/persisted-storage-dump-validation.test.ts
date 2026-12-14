@@ -424,6 +424,15 @@ test("decrypted content must carry a copy of the header that matches it", () => 
     }
 });
 
+test("dump validation accepts hidden HD accounts and a reserved derivation index", () => {
+    const tables = createTables();
+    findRecord(tables, "SIGNERS", "hd-wallet").nextDerivationIndex = 3;
+    findRecord(tables, "ACCOUNTS", "hd-second").hidden = true;
+    findRecord(tables, "ACCOUNTS", "pk-main").hidden = false;
+
+    assert.ok(validatePersistedStorageTables(tables, PERSISTED_STORAGE_TABLES).isValid);
+});
+
 test("malformed decrypted tables are rejected with their reason", () => {
     console.log("\n=== MALFORMED DUMP TABLES ===");
 
@@ -556,6 +565,47 @@ test("malformed decrypted tables are rejected with their reason", () => {
                 findRecord(tables, "SIGNERS", "pk-wallet").fingerprint =
                     "hd-wallet-fingerprint";
 
+                return tables;
+            },
+            PersistedStorageImportRejection.INVALID_FORMAT,
+        ],
+        [
+            "non-numeric next derivation index",
+            (tables) => {
+                findRecord(tables, "SIGNERS", "hd-wallet").nextDerivationIndex = "oops";
+                return tables;
+            },
+            PersistedStorageImportRejection.INVALID_FORMAT,
+        ],
+        [
+            "next derivation index on a private key wallet",
+            (tables) => {
+                findRecord(tables, "SIGNERS", "pk-wallet").nextDerivationIndex = 1;
+                return tables;
+            },
+            PersistedStorageImportRejection.INVALID_FORMAT,
+        ],
+        [
+            "non-boolean account visibility",
+            (tables) => {
+                findRecord(tables, "ACCOUNTS", "hd-second").hidden = "false";
+                return tables;
+            },
+            PersistedStorageImportRejection.INVALID_FORMAT,
+        ],
+        [
+            "hidden private key account",
+            (tables) => {
+                findRecord(tables, "ACCOUNTS", "pk-main").hidden = true;
+                return tables;
+            },
+            PersistedStorageImportRejection.INVALID_FORMAT,
+        ],
+        [
+            "HD wallet with no visible accounts",
+            (tables) => {
+                findRecord(tables, "ACCOUNTS", "hd-main").hidden = true;
+                findRecord(tables, "ACCOUNTS", "hd-second").hidden = true;
                 return tables;
             },
             PersistedStorageImportRejection.INVALID_FORMAT,

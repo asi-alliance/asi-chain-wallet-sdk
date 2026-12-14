@@ -712,6 +712,26 @@ test("HD wallet should reject hiding the root account and the last visible accou
     assert.deepEqual(wallet.getHiddenAccounts(), []);
 });
 
+test("restore rejects a hidden root at a nonzero HD index", async () => {
+    const original = await createHDWallet(5);
+    await original.deriveAccount({ name: "Visible" }, passwordProvider);
+    const signerRecord = createSignerRecord(original);
+    const accountRecords = original.getAccounts().map((account) => ({
+        id: account.getId(),
+        signerId: signerRecord.id,
+        name: account.getName(),
+        index: account.getIndex(),
+        hidden: account.getIndex() === 5,
+    }));
+
+    await assert.rejects(
+        Wallet.restore({ signerRecord, accountRecords }, passwordProvider),
+        (error: unknown) =>
+            error instanceof AccountHideRejectedError &&
+            error.reason === AccountHideRejectionReason.ROOT_ACCOUNT,
+    );
+});
+
 test("should restore hidden HD accounts and keep the root index", async () => {
     const original = await createHDWallet();
 

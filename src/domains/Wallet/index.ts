@@ -489,10 +489,19 @@ export default class Wallet {
         const secretProvider = new SecretsProvider(() => secretData);
 
         const rootIndex: number | undefined = Wallet.getRootIndex(secretData);
+        const walletId = generateRandomId();
 
         const accountsMap: Map<string, Account> = new Map();
 
         for (const record of accountRecords) {
+            if (record.hidden && record.index === rootIndex) {
+                throw new AccountHideRejectedError(
+                    walletId,
+                    record.id,
+                    AccountHideRejectionReason.ROOT_ACCOUNT,
+                );
+            }
+
             const account = await Account.create(
                 {
                     id: record.id,
@@ -510,6 +519,7 @@ export default class Wallet {
         }
 
         return new Wallet({
+            id: walletId,
             type: signerRecord.type,
             signer,
             accounts: accountsMap,
