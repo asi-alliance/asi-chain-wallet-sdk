@@ -21,6 +21,7 @@ import {
     isNodeApiProfile,
     isNonEmptyString,
     isRecord,
+    isValidNextDerivationIndex,
     isValueInConst,
 } from "@utils/guards";
 import { isIntegerInRange } from "./primitives";
@@ -254,6 +255,18 @@ const readDumpSigners = (
             );
         }
 
+        if (
+            signer.nextDerivationIndex !== undefined &&
+            (signer.type !== WalletTypes.HD ||
+                !isValidNextDerivationIndex(signer.nextDerivationIndex))
+        ) {
+            return rejectDumpRecord(
+                tableName,
+                signer.id,
+                "has an invalid next derivation index",
+            );
+        }
+
         if (!isDecodableEncryptedData(signer.encryptedData)) {
             return rejectDumpRecord(
                 tableName,
@@ -324,15 +337,15 @@ const validateDumpAccountIndex = (
 const validateDumpAccountsPerWallet = (
     tableName: string,
     walletTypes: Map<string, WalletTypes>,
-    accountsCount: Map<string, number>,
+    visibleCounts: Map<string, number>,
 ): TPersistedStorageDumpValidation => {
     for (const [signerId, walletType] of walletTypes) {
-        const count: number = accountsCount.get(signerId) ?? 0;
+        const count: number = visibleCounts.get(signerId) ?? 0;
 
         if (!count) {
             return rejectDump(
                 PersistedStorageImportRejection.INVALID_FORMAT,
-                `Table ${tableName} has no accounts for wallet ${signerId}`,
+                `Table ${tableName} has no visible accounts for wallet ${signerId}`,
             );
         }
 
@@ -354,7 +367,7 @@ const validateDumpAccounts = (
 ): TPersistedStorageDumpValidation => {
     const fingerprints: Set<string> = new Set();
     const walletIndexes: Set<string> = new Set();
-    const accountsCount: Map<string, number> = new Map();
+    const visibleCounts: Map<string, number> = new Map();
 
     for (const account of accounts) {
         const walletType: WalletTypes | undefined =
@@ -367,6 +380,18 @@ const validateDumpAccounts = (
                 tableName,
                 account.id,
                 "references a wallet that is not in the dump",
+            );
+        }
+
+        if (
+            account.hidden !== undefined &&
+            (typeof account.hidden !== "boolean" ||
+                (account.hidden && walletType !== WalletTypes.HD))
+        ) {
+            return rejectDumpRecord(
+                tableName,
+                account.id,
+                "has invalid account visibility",
             );
         }
 
@@ -409,13 +434,15 @@ const validateDumpAccounts = (
 
         fingerprints.add(account.fingerprint);
         walletIndexes.add(walletIndex);
-        accountsCount.set(
-            account.signerId,
-            (accountsCount.get(account.signerId) ?? 0) + 1,
-        );
+        if (!account.hidden) {
+            visibleCounts.set(
+                account.signerId,
+                (visibleCounts.get(account.signerId) ?? 0) + 1,
+            );
+        }
     }
 
-    return validateDumpAccountsPerWallet(tableName, walletTypes, accountsCount);
+    return validateDumpAccountsPerWallet(tableName, walletTypes, visibleCounts);
 };
 
 const validateDumpTransactionReservations = (

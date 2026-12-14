@@ -635,6 +635,7 @@ export default class Client extends ClosableDomain {
         return createdAccountData;
     }
 
+    /** @deprecated Use {@link Client.hideAccount} instead. */
     @EnsureActive
     @SharedStorageAccess
     public async removeAccount(
@@ -655,6 +656,82 @@ export default class Client extends ClosableDomain {
         this.emitAccountsChanged(walletId);
 
         return removedAccount;
+    }
+
+    @EnsureActive
+    @SharedStorageAccess
+    public async hideAccount(
+        walletId: string,
+        accountId: string,
+    ): Promise<Account> {
+        return this.updateAccountVisibility(walletId, accountId, true);
+    }
+
+    @EnsureActive
+    @SharedStorageAccess
+    public async unhideAccount(
+        walletId: string,
+        accountId: string,
+    ): Promise<Account> {
+        return this.updateAccountVisibility(walletId, accountId, false);
+    }
+
+    private async updateAccountVisibility(
+        walletId: string,
+        accountId: string,
+        hidden: boolean,
+    ): Promise<Account> {
+        const wallet: Wallet = this.getOpenWallet(walletId);
+
+        const account: Account = await this.lifecycleGuard.runAccountsUpdate(
+            wallet.getSigner().getId(),
+            async () => {
+                const updatedAccount: Account = hidden
+                    ? await this.walletManager.hideAccount(walletId, accountId)
+                    : await this.walletManager.unhideAccount(walletId, accountId);
+
+                if (
+                    this.walletManager.get(walletId) !== wallet ||
+                    !this.flags?.withInsensitiveCacheStorage
+                ) {
+                    return updatedAccount;
+                }
+
+                try {
+                    await this.updateAccountVisibilityCache(
+                        updatedAccount,
+                        hidden,
+                    );
+                } catch (error: unknown) {
+                    if (this.walletManager.get(walletId) === wallet) {
+                        this.emitAccountsChanged(walletId);
+                    }
+
+                    throw error;
+                }
+
+                return updatedAccount;
+            },
+        );
+
+        this.emitAccountsChanged(walletId);
+
+        return account;
+    }
+
+    private async updateAccountVisibilityCache(
+        account: Account,
+        hidden: boolean,
+    ): Promise<void> {
+        if (hidden) {
+            await InsensitiveCacheStorageManager.delete(account.getId());
+
+            return;
+        }
+
+        await InsensitiveCacheStorageManager.save(
+            InsensitiveCacheStorageSerializer.serialize(account),
+        );
     }
 
     @EnsureActive
@@ -789,7 +866,9 @@ export default class Client extends ClosableDomain {
             this.emitWalletsChanged();
         }
 
-        await this.cacheInsensitiveAccountsData(accounts);
+        await this.cacheInsensitiveAccountsData(
+            accounts.filter((account: Account) => !account.isHidden()),
+        );
 
         return {
             signerId,
@@ -1267,6 +1346,10 @@ export default class Client extends ClosableDomain {
         accountId: Account["id"],
     ): Account {
         return this.getOpenWallet(walletId).getAccount(accountId);
+    }
+
+    public getHiddenAccounts(walletId: Wallet["id"]): Account[] {
+        return this.getOpenWallet(walletId).getHiddenAccounts();
     }
 
     public getNetworks(): INetworkRecord[] {

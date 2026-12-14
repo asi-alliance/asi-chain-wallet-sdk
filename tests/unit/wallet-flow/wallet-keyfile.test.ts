@@ -410,7 +410,7 @@ test("private key keyfile round trip restores the same address", async () => {
     assert.equal((await StorageManager.getAccounts()).length, 1);
 });
 
-test("hd keyfile round trip restores every account and keeps the index gap derivable", async () => {
+test("legacy hd keyfile restores every account and keeps the index gap derivable", async () => {
     console.log("\n=== HD KEYFILE ROUND TRIP ===");
 
     const walletManager = new WalletManager();
@@ -423,7 +423,14 @@ test("hd keyfile round trip restores every account and keeps the index gap deriv
 
     await walletManager.delete(wallet.getId());
 
-    const imported: Wallet = await importKeyfile(walletManager, keyfile);
+    const legacyKeyfile: IWalletKeyfile = {
+        ...keyfile,
+        encryptedAccounts: await encryptKeyfileAccounts(
+            await readKeyfileAccounts(keyfile),
+        ),
+    };
+
+    const imported: Wallet = await importKeyfile(walletManager, legacyKeyfile);
 
     console.log("    Original accounts:", originalAccounts);
     console.log("    Imported accounts:", snapshotAccounts(imported));
@@ -444,6 +451,62 @@ test("hd keyfile round trip restores every account and keeps the index gap deriv
     });
 
     assert.equal(account.getIndex(), 1);
+});
+
+test("hd keyfile restores hidden addresses and resumes derivation after reopening", async () => {
+    const walletManager = new WalletManager();
+
+    const wallet: Wallet = await walletManager.createHD(
+        { accountName: "Main" },
+        hdSecretProvider,
+    );
+
+    const { account: hiddenAccount, accountId } =
+        await walletManager.deriveAccount(
+            wallet.getId(),
+            "Hidden",
+            passwordProvider,
+        );
+
+    await walletManager.hideAccount(wallet.getId(), accountId);
+
+    const keyfile: IWalletKeyfile = await exportKeyfile(wallet);
+
+    await walletManager.delete(wallet.getId());
+
+    const imported: Wallet = await importKeyfile(walletManager, keyfile);
+    const signerId: string = imported.getSigner().getId();
+
+    assert.deepEqual(accountIndexes(imported.getAccounts()), [0]);
+    assert.deepEqual(accountIndexes(imported.getHiddenAccounts()), [1]);
+    assert.equal(
+        imported.getHiddenAccounts()[0].getAddress(),
+        hiddenAccount.getAddress(),
+    );
+    assert.equal(
+        (await StorageManager.getSigner(signerId)).nextDerivationIndex,
+        2,
+    );
+
+    const reopenedManager = new WalletManager();
+
+    const reopened: Wallet = await reopenedManager.open(
+        signerId,
+        passwordProvider,
+    );
+
+    const { account: newAccount } = await reopenedManager.deriveAccount(
+        reopened.getId(),
+        "New account",
+        passwordProvider,
+    );
+
+    assert.equal(newAccount.getIndex(), 2);
+    assert.notEqual(newAccount.getAddress(), hiddenAccount.getAddress());
+
+    const [reopenedHiddenAccount] = reopened.getHiddenAccounts();
+
+    assert.equal(reopenedHiddenAccount.getAddress(), hiddenAccount.getAddress());
 });
 
 test("keyfile exported as JSON can be imported back", async () => {

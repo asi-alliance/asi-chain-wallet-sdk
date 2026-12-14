@@ -42,6 +42,7 @@ export interface ISignerRecord {
     encryptedData: EncryptedData;
     encryptedDataKey: EncryptedData;
     fingerprint: string;
+    nextDerivationIndex?: number;
 }
 
 export default abstract class Signer {
