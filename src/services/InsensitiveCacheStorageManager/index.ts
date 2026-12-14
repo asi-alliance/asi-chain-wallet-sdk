@@ -2,10 +2,6 @@ import { IInsensitiveCacheRecord } from "@domains/InsensitiveCacheStorageReposit
 import { InsensitiveCacheStorageRepository } from "@domains/InsensitiveCacheStorageRepository";
 
 class InsensitiveCacheStorageManager {
-    public static reportUpdateFailure(): void {
-        console.error("Failed to update the insensitive account cache");
-    }
-
     public static init = async (): Promise<void> => {
         await InsensitiveCacheStorageRepository.getInstance().initialize();
     };

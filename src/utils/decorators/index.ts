@@ -8,7 +8,6 @@ import {
 } from "@domains/CustomError";
 import LifecycleGuard from "@domains/LifecycleGuard";
 import ConcurrentOperationGuardService from "@services/ConcurrentOperationGuard";
-import StorageAccessGuard from "@services/StorageAccessGuard";
 
 export function EnsureDatabaseInitialized<
     This extends ITableService<ITableRecord>,
@@ -160,15 +159,6 @@ export function TrackOperation<
 ) {
     return function (this: This, ...args: Args): Promise<Return> {
         return this.lifecycleGuard.track(() => target.apply(this, args));
-    };
-}
-
-export function SharedStorageAccess<This, Args extends any[], Return>(
-    target: (this: This, ...args: Args) => Promise<Return>,
-    _context: ClassMethodDecoratorContext,
-) {
-    return function (this: This, ...args: Args): Promise<Return> {
-        return StorageAccessGuard.runShared(() => target.apply(this, args));
     };
 }
 
