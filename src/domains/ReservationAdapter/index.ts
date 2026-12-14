@@ -1,4 +1,5 @@
 import StorageManager from "@services/StorageManager";
+import StorageAccessGuard from "@services/StorageAccessGuard";
 import TransactionReservationsManager, {
     ITransactionReservationsManagerOptions,
 } from "@services/TransactionReservationsManager";
@@ -112,6 +113,7 @@ export default class ReservationAdapter {
                         () => options.onReleased?.(reservation, verdict),
                     ),
             },
+            StorageAccessGuard.runSharedWhenAvailable,
         );
     }
 

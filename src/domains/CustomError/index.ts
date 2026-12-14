@@ -12,11 +12,16 @@ import {
 export enum CustomErrorCode {
     WALLET_LOCKED = "WALLET_LOCKED",
     NETWORK_BUSY = "NETWORK_BUSY",
+    STORAGE_BUSY = "STORAGE_BUSY",
     STORAGE_VERSION_DOWNGRADE = "STORAGE_VERSION_DOWNGRADE",
     STORAGE_MIGRATION_FAILED = "STORAGE_MIGRATION_FAILED",
     STORAGE_MIGRATION_INTERRUPTED = "STORAGE_MIGRATION_INTERRUPTED",
     STORAGE_MIGRATION_ROLLBACK_FAILED = "STORAGE_MIGRATION_ROLLBACK_FAILED",
     STORAGE_MIGRATION_CHAIN_INVALID = "STORAGE_MIGRATION_CHAIN_INVALID",
+    PERSISTED_STORAGE_EXPORT_FAILED = "PERSISTED_STORAGE_EXPORT_FAILED",
+    PERSISTED_STORAGE_IMPORT_REJECTED = "PERSISTED_STORAGE_IMPORT_REJECTED",
+    PERSISTED_STORAGE_IMPORT_FAILED = "PERSISTED_STORAGE_IMPORT_FAILED",
+    PERSISTED_STORAGE_IMPORT_INTERRUPTED = "PERSISTED_STORAGE_IMPORT_INTERRUPTED",
     BALANCE_UNAVAILABLE = "BALANCE_UNAVAILABLE",
     DUPLICATE_WALLET = "DUPLICATE_WALLET",
     DUPLICATE_ACCOUNT = "DUPLICATE_ACCOUNT",
@@ -80,6 +85,16 @@ export enum StorageMigrationInterruptionReason {
     MIGRATION_NOT_FOUND = "MIGRATION_NOT_FOUND",
 }
 
+export enum PersistedStorageImportRejection {
+    INVALID_FORMAT = "INVALID_FORMAT",
+    UNKNOWN_ENVELOPE = "UNKNOWN_ENVELOPE",
+    INVALID_PASSWORD = "INVALID_PASSWORD",
+    NEWER_SCHEMA = "NEWER_SCHEMA",
+    INTERRUPTED_MIGRATION = "INTERRUPTED_MIGRATION",
+    UNKNOWN_TABLE = "UNKNOWN_TABLE",
+    STORAGE_NOT_EMPTY = "STORAGE_NOT_EMPTY",
+}
+
 export enum UnknownErrorReason {
     STORAGE = "browser storage did not report a reason",
     STORAGE_MIGRATION = "the storage migration did not report a reason",
@@ -98,6 +113,7 @@ export enum CorruptedDataSource {
 
 export enum StorageOperation {
     OPEN_DATABASE = "open the database",
+    CLEAR_DATABASE = "clear the database",
     CREATE_TABLE = "create the table",
     DROP_TABLE = "drop the table",
     RUN_TRANSACTION = "run a transaction on the table",
@@ -611,6 +627,14 @@ export class NetworkBusyError extends CustomError {
     }
 }
 
+export class StorageBusyError extends CustomError {
+    constructor(
+        message: string = "Persisted storage is busy: a storage export, import or clear cannot run together with storage writes. Try again when the running operation finishes",
+    ) {
+        super(CustomErrorCode.STORAGE_BUSY, message, 409);
+    }
+}
+
 export class StorageSchemaError extends CustomError {
     public readonly isStorageIntact: boolean;
 
@@ -722,6 +746,87 @@ export class StorageMigrationRollbackError extends StorageSchemaError {
         this.failedVersion = failedVersion;
         this.failures = failures;
         this.migrationError = migrationError;
+    }
+}
+
+export class PersistedStorageExportError extends StorageSchemaError {
+    public readonly reason: string;
+    public readonly exportError: unknown;
+
+    constructor(
+        reason: string,
+        exportError: unknown,
+        message: string = `Persisted storage could not be exported: ${reason}. Storage was only read and is left untouched`,
+    ) {
+        super(
+            CustomErrorCode.PERSISTED_STORAGE_EXPORT_FAILED,
+            message,
+            500,
+            true,
+        );
+
+        this.reason = reason;
+        this.exportError = exportError;
+    }
+}
+
+export class PersistedStorageImportRejectedError extends StorageSchemaError {
+    public readonly rejection: PersistedStorageImportRejection;
+    public readonly reason: string;
+
+    constructor(
+        rejection: PersistedStorageImportRejection,
+        reason: string,
+        message: string = `Persisted storage dump was rejected (${rejection}): ${reason}. Storage was left untouched`,
+    ) {
+        super(
+            CustomErrorCode.PERSISTED_STORAGE_IMPORT_REJECTED,
+            message,
+            422,
+            true,
+        );
+
+        this.rejection = rejection;
+        this.reason = reason;
+    }
+}
+
+export class PersistedStorageImportError extends StorageSchemaError {
+    public readonly reason: string;
+    public readonly importError: unknown;
+    public readonly rollbackFailures: string[];
+
+    constructor(
+        reason: string,
+        importError: unknown,
+        rollbackFailures: string[],
+        message: string = rollbackFailures.length
+            ? `Persisted storage dump could not be imported (${reason}) and its rollback did not complete (${rollbackFailures.join("; ")}). Storage holds part of the dump`
+            : `Persisted storage dump could not be imported: ${reason}. Storage holds none of the dump records`,
+    ) {
+        super(
+            CustomErrorCode.PERSISTED_STORAGE_IMPORT_FAILED,
+            message,
+            500,
+            !rollbackFailures.length,
+        );
+
+        this.reason = reason;
+        this.importError = importError;
+        this.rollbackFailures = rollbackFailures;
+    }
+}
+
+export class PersistedStorageImportInterruptedError extends StorageSchemaError {
+    constructor(
+        message: string = "A persisted storage import did not finish, so the storage holds part of a dump. Import the dump again or clear the storage",
+    ) {
+        super(
+            CustomErrorCode.PERSISTED_STORAGE_IMPORT_INTERRUPTED,
+            message,
+            409,
+            false,
+        );
     }
 }
 
