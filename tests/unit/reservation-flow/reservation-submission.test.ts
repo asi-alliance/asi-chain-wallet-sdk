@@ -29,6 +29,7 @@ import {
 import {
     DEFAULT_PHLO_LIMIT,
     DEFAULT_PHLO_PRICE,
+    DEPLOY_PENDING_EXPIRATION_TIME,
     SUBMISSION_SETTLE_TIMEOUT_MS,
 } from "@config/index";
 import { SignedResult } from "@services/Signer";
@@ -296,6 +297,37 @@ test("a successful submit keeps the reservation live and holds the funds", async
     assert.equal(reservations.length, 1);
     assert.equal(stored.length, 1);
     assert.equal(available, BALANCE - RESERVED);
+
+    await funded.client.close();
+});
+
+test("a pending Rust deploy is deploying and keeps its funds for the deploy lifetime", async () => {
+    console.log("\n=== PENDING RUST DEPLOY KEEPS A LONG RESERVATION ===");
+
+    const funded: IFundedWallet = await createFundedWallet();
+
+    const operation: IReservedOperationResult = await funded.transfer();
+
+    const status: IDeployStatusResult =
+        await new Promise<IDeployStatusResult>((resolve) => {
+            operation.subscribe({ onStatus: resolve });
+        });
+
+    const reservations: ITransactionReservation[] =
+        await funded.client.getReservations(funded.walletId);
+    const stored: ITransactionReservationsStorageRecord[] =
+        await readStoredReservations(funded.signerId);
+    const remainingMs: number =
+        reservations[0].expirationTime - Date.now();
+
+    console.log("    First watched status:", status.status);
+    console.log("    Reservation lifetime left:", remainingMs);
+    console.log("    Stored reservations:", stored.length);
+
+    assert.equal(status.status, DeployStatus.DEPLOYING);
+    assert.equal(reservations.length, 1);
+    assert.equal(stored.length, 1);
+    assert.ok(remainingMs >= DEPLOY_PENDING_EXPIRATION_TIME - 5_000);
 
     await funded.client.close();
 });

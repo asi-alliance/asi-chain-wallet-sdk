@@ -12,6 +12,7 @@ import {
 import {
     INetworkConfig,
     INetworkRecord,
+    INetworkRecordInput,
     INetworksState,
     IPersistedNetworkRecord,
     NetworkId,
@@ -150,6 +151,99 @@ const keepNetworkBusy = (networkId: NetworkId): IBusyNetwork => {
 
 console.log("\n[TEST NETWORKS]");
 console.log("    Default networks:", SCALA_NETWORK, RUST_NETWORK);
+
+test("service URLs follow the selected network and survive storage restoration", async () => {
+    const { client }: INetworkStateContext = await createContext();
+    const urls = {
+        BridgeBackendURL: "https://bridge.example",
+        ExplorerURL: "https://explorer.example",
+        FaucetURL: "https://faucet.example",
+    };
+
+    const custom: INetworkRecord = await client.addNetwork(CUSTOM_NETWORK, {
+        ...CUSTOM_NETWORK_CONFIG,
+        ...urls,
+    });
+
+    client.setNetwork(custom.id);
+
+    assert.equal(
+        client.getCurrentNetwork().config.BridgeBackendURL,
+        urls.BridgeBackendURL,
+    );
+    assert.equal(client.getCurrentNetwork().config.ExplorerURL, urls.ExplorerURL);
+    assert.equal(client.getCurrentNetwork().config.FaucetURL, urls.FaucetURL);
+
+    await client.updateNetwork(custom.id, {
+        config: { ExplorerURL: "https://new-explorer.example" },
+    });
+
+    assert.equal(
+        client.getCurrentNetwork().config.ExplorerURL,
+        "https://new-explorer.example",
+    );
+    assert.equal(client.getCurrentNetwork().config.FaucetURL, urls.FaucetURL);
+
+    await client.close();
+
+    const { client: restored }: INetworkStateContext = await createContext();
+    const restoredConfig: INetworkConfig = restored.getNetwork(custom.id).config;
+
+    assert.equal(restoredConfig.BridgeBackendURL, urls.BridgeBackendURL);
+    assert.equal(restoredConfig.ExplorerURL, "https://new-explorer.example");
+    assert.equal(restoredConfig.FaucetURL, urls.FaucetURL);
+    assert.equal(restored.getCurrentNetwork().config.BridgeBackendURL, undefined);
+
+    await restored.updateNetwork(custom.id, {
+        config: {
+            BridgeBackendURL: undefined,
+            ExplorerURL: undefined,
+            FaucetURL: undefined,
+        },
+    });
+
+    const clearedConfig: INetworkConfig = restored.getNetwork(custom.id).config;
+
+    assert.equal(clearedConfig.BridgeBackendURL, undefined);
+    assert.equal(clearedConfig.ExplorerURL, undefined);
+    assert.equal(clearedConfig.FaucetURL, undefined);
+
+    await restored.close();
+
+    const { client: reopened }: INetworkStateContext = await createContext();
+    const reopenedConfig: INetworkConfig = reopened.getNetwork(custom.id).config;
+
+    assert.equal(reopenedConfig.BridgeBackendURL, undefined);
+    assert.equal(reopenedConfig.ExplorerURL, undefined);
+    assert.equal(reopenedConfig.FaucetURL, undefined);
+
+    await reopened.removeNetwork(custom.id);
+    await reopened.close();
+});
+
+test("invalid service URLs are rejected without saving the network", async () => {
+    const { client }: INetworkStateContext = await createContext();
+
+    for (const config of [
+        { BridgeBackendURL: "//other.example" },
+        { BridgeBackendURL: "/bridge-api" },
+        { ExplorerURL: "/explorer" },
+        { FaucetURL: "javascript:alert(1)" },
+    ]) {
+        await assert.rejects(
+            () =>
+                client.addNetwork(CUSTOM_NETWORK, {
+                    ...CUSTOM_NETWORK_CONFIG,
+                    ...config,
+                }),
+            /Invalid (BridgeBackendURL|ExplorerURL|FaucetURL)/,
+        );
+    }
+
+    assert.equal(client.getNetworks().length, 2);
+
+    await client.close();
+});
 
 test("a failed storage write changes neither the state nor the listeners", async () => {
     console.log("\n=== FAILED STORAGE WRITE ===");
@@ -309,7 +403,7 @@ test("a busy network is refused at once without waiting for the queued network w
 
     const busyNetwork: IBusyNetwork = keepNetworkBusy(custom.id);
 
-    const { write, release }: IHeldWrite<[INetworkRecord]> = holdWrite(
+    const { write, release }: IHeldWrite<[INetworkRecordInput]> = holdWrite(
         originalWrites.save,
     );
 
@@ -453,7 +547,7 @@ test("signDeploy is rejected while the selected network is being updated", async
 
     client.setNetwork(custom.id);
 
-    const { write, release }: IHeldWrite<[INetworkRecord]> = holdWrite(
+    const { write, release }: IHeldWrite<[INetworkRecordInput]> = holdWrite(
         originalWrites.update,
     );
 

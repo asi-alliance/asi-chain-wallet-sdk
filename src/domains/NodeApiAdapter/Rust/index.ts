@@ -2,10 +2,13 @@ import NodeApiAdapter from "@domains/NodeApiAdapter";
 import { IGetBlocksParams } from "@domains/ObserverClient";
 import { MAX_UINT256 } from "@utils/constants";
 import {
+    HTTP_NOT_FOUND_STATUS,
+    getErrorResponse,
+    getResponseDataField,
     isDeployTerminalStatus,
     isDeployVerdictStatus,
     isRecord,
-} from "@utils/guards";
+} from "@utils/index";
 import { ensureValid, validateBlockNumber } from "@utils/validators";
 import { NodeApiProfile } from "@domains/NodeApiProfile";
 import {
@@ -112,6 +115,21 @@ export default class RustNodeApiAdapter extends NodeApiAdapter {
         return typeof answer.detail === "string" && answer.detail
             ? { status: answer.state, detail: answer.detail }
             : { status: answer.state };
+    }
+
+    protected getDeployStatusErrorResult(
+        error: unknown,
+    ): IDeployStatusResult {
+        const response = getErrorResponse(error);
+
+        if (
+            response?.status === HTTP_NOT_FOUND_STATUS &&
+            getResponseDataField(response, "error") === "deploy_not_found"
+        ) {
+            return { status: DeployStatus.DEPLOYING };
+        }
+
+        return super.getDeployStatusErrorResult(error);
     }
 
     public getDeployStatus(deployHash: string): Promise<IDeployStatusResult> {

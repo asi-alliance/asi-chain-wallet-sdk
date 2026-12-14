@@ -332,8 +332,9 @@ with a fixed number of decimals. A balance is read exactly: the node may return 
 number or a decimal string (`ExprInt` / `ExprBigInt`), and a value outside
 `0 … MAX_UINT256` is refused with `BalanceUnavailableError`.
 
-`transfer` signs with the default phlo (`DEFAULT_PHLO_LIMIT` and the minimum
-phlo price of the current network, see [NetworkSession](#networksession-srcdomainsnetworksessionindexts))
+`transfer` signs with the default phlo (`DEFAULT_PHLO_LIMIT`, or the node
+maximum phlo limit when it is lower, and the minimum phlo price of the current
+network, see [NetworkSession](#networksession-srcdomainsnetworksessionindexts))
 and reserves `amount` plus the **transfer gas reserve** of
 the current network: `GasFee.MAX` on `scala`, the signed budget
 `phloLimit * phloPrice` on `rust`. `getTransferGasReserve()` returns that value,
@@ -472,7 +473,7 @@ interface IDeployRequest {
     term: string;
     phloLimit?: number;     // defaults to DEFAULT_PHLO_LIMIT
     phloPrice?: PhloPrice;  // defaults to the node minimum phlo price
-    shardId?: string;       // defaults to "root"
+    shardId?: string;       // optional, otherwise use the selected network's signing shard
 }
 
 interface ISignDeployRequest {
@@ -481,7 +482,7 @@ interface ISignDeployRequest {
     term: string;
     phloLimit?: number;     // defaults to DEFAULT_PHLO_LIMIT
     phloPrice?: PhloPrice;  // defaults to the node minimum phlo price
-    shardId?: string;       // defaults to "root"
+    shardId?: string;       // optional, otherwise use the selected network's signing shard
 }
 
 interface SignedResult {
@@ -492,14 +493,22 @@ interface SignedResult {
 }
 ```
 
-Both requests carry the full phlo settings and `shardId`. `phloPrice` accepts a
+Both requests carry the full phlo settings and `shardId`. The signing shard
+comes from the validator status, with an explicit request or network setting
+available when the validator omits it. An explicit value must agree with the
+network setting and the validator's reported shard when present. `phloPrice` accepts a
 number, a decimal string or a `bigint`, so a price above
 `Number.MAX_SAFE_INTEGER` can be passed exactly. Its upper bound depends on the
 node API profile of the current network: `Number.MAX_SAFE_INTEGER` on `scala`,
 `MAX_UINT256` on `rust`, and `phloLimit * phloPrice` must not exceed
 `MAX_UINT256`. Its lower bound is the minimum phlo price of the current
 network's node (`NetworkSession.getMinPhloPrice()`, `1` when the node does not
-report one); an omitted price defaults to that minimum. In the signed
+report one); an omitted price defaults to that minimum. `phloLimit` is a
+positive safe integer and must not be greater than the maximum phlo limit of
+the current network's node (`NetworkSession.getMaxPhloLimit()`, not checked when
+the node does not report one; the error names both values, "Phlo limit N must
+not be greater than the node maximum M"); an omitted limit is
+`DEFAULT_PHLO_LIMIT`, or that maximum when it is lower. In the signed
 `DeployData` the price is a number on `scala` and a
 decimal string on `rust`, as each node expects; read it with
 `BigInt(data.phloPrice)`.
@@ -748,6 +757,7 @@ toDisplayAmount(atomicAmount: bigint): string
 toAtomicAmount(amount: number | string): bigint // @deprecated, use toExactAtomicAmount
 getTransferGasReserve(): bigint                 // the gas a transfer on the current network reserves
 getMinPhloPrice(): Promise<bigint>              // the node minimum phlo price of the current network
+getMaxPhloLimit(): Promise<bigint | null>       // the node maximum phlo limit of the current network, null when not reported
 ```
 
 All three conversions read the decimals of the network selected **at the time of
@@ -762,11 +772,17 @@ compatibility and truncates excess digits.
 `getTransferGasReserve` is `ReservationAdapter.getTransferGasReserve()` for the
 current network with the default phlo: `GasFee.MAX` on `scala`,
 `DEFAULT_PHLO_LIMIT * minimum phlo price` on `rust`, where the minimum is the one
-already read for the network (`DEFAULT_PHLO_PRICE` before the first read).
+already read for the network (`DEFAULT_PHLO_PRICE` before the first read) and
+the limit is the node maximum instead when that is lower.
 `getMinPhloPrice` is `ApiClientManager.getNetworkSession().getMinPhloPrice()`:
 it reads the minimum from the node on the first call after a network is
 selected and returns the kept value afterwards (see
-[NetworkSession](#networksession-srcdomainsnetworksessionindexts)). The native
+[NetworkSession](#networksession-srcdomainsnetworksessionindexts)).
+`getMaxPhloLimit` is `ApiClientManager.getNetworkSession().getMaxPhloLimit()`:
+the largest phlo limit the node accepts, read with the minimum in the same
+request, or `null` when the node does not report one (Scala nodes, Rust nodes
+before node PR #1081); an explicit `phloLimit` above it is refused before
+signing. The native
 token decimals themselves are read from the network record:
 `client.getCurrentNetwork().config.nativeTokenDecimals`.
 
@@ -896,7 +912,7 @@ after `setNetwork`.
 
 Key payload types: `ICreateHDWalletPayload` (`{ mnemonic, accountName, index? }`),
 `ICreatePrivateKeyWalletPayload` (`{ privateKey, accountName }`),
-`ITransferRequest` (`{ walletId, accountId, to, amount }`, `amount` in atomic
+`ITransferRequest` (`{ walletId, accountId, to, amount, shardId? }`, `amount` in atomic
 units of the current network),
 `IDeployRequest` (`{ walletId, accountId, term, phloLimit?, phloPrice?, shardId? }`).
 
@@ -1950,8 +1966,15 @@ interface INetworkEndpoints {
     IndexerURL: string;
 }
 
-interface INetworkConfig extends INetworkEndpoints {
+interface INetworkServiceUrls {
+    BridgeBackendURL?: string;
+    ExplorerURL?: string;
+    FaucetURL?: string;
+}
+
+interface INetworkConfig extends INetworkEndpoints, INetworkServiceUrls {
     nodeApiProfile: NodeApiProfile; // required: which node implementation this network runs
+    shardId?: string;               // expected validator shard, if configured
     nativeTokenDecimals?: number;   // 0…18, defaults to 8; TODO(next-major): required
 }
 
@@ -2003,8 +2026,9 @@ interface INetworkContextInput extends Omit<INetworkContext, "config"> {
 type TNetworkBusyListener = (networkId: NetworkId, isBusy: boolean) => void;
 
 const NETWORK_URL_FIELDS: (keyof INetworkEndpoints)[];   // allowlist used by URL validation
-const NETWORK_CONNECTION_FIELDS: (keyof INetworkConfig)[]; // URLs + nodeApiProfile
-const NETWORK_CONFIG_FIELDS: (keyof INetworkConfig)[];     // connection fields + nativeTokenDecimals
+const NETWORK_SERVICE_URL_FIELDS: (keyof INetworkServiceUrls)[];
+const NETWORK_CONNECTION_FIELDS: (keyof INetworkConfig)[]; // node/indexer URLs + nodeApiProfile
+const NETWORK_CONFIG_FIELDS: (keyof INetworkConfig)[];     // connection, precision and service URL fields
 ```
 
 Built-in networks come from the `TNetworksConfig` passed to `Client.create`
@@ -2016,6 +2040,15 @@ persisted via `CustomNetworksStorageRepository`.
 non-URL `nodeApiProfile` field would make validation reject it as an invalid URL.
 `NETWORK_URL_FIELDS` is derived from a `Record<keyof INetworkEndpoints, true>`
 map, so adding a fourth endpoint without updating the allowlist fails to compile.
+`NETWORK_SERVICE_URL_FIELDS` is derived from `INetworkServiceUrls` in the same
+way and lists the optional bridge backend, explorer, and faucet URLs.
+
+The service URLs are per-network metadata for SDK consumers. A provided value
+must be a non-empty absolute HTTP(S) URL. They can be omitted from built-in and
+custom configs, including custom networks stored before these fields existed.
+They are exposed through network records such as `Client.getCurrentNetwork()`
+and are persisted with custom networks. The bridge URL is a base URL; consumers
+construct their own API requests.
 
 `nodeApiProfile` is required on every network, built-in and custom alike: it
 decides which HTTP contract and which Rholang terms are used, and a silent
@@ -2042,10 +2075,14 @@ Inputs that take a record or a context from the caller
 the previous types still compiles. An object of the output types built by hand
 (a test double, for example) must set `nativeTokenDecimals`.
 
+`shardId` is an optional config field that pins the validator's signing shard.
+It has no effect on network uniqueness or on reservation cleanup.
+
 `NETWORK_CONNECTION_FIELDS` are the fields that decide where and how the SDK
-talks to a node; `NETWORK_CONFIG_FIELDS` adds the precision. Network uniqueness
-compares all config fields, while clearing reservations on an update looks at
-the connection fields only (see `isNetworkConnectionChanged` in
+talks to a node; `NETWORK_CONFIG_FIELDS` adds the precision and optional service
+URLs. Network uniqueness compares the connection fields and precision. Clearing
+reservations on an update looks at the connection fields only (see
+`isNetworkConnectionChanged` in
 [UTILS.md](UTILS.md#network-config-comparison)).
 
 `INetworkContext` is a self-contained bundle of one network's identity, config,
@@ -2090,7 +2127,9 @@ that snapshot, so a missing precision and an explicit 8 are the same network.
 
 `initialize`/`add` validate URLs with `validateUrl` over `NETWORK_URL_FIELDS`
 (must be non-empty http/https for custom networks; built-in seed config may
-contain empty placeholder URLs), the profile with `validateNodeApiProfile`,
+contain empty placeholder URLs). Optional service URLs use the same validator
+when provided, and cannot be empty even in a built-in seed config. The profile is
+checked with `validateNodeApiProfile`,
 throwing `Invalid nodeApiProfile: …` on an unknown value, and the precision with
 `validateNativeTokenDecimals`. `update` validates whatever fields it receives; an
 absent `nodeApiProfile` or `nativeTokenDecimals` keeps the stored one, so a
@@ -2234,27 +2273,59 @@ update of the active network) over the `NodeApiAdapter` of that network, and is
 dropped by the next switch or by `close()`.
 
 ```ts
-new NetworkSession(api: NodeApiAdapter)
-getMinPhloPrice(): Promise<bigint> // reads the node minimum once, then returns the kept value
-getKnownMinPhloPrice(): bigint     // the kept value, DEFAULT_PHLO_PRICE before a successful read
+interface INodePhloBounds {
+    minPhloPrice: bigint;        // DEFAULT_PHLO_PRICE when the node reported none
+    maxPhloLimit: bigint | null; // null when the node reported none
+}
+
+new NetworkSession(api: NodeApiAdapter, configuredShard?: string)
+getSigningParameters(requestedShard?: string): Promise<INodePhloBounds & { shardId: string }>
+getPhloBounds(): Promise<INodePhloBounds>   // reads the node status once, then returns the kept values
+getMinPhloPrice(): Promise<bigint>          // getPhloBounds().minPhloPrice
+getMaxPhloLimit(): Promise<bigint | null>   // getPhloBounds().maxPhloLimit
+getKnownPhloBounds(): INodePhloBounds       // the kept values, without a request
+getKnownMinPhloPrice(): bigint              // the kept value, DEFAULT_PHLO_PRICE before a successful read
 ```
 
-`getMinPhloPrice` reads `minPhloPrice` from the validator's `GET /api/status`
-(`NodeApiAdapter.getValidatorApiStatus()`): a decimal string on `rust`, a number
-on `scala`, accepted when it is a positive uint256 (`isPhloPrice`). The read is
-lazy, so creating a client or switching a network sends no request; concurrent
-first calls share one request. A successful value is kept for the life of the
-session, on the assumption that the node minimum does not change while a network
-is selected. A failed request or an unusable answer is not kept: the call returns
-`DEFAULT_PHLO_PRICE` and the next call reads again.
+`getPhloBounds` reads the validator's `GET /api/status`
+(`NodeApiAdapter.getValidatorApiStatus()`) and takes two fields from it, each on
+its own:
 
-`TransactionService.signDeploy` and `ReservationAdapter.transfer` / `deploy` use
-the minimum as the default phlo price and as the lower bound of an explicit one
-(`validatePhloSettings`), so the signed price, the reservation and the balance
-check agree. `ReservationAdapter.getTransferGasReserve` is synchronous and uses
-`getKnownMinPhloPrice()`. Services reach the session through
-`NodeApiProvider.getNetworkSession()`, `Client.getMinPhloPrice()` through
-`ApiClientManager.getNetworkSession()`.
+- `minPhloPrice`: a decimal string on `rust`, a number on `scala`, accepted when
+  it is a positive uint256 (`isPhloPrice`).
+- `maxPhloLimit`: the largest phlo limit the node accepts in a signed deploy
+  (Rust nodes since node PR #1081), a decimal string or a number, accepted when
+  it is a positive uint256. A missing or unusable value (`"0"`, `"2e7"`, `1.5`)
+  leaves the maximum `null` and does not affect the minimum price.
+
+The read is lazy. Creating a client or switching a network sends no request,
+and concurrent first calls share one request. Fee lookups use the cached
+values once a usable `minPhloPrice` has been read. Until then, they return
+`DEFAULT_PHLO_PRICE` and the known maximum, and retry on the next call. On
+`scala`, which reports neither field, the price stays `DEFAULT_PHLO_PRICE` and
+no limit is checked.
+
+`getSigningParameters` uses the same status request to look up the validator's
+`shardId`. After a successful status response that omits the shard, signing
+can reuse the same request or config fallback while the fee price is cached.
+An unsuccessful status request leaves shard discovery eligible for retry. A
+reported mismatch blocks signing until the validator reports the expected shard
+or the session changes. Shard discovery can also refresh the available fee
+bounds. Fee lookups keep their usual fallback values and ignore bounds from a
+mismatched validator.
+
+`TransactionService.signDeploy` receives the shard and both fee bounds from
+`getSigningParameters`. `ReservationAdapter.transfer` / `deploy` check the
+balance and reserve the budget calculated by the signing service. The minimum
+is the default phlo price and the lower bound of an explicit one. The maximum is the upper
+bound of an explicit phlo limit (`validatePhloSettings`), so a deploy the node
+would refuse is rejected before anything is signed or reserved. An omitted limit
+is `DEFAULT_PHLO_LIMIT`, or the maximum when it is lower (`createDeployPhlo`).
+The signed values, the reservation and the balance check therefore agree.
+`ReservationAdapter.getTransferGasReserve` is synchronous and uses
+`getKnownPhloBounds()`. Services reach the session through
+`NodeApiProvider.getNetworkSession()`, `Client.getMinPhloPrice()` and
+`Client.getMaxPhloLimit()` through `ApiClientManager.getNetworkSession()`.
 
 ---
 
@@ -2385,15 +2456,17 @@ by `createApiClients` when the clients of a network are built.
 `TransactionService.signDeploy` takes the price bound, the signed price format
 and the signing bytes from the adapter of the current network, and
 `ReservationAdapter` takes the transfer gas reserve from it. The default price
-is the node minimum from `NetworkSession`. On `rust` the gas a
+is the node minimum from `NetworkSession`, and an explicit phlo limit is bounded
+by the node maximum from the same session when the node reports one (Rust nodes
+since node PR #1081; `scala` reports none). On `rust` the gas a
 transfer reserves equals the budget it is signed with (`phloLimit * phloPrice`,
 `500000 * minimum phlo price` by default: 500000 with a minimum of 1,
-`5 * 10^16` on TestNet with `10^11`). On `scala` it does not: a default transfer
+`5 * 10^16` on Testnet with `10^11`). On `scala` it does not: a default transfer
 is signed with a budget of `500000 * minimum phlo price` but reserves
 `GasFee.MAX` (250000), as before.
 
 `RustNodeApiAdapter` reads the latest block through the path with a depth
-(`/api/blocks/1`), because the TestNet gateway does not serve `/api/blocks`
+(`/api/blocks/1`), because the Testnet gateway does not serve `/api/blocks`
 without one; the result is the same block on the other Rust networks. A missing
 or malformed `blockInfo.blockNumber` (including the flat Scala shape) is a
 validation error, which `BlockService.getLatestBlockNumber` turns into
@@ -2419,10 +2492,12 @@ and returns the observer status. The validator alone never confirms a deploy:
 until the observer reports it, so the observer decides on execution. A failed
 or malformed validator answer is ignored as well.
 
-Known limitation
-([#230](https://github.com/asi-alliance/asi-chain-wallet-sdk/issues/230)): a
-deploy not yet in a block (HTTP 404 `deploy_not_found` from the observer)
-reports `CHECK_ERROR`, as before.
+Before a deploy is included, the observer answers HTTP 404 with
+`{ "error": "deploy_not_found" }`. On the `rust` profile that response is the
+normal waiting state and reports `DEPLOYING`; any other observer request error
+(including a 404 with another code) still reports `CHECK_ERROR` with the
+request message. The `scala` profile keeps reporting every observer request
+error, `deploy_not_found` included, as `CHECK_ERROR`.
 
 `ScalaNodeApiAdapter` is `getProfile()` and nothing else — the base *is* the Scala
 behavior. `RustNodeApiAdapter` overrides the profile, the protocol members
@@ -2469,9 +2544,10 @@ A caller that needs the adapter of the current network for a whole operation
 (`TransactionService.signDeploy`, `ReservationAdapter.transfer` / `deploy`)
 resolves it once at the start and keeps it, so the price bound, the signed price
 format and the reserve come from the same profile. The same callers take the
-minimum phlo price from `getNetworkSession()`; unlike the adapter, the session is
-not rebuilt per call but lives until the next `switchNetwork`, which is what keeps
-the node minimum read once per network.
+minimum phlo price and the maximum phlo limit from `getNetworkSession()`
+(`getPhloBounds()`); unlike the adapter, the session is not rebuilt per call but
+lives until the next `switchNetwork`, which is what keeps the node status read
+once per network.
 
 ---
 
@@ -2598,7 +2674,7 @@ response. The Rust node returns `blockInfo` as an object with the number in
 `blockInfo.blockNumber`; `getBlocks` keeps its declared type for compatibility
 (`TODO(next-major)`: type the response for both profiles), and
 `RustNodeApiAdapter` reads the Rust shape through guards. Without `depth`,
-`getBlocks` requests `/api/blocks` exactly as before; the TestNet gateway answers
+`getBlocks` requests `/api/blocks` exactly as before; the Testnet gateway answers
 that path without a depth with 404, so a direct `getBlocks()` /
 `BlockService.getLatestBlock()` call fails there.
 
@@ -2647,7 +2723,7 @@ interface Transaction {
 `amount` and `gasCost` are display strings in ASI, not atomic units. A pending
 row carries the `nativeTokenDecimals` of its reservation; an executed row has
 none, and its precision is that of its network. Executed amounts are passed on
-as the indexer returns them: a decimal string is kept as is (the TestNet indexer
+as the indexer returns them: a decimal string is kept as is (the Testnet indexer
 returns `amount_asi` with 77 fractional digits; trim it for display with
 `fromAtomicAmount(toExactAtomicAmount(amount, decimals), decimals)`, and show
 the original string when that throws, for example on a nonzero digit beyond the
@@ -2778,9 +2854,10 @@ ReservationAdapter.getTransferGasReserve(phlo?: Pick<TDeployDetails, "phloLimit"
 ```
 
 `getTransferGasReserve` validates the phlo settings against the price bound of
-the current network's adapter and the minimum phlo price already read by the
-network's `NetworkSession` (`getKnownMinPhloPrice()`), resolves them with the
-defaults (`createDeployPhlo`, the price defaults to that minimum), and returns
+the current network's adapter and the minimum phlo price and maximum phlo limit
+already read by the network's `NetworkSession` (`getKnownPhloBounds()`), resolves
+them with the defaults (`createDeployPhlo`: the price defaults to that minimum,
+the limit to `DEFAULT_PHLO_LIMIT` or the maximum when it is lower), and returns
 `NodeApiAdapter.getTransferGasReserve` for the
 maximum phlo charge: `GasFee.MAX` on `scala`, `phloLimit * phloPrice` on `rust`.
 Invalid phlo settings throw with the prefix
@@ -2796,15 +2873,12 @@ signing step inside it.
 `pendingAmount` already carries the whole locked cost — `amount` plus the
 transfer gas reserve of the network for a transfer (`GasFee.MAX` on `scala`,
 `phloLimit * phloPrice` on `rust`), `phloLimit * phloPrice` for a deploy — so the
-reserved balance is a plain sum with nothing added on top of it. The phlo values
-are read from `details` **once**, when the operation starts: `transfer` and
-`deploy` copy `details` before anything is awaited, read the node minimum phlo
-price (`NetworkSession.getMinPhloPrice()`), validate the phlo values against the
-price bound of the current network and that minimum, resolve them with
-`createDeployPhlo` (an omitted price becomes the minimum), and sign and reserve
-from that snapshot, so a caller changing the `details` object afterwards cannot
-make the reservation and the signed deploy disagree. Each reservation is created with the precision of
-the current network.
+reserved balance is a plain sum with nothing added on top of it. `transfer` and
+`deploy` copy `details` when the operation starts. `TransactionService` resolves
+the shard and fee bounds through `NetworkSession.getSigningParameters()` and
+calculates the maximum charge from the values it will sign. The reservation
+adapter uses that charge for the balance check before signing and for the
+reservation. Each reservation carries the precision of the selected network.
 
 `getPendingTransactions(accountId?)` is gone. It rendered stored reservations as
 transactions directly, which only worked for the sender; it is replaced by
@@ -2849,7 +2923,9 @@ run in this order:
    signature becomes the `deployId`;
 3. build the reservation through `TransactionReservationFabric.createTransfer`
    or `createDeploy` and **persist** it encrypted (expiring after
-   `RESERVATION_EXPIRATION_TIME`);
+   `RESERVATION_EXPIRATION_TIME` on `scala` and
+   `DEPLOY_PENDING_EXPIRATION_TIME` on `rust`, so a queued deploy is not
+   released while the node can still include it);
 4. **submit** the signed deploy, refusing with `DomainClosedError` if the
    adapter was closed meanwhile (`@EnsureReservationsManagerActive`);
 5. on success, track the reservation until confirmation, a verdict or expiry.
@@ -2868,7 +2944,9 @@ attaches deploy-watch callbacks to that reservation's poller. Apart from a refus
 or cancelled submission, only confirmation, a verdict (`Rejected`, `Expired`,
 `Failed`) and expiry delete the stored record — a watch timeout or a polling
 error leaves the reservation to its expiration timer, so memory and storage
-never disagree.
+never disagree. On the `rust` profile the poller's timeout is the reservation's
+remaining lifetime, so a deploy that keeps answering `Deploying` or `Pending`
+is watched until its reservation expires.
 
 `IReservationAdapterOptions` (accepted by the constructor and by `create`)
 extends `ITransactionReservationsManagerOptions` with

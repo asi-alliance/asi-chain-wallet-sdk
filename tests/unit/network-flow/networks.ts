@@ -1,8 +1,8 @@
 import { NodeApiProfile } from "@domains/NodeApiProfile";
 import { INetworkConfig, NetworkName, TNetworksConfig } from "@domains/Network";
 
-export const SCALA_NETWORK: NetworkName = "ScalaTestNet";
-export const RUST_NETWORK: NetworkName = "RustTestNet";
+export const SCALA_NETWORK: NetworkName = "ScalaTestnet";
+export const RUST_NETWORK: NetworkName = "RustTestnet";
 
 const SCALA_NETWORK_CONFIG: INetworkConfig = {
     ValidatorURL: "http://scala-validator.test:40403",

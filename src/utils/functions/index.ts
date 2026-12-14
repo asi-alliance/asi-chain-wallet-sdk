@@ -10,10 +10,12 @@ import {
     isRecord,
     isRecordWithMessage,
 } from "@utils/guards/primitives";
+import { isFieldCleared } from "@utils/validators/primitives";
 import {
     INetworkConfig,
     NETWORK_CONFIG_FIELDS,
     NETWORK_CONNECTION_FIELDS,
+    NETWORK_SERVICE_URL_FIELDS,
 } from "@domains/Network";
 import { TransactionType } from "@domains/Transaction";
 import { CorruptedDataError, CorruptedDataSource } from "@domains/CustomError";
@@ -401,14 +403,29 @@ const isNetworkFieldChanged = (
 
     return fields.some(
         (field: keyof INetworkConfig) =>
-            update[field] !== undefined && update[field] !== current[field],
+            update[field] !== current[field] &&
+            (update[field] !== undefined ||
+                (field === "shardId" &&
+                    Object.prototype.hasOwnProperty.call(update, field))),
     );
 };
 
 export const isNetworkConfigChanged = (
     current: INetworkConfig,
     update?: Partial<INetworkConfig>,
-): boolean => isNetworkFieldChanged(NETWORK_CONFIG_FIELDS, current, update);
+): boolean => {
+    if (!update) {
+        return false;
+    }
+
+    return (
+        isNetworkFieldChanged(NETWORK_CONFIG_FIELDS, current, update) ||
+        NETWORK_SERVICE_URL_FIELDS.some(
+            (field: keyof INetworkConfig) =>
+                isFieldCleared(current, update, field),
+        )
+    );
+};
 
 export const isNetworkConnectionChanged = (
     current: INetworkConfig,
@@ -420,9 +437,9 @@ export const isSameNetworkConfig = (
     first: INetworkConfig,
     second: INetworkConfig,
 ): boolean =>
-    NETWORK_CONFIG_FIELDS.every(
+    NETWORK_CONNECTION_FIELDS.every(
         (field: keyof INetworkConfig) => first[field] === second[field],
-    );
+    ) && first.nativeTokenDecimals === second.nativeTokenDecimals;
 
 export const withSchemaVersion = <T extends ITableRecord>(record: T): T => ({
     ...record,

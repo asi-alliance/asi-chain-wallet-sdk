@@ -23,12 +23,14 @@ import {
     isKeyfileWalletAccount,
     isNativeTokenDecimals,
     isNodeApiProfile,
+    isNonEmptyString,
     isRecord,
     isUint256,
     isValidNextDerivationIndex,
 } from "@utils/guards";
 import { ASI_CHAIN_PREFIX, MAX_CLASSIC_PHLO_PRICE } from "@utils/constants";
 import {
+    NETWORK_SERVICE_URL_FIELDS,
     NETWORK_URL_FIELDS,
     type INetworkConfig,
     type INetworkRecordInput,
@@ -233,6 +235,22 @@ export const validateNativeTokenDecimals = (
     return { isValid: true };
 };
 
+export const validateNetworkShardId = (
+    shardId: unknown,
+): { isValid: boolean; error?: string } => {
+    if (
+        shardId !== undefined &&
+        (typeof shardId !== "string" || !shardId.trim())
+    ) {
+        return {
+            isValid: false,
+            error: "Network shard id must be a non-empty string",
+        };
+    }
+
+    return { isValid: true };
+};
+
 export const validateBlockNumber = (
     blockNumber: unknown,
 ): { isValid: boolean; error?: string } => {
@@ -266,6 +284,30 @@ export const validateNetworkConfigUrls = (
         if (!isValid) {
             return { isValid: false, error: `Invalid ${field}: ${error}` };
         }
+    }
+
+    for (const field of NETWORK_SERVICE_URL_FIELDS) {
+        const url: string | undefined = config[field];
+
+        if (url === undefined) {
+            continue;
+        }
+
+        const { isValid, error } = validateUrl(url);
+
+        if (!isValid) {
+            return { isValid: false, error: `Invalid ${field}: ${error}` };
+        }
+    }
+
+    return { isValid: true };
+};
+
+export const validateNetworkName = (
+    name: NetworkName,
+): { isValid: boolean; error?: string } => {
+    if (!isNonEmptyString(name)) {
+        return { isValid: false, error: "Network name is required" };
     }
 
     return { isValid: true };
@@ -414,11 +456,16 @@ const MAX_PHLO_VALUE: number = Number.MAX_SAFE_INTEGER;
 export interface IPhloPriceBounds {
     maxPhloPrice: bigint;
     minPhloPrice?: bigint;
+    maxPhloLimit?: bigint | null;
 }
 
 export const validatePhloSettings = (
     { phloLimit, phloPrice }: Pick<TDeployDetails, "phloLimit" | "phloPrice">,
-    { maxPhloPrice, minPhloPrice = BigInt(MIN_PHLO_VALUE) }: IPhloPriceBounds,
+    {
+        maxPhloPrice,
+        minPhloPrice = BigInt(MIN_PHLO_VALUE),
+        maxPhloLimit = null,
+    }: IPhloPriceBounds,
 ): { isValid: boolean; error?: string } => {
     if (
         phloLimit !== undefined &&
@@ -427,6 +474,17 @@ export const validatePhloSettings = (
         return {
             isValid: false,
             error: "Phlo limit must be a positive safe integer",
+        };
+    }
+
+    if (
+        phloLimit !== undefined &&
+        maxPhloLimit !== null &&
+        BigInt(phloLimit) > maxPhloLimit
+    ) {
+        return {
+            isValid: false,
+            error: `Phlo limit ${phloLimit} must not be greater than the node maximum ${maxPhloLimit}`,
         };
     }
 

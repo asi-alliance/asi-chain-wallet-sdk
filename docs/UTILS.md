@@ -28,8 +28,16 @@ Runtime defaults used across the SDK.
   the transfer gas reserve on the `scala` profile; on `rust` a transfer reserves
   its signed budget, `phloLimit * phloPrice` (see `NodeApiAdapter` in
   `DOMAINS.md`).
-- `DEPLOY_STATUS_POLLING_TIMEOUT: number` — reservation deploy watch timeout (3 min).
-- `RESERVATION_EXPIRATION_TIME: number` — reservation TTL (5 min).
+- `DEPLOY_STATUS_POLLING_TIMEOUT: number` — deploy watch timeout (3 min). A
+  `TransactionReservationsManager` watch on the `rust` profile uses the
+  reservation's remaining lifetime instead, so a queued deploy keeps being
+  watched (see `SERVICES.md`).
+- `RESERVATION_EXPIRATION_TIME: number` — reservation TTL on the `scala` profile
+  (5 min).
+- `DEPLOY_PENDING_EXPIRATION_TIME: number` — reservation TTL on the `rust`
+  profile (45 min), because an accepted deploy can wait in the node's deploy
+  queue for longer than the fixed watch timeout and reservation TTL (see
+  `SERVICES.md`).
 - `DEPLOY_VERDICT_REQUEST_TIMEOUT: number` — the longest a validator verdict
   request may take (2s); a client configured with a shorter timeout keeps its
   own (see `ValidatorClient` in `DOMAINS.md`).
@@ -273,13 +281,21 @@ isSameNetworkConfig(first: INetworkConfig, second: INetworkConfig): boolean
 
 `isNetworkConfigChanged` reports whether an update changes any field of
 `NETWORK_CONFIG_FIELDS` (the endpoint URLs, `nodeApiProfile` and
-`nativeTokenDecimals`); `isNetworkConnectionChanged` looks only at
-`NETWORK_CONNECTION_FIELDS` (the URLs and `nodeApiProfile`). A field the update
-leaves `undefined` counts as unchanged. `Client.updateNetwork` drops the
+`nativeTokenDecimals`, and the optional service URLs).
+`isNetworkConnectionChanged` looks only at `NETWORK_CONNECTION_FIELDS` (the
+node and indexer URLs and `nodeApiProfile`). A field the update leaves
+`undefined` counts as unchanged. `Client.updateNetwork` drops the
 reservations of open wallets only on a connection change: every reservation
 carries its own precision, so a change of `nativeTokenDecimals` alone keeps
 them. `isSameNetworkConfig` (behind `validateNetworkUniqueness`) still compares
-the precision, so two networks that differ only in decimals are distinct.
+the precision, so two networks that differ only in decimals are distinct. It
+does not compare the optional service URLs, so those URLs alone do not make a
+network distinct.
+
+The optional `shardId` also participates in config change detection.
+Setting it to `undefined` explicitly clears the signing shard. Omitting it
+keeps the current value. The shard setting has no effect on network
+uniqueness or reservation cleanup.
 
 ### Error messages
 
@@ -428,12 +444,14 @@ zeros (`"0123"`) are rejected. `RustNodeApiAdapter.getLatestBlockNumber` throws
 on a failed check, and `BlockService` turns that into `INVALID_BLOCK_NUMBER`.
 
 `validateNetworkConfigUrls` runs `validateUrl` over every endpoint field present
-in the config (`NETWORK_URL_FIELDS`); `allowEmpty` lets the built-in seed config
-keep empty placeholder URLs. `validateNetworkUniqueness` rejects a network whose
-endpoints and profile equal another network's ("Network with the same config
-already exists") or whose name is taken ("Network with the same name already
-exists"); callers pass the other networks, excluding the one being updated. Both
-are used by the network fabric and by `NetworkConfigProvider.set`.
+in the config (`NETWORK_URL_FIELDS` and `NETWORK_SERVICE_URL_FIELDS`); `allowEmpty`
+lets the built-in seed config keep empty node and indexer URL placeholders.
+Optional service URLs must be non-empty when supplied.
+`validateNetworkUniqueness` rejects a network whose endpoints, profile and
+precision equal another network's ("Network with the same config already
+exists") or whose name is taken ("Network with the same name already exists");
+callers pass the other networks, excluding the one being updated. Both are used
+by the network fabric and by `NetworkConfigProvider.set`.
 
 `validatePrivateKey` checks both things a raw key can get wrong: the byte length
 (`PRIVATE_KEY_LENGTH`, 32) and membership in the secp256k1 scalar range, via
@@ -478,7 +496,8 @@ validateDeployPayload(payload: TDeployDetails, bounds?: IPhloPriceBounds): { isV
 
 interface IPhloPriceBounds {
     maxPhloPrice: bigint;
-    minPhloPrice?: bigint; // defaults to 1
+    minPhloPrice?: bigint;         // defaults to 1
+    maxPhloLimit?: bigint | null;  // defaults to null, no upper bound for the limit
 }
 ```
 
@@ -516,7 +535,10 @@ node would reject, whichever entry point it used.
 it before it computes a reservation, and `validateDeployPayload` delegates to it.
 Both values are optional (an omitted limit falls back to the configured default,
 an omitted price to the node minimum). `phloLimit` must be an integer between `1` and
-`Number.MAX_SAFE_INTEGER`. `phloPrice` (`PhloPrice`: `number | string | bigint`)
+`Number.MAX_SAFE_INTEGER`, and not greater than `maxPhloLimit` when it is given;
+that error is "Phlo limit N must not be greater than the node maximum M". The
+comparison is done in `bigint`, so a maximum above `Number.MAX_SAFE_INTEGER` is
+accepted and never refuses a safe limit. `phloPrice` (`PhloPrice`: `number | string | bigint`)
 must be a canonical non-negative integer (`isUint256`) between `1` and
 `maxPhloPrice`; the error is "Phlo price must be a positive integer not greater
 than N". It must also not be below `minPhloPrice`; that error is "Phlo price must
@@ -525,7 +547,9 @@ profiles or nodes: the bounds come from the caller, which reads the upper one fr
 the node API adapter of the current network
 (`NodeApiAdapter.getMaxPhloPrice()`: `MAX_CLASSIC_PHLO_PRICE` on `scala`,
 `MAX_UINT256` on `rust`) and the lower one from its `NetworkSession`
-(`getMinPhloPrice()`). Without `minPhloPrice` the lower bound is `1`, as before.
+(`getMinPhloPrice()`), with the limit maximum from the same session
+(`getMaxPhloLimit()`). Without `minPhloPrice` the lower bound is `1`, and without
+`maxPhloLimit` (or with `null`) the limit has no node maximum, as before.
 On `scala` a string price within the bound is now
 accepted as well and signed as a number.
 
@@ -1058,16 +1082,19 @@ interface IDeployPhlo {
     maxPhloCharge: bigint; // phloLimit * phloPrice
 }
 
-createDeployPhlo(details: Pick<TDeployDetails, "phloLimit" | "phloPrice">, defaultPhloPrice: bigint): IDeployPhlo
+createDeployPhlo(details: Pick<TDeployDetails, "phloLimit" | "phloPrice">, defaultPhloPrice: bigint, maxPhloLimit?: bigint | null): IDeployPhlo
 ```
 
-`createDeployPhlo` applies `DEFAULT_PHLO_LIMIT` and the given `defaultPhloPrice`
-(the callers pass the node minimum from `NetworkSession`) once,
+`createDeployPhlo` applies the default limit and the given `defaultPhloPrice`
+(the callers pass the node minimum and maximum from `NetworkSession`) once. The
+default limit is `DEFAULT_PHLO_LIMIT`, or `maxPhloLimit` when that is lower; an
+explicit limit is never changed. It
 turns the price into a `bigint`, and computes the maximum phlo charge in
 `bigint`, never through `Number`. A charge above `MAX_UINT256` throws
 "createDeployPhlo: Maximum phlo charge exceeds uint256". It does not validate
 the values: callers run `validatePhloSettings` (or `validateDeployPayload`)
-with the bound of their node profile and the node minimum first.
+with the bound of their node profile, the node minimum and the node maximum
+first.
 
 `TransactionService.signDeploy` uses it before reading the latest block, so an
 overflow is refused without a network request. `ReservationAdapter` uses it to

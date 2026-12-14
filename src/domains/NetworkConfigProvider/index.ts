@@ -13,7 +13,9 @@ import {
     ensureValid,
     generateRandomId,
     validateNativeTokenDecimals,
+    validateNetworkShardId,
     validateNetworkConfigUrls,
+    validateNetworkName,
     validateNetworkUniqueness,
     validateNodeApiProfile,
 } from "@utils/index";
@@ -79,6 +81,14 @@ export default class NetworkConfigProvider {
                 return;
             }
 
+            if (!validateNetworkShardId(record.config.shardId).isValid) {
+                console.warn(
+                    `NetworkConfigProvider: Skipped stored network "${record.name}" with invalid shardId`,
+                );
+
+                return;
+            }
+
             this.networksRecords!.set(record.id, {
                 id: record.id,
                 name: record.name,
@@ -109,6 +119,9 @@ export default class NetworkConfigProvider {
     @EnsureNetworkConfigProviderReady
     @EnsureNetworkRecordNotDefault
     public set(record: INetworkRecordInput): void {
+        ensureValid(validateNetworkName(record.name), {
+            context: "NetworkConfigProvider.set",
+        });
         ensureValid(
             validateNetworkConfigUrls(record.config, { allowEmpty: false }),
             { context: "NetworkConfigProvider.set" },
@@ -145,6 +158,9 @@ export default class NetworkConfigProvider {
         name: NetworkName,
         networkConfig: INetworkConfig,
     ): INetworkRecord {
+        ensureValid(validateNetworkName(name), {
+            context: "NetworkConfigProvider.add",
+        });
         ensureValid(
             validateNetworkConfigUrls(networkConfig, { allowEmpty: false }),
             { context: "NetworkConfigProvider.add" },
@@ -191,6 +207,12 @@ export default class NetworkConfigProvider {
     @EnsureNetworkExist
     @EnsureNetworkNotDefault
     public update(id: NetworkId, update: INetworkUpdate): void {
+        if (update.name !== undefined) {
+            ensureValid(validateNetworkName(update.name), {
+                context: "NetworkConfigProvider.update",
+            });
+        }
+
         if (update.config) {
             ensureValid(
                 validateNetworkConfigUrls(update.config, { allowEmpty: false }),

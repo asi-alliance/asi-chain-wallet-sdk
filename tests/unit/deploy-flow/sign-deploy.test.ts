@@ -198,22 +198,23 @@ const createHDContext = async (index: number): Promise<ISigningContext> => {
 const scalaApi: NodeApiAdapter = new ScalaNodeApiAdapter({} as IApiClients);
 const rustApi: NodeApiAdapter = new RustNodeApiAdapter({} as IApiClients);
 
-const createNodeApiProvider = (api: NodeApiAdapter): NodeApiProvider =>
+const createNodeApiProvider = (api: NodeApiAdapter, validatorShard = DEFAULT_SHARD_ID): NodeApiProvider =>
     ({
         getApi: () => api,
         getNetworkSession: () =>
             new NetworkSession({
-                getValidatorApiStatus: async () => ({}),
+                getValidatorApiStatus: async () => ({ shardId: validatorShard, minPhloPrice: 1 }),
             } as unknown as NodeApiAdapter),
     }) as unknown as NodeApiProvider;
 
 const createTransactionService = (
     deployService: DeployService = new SpyDeployService(),
+    validatorShard = DEFAULT_SHARD_ID,
 ): TransactionService =>
     new TransactionService(
         deployService,
         new StubBlockService(),
-        createNodeApiProvider(scalaApi),
+        createNodeApiProvider(scalaApi, validatorShard),
     );
 
 const hashSignedData = (signed: SignedResult): string =>
@@ -277,7 +278,7 @@ test("signDeploy keeps the deploy settings passed by the caller", async () => {
     const { account, signer }: ISigningContext =
         await createPrivateKeyContext();
 
-    const signed: SignedResult = await createTransactionService().signDeploy({
+    const signed: SignedResult = await createTransactionService(undefined, "bridge").signDeploy({
         walletType: WalletTypes.PRIVATE_KEY,
         account,
         signer,

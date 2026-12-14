@@ -108,6 +108,7 @@ export default class ApiClientManager {
                 observer,
                 indexer,
             }),
+            config.shardId,
         );
 
         this.currentNetworkId = networkId;

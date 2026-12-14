@@ -165,6 +165,7 @@ export const startPrecisionNode = async (
     const baseUrl: string = `http://127.0.0.1:${port}`;
 
     const config: INetworkConfig = {
+        shardId: "root",
         ValidatorURL: baseUrl,
         ReadOnlyURL: baseUrl,
         IndexerURL: `${baseUrl}/v1/graphql`,

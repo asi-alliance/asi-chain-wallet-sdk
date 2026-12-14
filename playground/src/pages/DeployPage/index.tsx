@@ -13,6 +13,7 @@ import {
     formatAssetAmount,
     isIntegerInputAllowed,
     toErrorText,
+    toPhloLimitError,
     toPhloPriceError,
     useNativeAsset,
     useSdkContext,
@@ -49,7 +50,20 @@ const stringify = (value: unknown): string =>
 const toPhloPriceHint = (minPhloPrice: bigint | null): string =>
     minPhloPrice === null
         ? "reading the node minimum..."
-        : `node minimum is ${minPhloPrice}`;
+        : `leave empty to use the node minimum at signing (last reported: ${minPhloPrice})`;
+
+const toPhloLimitHint = (
+    isNodeRead: boolean,
+    maxPhloLimit: bigint | null,
+): string => {
+    if (!isNodeRead) {
+        return "reading the node maximum...";
+    }
+
+    return maxPhloLimit === null
+        ? `empty is the SDK default ${DEFAULT_PHLO_LIMIT}, the node reports no maximum`
+        : `empty is the SDK default ${DEFAULT_PHLO_LIMIT} or the node maximum ${maxPhloLimit} if lower`;
+};
 
 const DeployPage = (): ReactElement => {
     const {
@@ -59,6 +73,7 @@ const DeployPage = (): ReactElement => {
         exploreDeploy,
         getAvailableBalance,
         getMinPhloPrice,
+        getMaxPhloLimit,
     } = useSdkContext();
     const asset: Asset = useNativeAsset(currentNetwork);
     const runSecureAction = useSecureAction();
@@ -70,11 +85,10 @@ const DeployPage = (): ReactElement => {
     );
 
     const [code, setCode] = useState<string>(EXAMPLE_CONTRACT);
-    const [phloLimit, setPhloLimit] = useState<string>(
-        String(DEFAULT_PHLO_LIMIT),
-    );
+    const [phloLimit, setPhloLimit] = useState<string>("");
     const [phloPrice, setPhloPrice] = useState<string>("");
     const [minPhloPrice, setMinPhloPrice] = useState<bigint | null>(null);
+    const [maxPhloLimit, setMaxPhloLimit] = useState<bigint | null>(null);
     const [selectedAccountId, setSelectedAccountId] = useState<string>("");
     const [isLoading, setIsLoading] = useState<boolean>(false);
     const [error, setError] = useState<string | null>(null);
@@ -99,19 +113,28 @@ const DeployPage = (): ReactElement => {
         const isResultRelevant: TIsResultRelevant = startMinPhloPriceRequest();
 
         setMinPhloPrice(null);
+        setMaxPhloLimit(null);
+        setPhloPrice("");
 
-        void getMinPhloPrice().then((price: bigint) => {
-            if (isResultRelevant()) {
-                setMinPhloPrice(price);
-                setPhloPrice(price.toString());
-            }
-        });
+        void Promise.all([getMinPhloPrice(), getMaxPhloLimit()]).then(
+            ([price, limit]: [bigint, bigint | null]) => {
+                if (isResultRelevant()) {
+                    setMinPhloPrice(price);
+                    setMaxPhloLimit(limit);
+                }
+            },
+        );
     }, [currentNetwork?.id]);
 
     const phloPriceError: string | null =
-        minPhloPrice === null
+        minPhloPrice === null || !phloPrice.trim()
             ? null
             : toPhloPriceError(phloPrice, minPhloPrice);
+
+    const phloLimitError: string | null =
+        minPhloPrice === null || !phloLimit.trim()
+            ? null
+            : toPhloLimitError(phloLimit, maxPhloLimit);
 
     const accountEntries = useMemo<IAccountEntry[]>(
         () =>
@@ -163,6 +186,8 @@ const DeployPage = (): ReactElement => {
             const parsedPhloLimit: number | undefined = phloLimit.trim()
                 ? Number(phloLimit)
                 : undefined;
+            const requestedPhloPrice: string | undefined =
+                phloPrice.trim() || undefined;
 
             const { isValid, error: payloadError } = validateDeployPayload({
                 term: code,
@@ -205,19 +230,23 @@ const DeployPage = (): ReactElement => {
                 return;
             }
 
-            const reservedGasCost: bigint =
-                BigInt(parsedPhloLimit ?? DEFAULT_PHLO_LIMIT) *
-                BigInt(phloPrice);
+            if (
+                parsedPhloLimit !== undefined &&
+                requestedPhloPrice !== undefined
+            ) {
+                const reservedGasCost: bigint =
+                    BigInt(parsedPhloLimit) * BigInt(requestedPhloPrice);
 
-            if (balance < reservedGasCost) {
-                setError(
-                    `Transaction aborted: Insufficient balance, the deploy reserves ${formatAssetAmount(
-                        reservedGasCost,
-                        asset,
-                    )}`,
-                );
+                if (balance < reservedGasCost) {
+                    setError(
+                        `Transaction aborted: Insufficient balance, the deploy reserves ${formatAssetAmount(
+                            reservedGasCost,
+                            asset,
+                        )}`,
+                    );
 
-                return;
+                    return;
+                }
             }
 
             const reserved: IReservedOperationResult | undefined =
@@ -232,7 +261,7 @@ const DeployPage = (): ReactElement => {
                                 accountId: selectedEntry.account.getId(),
                                 term: code,
                                 phloLimit: parsedPhloLimit,
-                                phloPrice,
+                                phloPrice: requestedPhloPrice,
                             },
                             password,
                         ),
@@ -325,19 +354,28 @@ const DeployPage = (): ReactElement => {
                                 onChange={setSelectedAccountId}
                             />
                         </div>
-                        <div className="deploy-page__field">
-                            <label htmlFor="deploy-phlo-limit">
-                                Phlo limit:
-                            </label>
-                            <input
-                                id="deploy-phlo-limit"
-                                type="number"
-                                value={phloLimit}
-                                onChange={(event) =>
-                                    setPhloLimit(event.target.value)
-                                }
-                            />
-                        </div>
+                        <ConstrainedInput
+                            id="deploy-phlo-limit"
+                            label="Phlo limit:"
+                            value={phloLimit}
+                            onChange={setPhloLimit}
+                            isAllowed={(value: string) =>
+                                isIntegerInputAllowed(
+                                    value,
+                                    Number.MAX_SAFE_INTEGER,
+                                )
+                            }
+                            inputMode="numeric"
+                            hint={
+                                phloLimitError
+                                    ? undefined
+                                    : toPhloLimitHint(
+                                          minPhloPrice !== null,
+                                          maxPhloLimit,
+                                      )
+                            }
+                            error={phloLimitError}
+                        />
                         <ConstrainedInput
                             id="deploy-phlo-price"
                             label="Phlo price:"
@@ -384,7 +422,8 @@ const DeployPage = (): ReactElement => {
                             !code.trim() ||
                             !selectedEntry ||
                             minPhloPrice === null ||
-                            phloPriceError !== null
+                            phloPriceError !== null ||
+                            phloLimitError !== null
                         }
                     >
                         Deploy

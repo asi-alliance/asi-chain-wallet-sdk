@@ -45,6 +45,7 @@ export interface ICreatePkWalletInput {
 
 const useSdk = () => {
     const [client, setClient] = useState<Client | null>(null);
+    const [initError, setInitError] = useState<unknown>(null);
     const [walletsMetadata, setWalletsMetadata] = useState<IWalletMetadata[]>(
         [],
     );
@@ -88,7 +89,19 @@ const useSdk = () => {
         let disposed = false;
 
         const initialize = async (): Promise<void> => {
-            const createdClient = await init();
+            let createdClient: Client;
+
+            try {
+                createdClient = await init();
+            } catch (error) {
+                console.error(error);
+
+                if (!disposed) {
+                    setInitError(error);
+                }
+
+                return;
+            }
 
             if (disposed) {
                 await createdClient.close();
@@ -523,6 +536,11 @@ const useSdk = () => {
         [requireClient],
     );
 
+    const getMaxPhloLimit = useCallback(
+        (): Promise<bigint | null> => requireClient().getMaxPhloLimit(),
+        [requireClient],
+    );
+
     const getReservations = useCallback(
         (walletId: string): Promise<ITransactionReservation[]> =>
             requireClient().getReservations(walletId),
@@ -593,6 +611,7 @@ const useSdk = () => {
     return {
         client,
         isReady: client !== null,
+        initError,
         walletsMetadata,
         openWallets,
         reservationsByWallet,
@@ -632,6 +651,7 @@ const useSdk = () => {
         getAvailableBalance,
         getTransferGasReserve,
         getMinPhloPrice,
+        getMaxPhloLimit,
         getReservations,
         addTransactionReservation,
         updateTransactionReservation,
