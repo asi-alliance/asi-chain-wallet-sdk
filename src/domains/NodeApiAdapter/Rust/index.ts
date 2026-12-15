@@ -6,7 +6,6 @@ import {
     getErrorResponse,
     getResponseDataField,
     isDeployTerminalStatus,
-    isDeployVerdictStatus,
     isRecord,
 } from "@utils/index";
 import { ensureValid, validateBlockNumber } from "@utils/validators";
@@ -29,6 +28,16 @@ export enum DeployFinalizationState {
     PENDING = "Pending",
     EXPIRED = "Expired",
 }
+
+type ValidatorProbe =
+    | { verdict: IDeployStatusResult }
+    | {
+          verdict?: never;
+          state:
+              | DeployFinalizationState.PENDING
+              | DeployFinalizationState.FINALIZED
+              | DeployFinalizationState.FAILED;
+      };
 
 interface IRustDeployInfo extends IDeployInfo {
     finalizationState?: DeployFinalizationState;
@@ -90,36 +99,48 @@ export default class RustNodeApiAdapter extends NodeApiAdapter {
         );
     }
 
-    private async getDeployVerdict(
+    public async probeValidator(
         deployHash: string,
-    ): Promise<IDeployStatusResult | undefined> {
+    ): Promise<ValidatorProbe | undefined> {
         let answer: unknown;
 
         try {
-            answer =
-                await this.clients.validator.getDeployFinalizationStatus(
-                    deployHash,
-                );
+            answer = await this.clients.validator.getDeployFinalizationStatus(
+                deployHash,
+            );
         } catch {
             return undefined;
         }
 
-        if (
-            !isRecord(answer) ||
-            !isDeployVerdictStatus(answer.state) ||
-            answer.state === DeployStatus.FAILED
-        ) {
+        if (!isRecord(answer)) {
             return undefined;
         }
 
-        return typeof answer.detail === "string" && answer.detail
-            ? { status: answer.state, detail: answer.detail }
-            : { status: answer.state };
+        switch (answer.state) {
+            case DeployStatus.REJECTED:
+            case DeployStatus.EXPIRED:
+                return {
+                    verdict:
+                        typeof answer.detail === "string" && answer.detail
+                            ? { status: answer.state, detail: answer.detail }
+                            : { status: answer.state },
+                };
+            case DeployFinalizationState.PENDING:
+            case DeployFinalizationState.FINALIZED:
+            case DeployFinalizationState.FAILED:
+                return { state: answer.state };
+            default:
+                return undefined;
+        }
     }
 
-    protected getDeployStatusErrorResult(
-        error: unknown,
-    ): IDeployStatusResult {
+    public getObserverDeployStatus(
+        deployHash: string,
+    ): Promise<IDeployStatusResult> {
+        return super.getDeployStatus(deployHash);
+    }
+
+    protected getDeployStatusErrorResult(error: unknown): IDeployStatusResult {
         const response = getErrorResponse(error);
 
         if (
@@ -133,29 +154,24 @@ export default class RustNodeApiAdapter extends NodeApiAdapter {
     }
 
     public getDeployStatus(deployHash: string): Promise<IDeployStatusResult> {
-        const verdict: Promise<IDeployStatusResult | undefined> =
-            this.getDeployVerdict(deployHash);
-        const observedStatus: Promise<IDeployStatusResult> =
-            super.getDeployStatus(deployHash);
+        const validator = this.probeValidator(deployHash);
+        const observedStatus = this.getObserverDeployStatus(deployHash);
 
         return new Promise<IDeployStatusResult>((resolve) => {
-            void observedStatus.then((status: IDeployStatusResult) => {
+            void observedStatus.then((status) => {
                 if (isDeployTerminalStatus(status.status)) {
                     resolve(status);
                 }
             });
 
-            void verdict.then((status: IDeployStatusResult | undefined) => {
-                if (status) {
-                    resolve(status);
+            void validator.then((probe) => {
+                if (probe?.verdict) {
+                    resolve(probe.verdict);
                 }
             });
 
-            void Promise.all([verdict, observedStatus]).then(
-                ([verdictStatus, observed]: [
-                    IDeployStatusResult | undefined,
-                    IDeployStatusResult,
-                ]) => resolve(verdictStatus ?? observed),
+            void Promise.all([validator, observedStatus]).then(
+                ([probe, observed]) => resolve(probe?.verdict ?? observed),
             );
         });
     }
@@ -163,8 +179,9 @@ export default class RustNodeApiAdapter extends NodeApiAdapter {
     public async getLatestBlockNumber(): Promise<number> {
         // TODO(next-major): read a Rust block DTO checked by its guard once
         // ObserverClient.getBlocks types the response for both profiles.
-        const [latestBlock]: unknown[] =
-            await this.clients.observer.getBlocks(LATEST_BLOCK_PARAMS);
+        const [latestBlock]: unknown[] = await this.clients.observer.getBlocks(
+            LATEST_BLOCK_PARAMS,
+        );
 
         const blockNumber: unknown =
             isRecord(latestBlock) && isRecord(latestBlock.blockInfo)

@@ -1,3 +1,4 @@
+import RustNodeApiAdapter from "@domains/NodeApiAdapter/Rust";
 import ApiWorker from "@domains/ApiWorker";
 import { DeployStatus, IDeployStatusResult } from "@domains/Deploy";
 import {
@@ -15,6 +16,7 @@ import {
     setLongTimeout,
     TCancelTimer,
 } from "@utils/index";
+import { startRustPolling } from "./rustPoll";
 
 export interface IDeployConfirmedResult {
     deployId: string;
@@ -29,6 +31,8 @@ export interface IDeployWatchCallbacks {
 }
 
 export interface IDeployWatchOptions {
+    /** Operation creation time in milliseconds, used only for the Rust cadence. */
+    startedAtMs?: number;
     intervalMs?: number;
     timeoutMs?: number;
 }
@@ -46,13 +50,14 @@ export default class DeployStatusPoller extends ApiWorker {
         deployId: string,
         callbacks: IDeployWatchCallbacks = {},
         {
-            intervalMs = DEFAULT_INTERVAL_IN_MILLISECOND,
+            startedAtMs,
+            intervalMs,
             timeoutMs = DEFAULT_TIMEOUT_IN_MILLISECONDS,
         }: IDeployWatchOptions = {},
     ): IDeployWatchHandle {
         let checking: boolean = false;
         let finished: boolean = false;
-        let timer: ReturnType<typeof setInterval>;
+        let cancelPoll: TCancelTimer;
         let cancelTimeout: TCancelTimer;
         let resolveDone!: (result: IDeployConfirmedResult) => void;
         let rejectDone!: (error: Error) => void;
@@ -76,7 +81,7 @@ export default class DeployStatusPoller extends ApiWorker {
             }
 
             finished = true;
-            clearInterval(timer);
+            cancelPoll();
             cancelTimeout();
         };
 
@@ -105,65 +110,76 @@ export default class DeployStatusPoller extends ApiWorker {
             rejectDone(error);
         };
 
-        const tick = async (): Promise<void> => {
-            if (checking || finished) {
-                return;
-            }
+        const api = this.getApi();
+        const started = Date.now();
+        const deadline =
+            api instanceof RustNodeApiAdapter ? started + timeoutMs : Infinity;
+        const active = (): boolean => !finished && Date.now() < deadline;
 
-            checking = true;
+        const report = (status: IDeployStatusResult): void => {
+            if (!active()) return;
 
-            try {
-                const status: IDeployStatusResult =
-                    await this.getApi().getDeployStatus(deployId);
+            notify(() => callbacks.onStatus?.(status, deployId));
 
-                if (finished) {
-                    return;
-                }
-
-                notify(() => callbacks.onStatus?.(status, deployId));
-
-                if (status.status === DeployStatus.FINALIZED) {
-                    succeed({ deployId });
-
-                    return;
-                }
-
-                if (isDeployVerdictStatus(status.status)) {
-                    const verdict: DeployVerdictError = new DeployVerdictError(
-                        deployId,
-                        status.status,
-                        "detail" in status ? status.detail : undefined,
-                    );
-
-                    fail(verdict, () => callbacks.onVerdict?.(verdict));
-
-                    return;
-                }
-            } catch (error: unknown) {
-                fail(
-                    isErrorWithMessage(error)
-                        ? error
-                        : new ApiRequestError(
-                              ApiSource.NODE,
-                              `DeployStatusPoller.watch of the deploy ${deployId}`,
-                              getErrorMessage(
-                                  error,
-                                  UnknownErrorReason.NODE_API,
-                              ),
-                          ),
+            if (status.status === DeployStatus.FINALIZED) {
+                succeed({ deployId });
+            } else if (isDeployVerdictStatus(status.status)) {
+                const verdict = new DeployVerdictError(
+                    deployId,
+                    status.status,
+                    "detail" in status ? status.detail : undefined,
                 );
+
+                fail(verdict, () => callbacks.onVerdict?.(verdict));
+            }
+        };
+
+        const onRequestError = (error: unknown): void => {
+            fail(
+                isErrorWithMessage(error)
+                    ? error
+                    : new ApiRequestError(
+                          ApiSource.NODE,
+                          `DeployStatusPoller.watch of the deploy ${deployId}`,
+                          getErrorMessage(error, UnknownErrorReason.NODE_API),
+                      ),
+            );
+        };
+
+        const tick = async (): Promise<void> => {
+            if (checking || finished) return;
+            checking = true;
+            try {
+                report(await api.getDeployStatus(deployId));
+            } catch (error) {
+                onRequestError(error);
             } finally {
                 checking = false;
             }
         };
 
-        timer = setInterval(tick, intervalMs);
         cancelTimeout = setLongTimeout(
             () => fail(new DeployTimeoutError(deployId, timeoutMs)),
             timeoutMs,
         );
 
-        void tick();
+        if (api instanceof RustNodeApiAdapter) {
+            cancelPoll = startRustPolling(
+                api,
+                deployId,
+                active,
+                report,
+                onRequestError,
+                { intervalMs, startedAtMs: startedAtMs ?? started, deadline },
+            );
+        } else {
+            const timer = setInterval(
+                tick,
+                intervalMs ?? DEFAULT_INTERVAL_IN_MILLISECOND,
+            );
+            cancelPoll = () => clearInterval(timer);
+            void tick();
+        }
 
         void done.catch(() => undefined);
 
