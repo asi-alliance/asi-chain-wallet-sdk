@@ -267,6 +267,7 @@ export default class TransactionReservationsManager
         const poller: DeployStatusPoller = new DeployStatusPoller(context);
         const watchOptions: IDeployWatchOptions = {
             ...this.watchOptions,
+            startedAtMs: reservation.details.timestamp.getTime(),
             timeoutMs:
                 this.watchOptions?.timeoutMs ??
                 TransactionReservationsManager.getWatchTimeoutMs(

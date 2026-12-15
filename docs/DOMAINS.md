@@ -2492,6 +2492,54 @@ and returns the observer status. The validator alone never confirms a deploy:
 until the observer reports it, so the observer decides on execution. A failed
 or malformed validator answer is ignored as well.
 
+A Rust watch starts both reads immediately. While the deploy is pending, the
+default intervals depend on its age. Restored reservations use the original
+creation timestamp. An ordinary watch starts at age zero and times out after
+180 seconds by default. A reservation watch uses the remaining lifetime.
+
+| Age | Validator interval | Observer interval |
+| --- | ---: | ---: |
+| Under 30 s | 5 s | 15 s |
+| 30 to under 60 s | 10 s | 30 s |
+| 60 to under 180 s | 15 s | 30 s |
+| 180 s and later | 30 s | 60 s |
+
+A new validator `Finalized` or `Failed` triggers an immediate observer check
+or joins the current read. If the validator is unavailable, the observer
+takes over at the validator cadence. Each watch allows one outstanding read
+per source and skips missed ticks. A fallback tick can reuse an in-flight
+read or one started less than a second earlier without moving the next
+regular observer check. An explicit `intervalMs` sets both
+regular intervals. A new hint still triggers an immediate check.
+
+The first terminal answer ends the watch immediately. When both sources
+are queried together, an intermediate observer status waits for the queue
+verdict. A rejection or expiry supersedes it. If a new hint triggers a
+fresh observer read, only the refreshed status is reported for that round.
+If the probe is still outstanding at the next validator tick, the observer
+takes over and reports fresh results independently. Starting a fallback
+read preserves the held status until a newer result arrives or the
+validator answers.
+
+Five seconds before the deadline, the watch checks the observer even if
+the validator still reports `Pending` or is unavailable. With default
+intervals it brings a later scheduled read forward. With an explicit
+`intervalMs`, it keeps the scheduled read if it falls before the deadline.
+Either schedule adds one check if none remains. A read started less
+than five seconds earlier or still in flight covers this check.
+With fast `Pending` responses and default intervals, a three-minute watch
+makes 25 requests (17 validator, 8 observer). A full 45-minute reservation
+makes 151 requests (101 validator, 50 observer), including the final check.
+The deadline never moves. After three minutes, a change visible only to
+the observer can take up to 60 seconds plus request time to detect.
+
+A watch can miss a change that becomes visible after the last observer
+read, whether the validator stays `Pending` or reports `Finalized` or
+`Failed`. Moving the last read earlier leaves more time for the response
+but can miss a later confirmation. If that read fails or returns
+`deploy_not_found`, the watch may time out without another read.
+Expiry stops polling and discards late replies.
+
 Before a deploy is included, the observer answers HTTP 404 with
 `{ "error": "deploy_not_found" }`. On the `rust` profile that response is the
 normal waiting state and reports `DEPLOYING`; any other observer request error
