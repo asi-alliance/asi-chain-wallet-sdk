@@ -1,3 +1,4 @@
+import type { IReadOptions } from "@services/ReadRateLimiter";
 import StorageManager from "@services/StorageManager";
 import StorageAccessGuard from "@services/StorageAccessGuard";
 import TransactionReservationsManager, {
@@ -507,11 +508,11 @@ export default class ReservationAdapter {
         );
     }
 
-    public async getBalance(account: Account): Promise<IBalanceData> {
+    public async getBalance(account: Account, options?: IReadOptions): Promise<IBalanceData> {
         const networkId: NetworkId =
             ApiClientManager.getInstance().getCurrentNetworkId();
 
-        const balance: IBalanceData = await account.getBalance();
+        const balance: IBalanceData = await account.getBalance(options);
 
         const reserved: bigint = this.getReservedAmount(
             account.getId(),

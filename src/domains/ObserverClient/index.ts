@@ -1,3 +1,4 @@
+import type { IReadOptions } from "@services/ReadRateLimiter";
 import BaseHttpClient from "@domains/BaseHttpClient";
 import { buildUrl } from "@utils/index";
 
@@ -26,6 +27,7 @@ export default class ObserverClient extends BaseHttpClient {
         return this.get(
             `/api/deploy/${deployHash}`,
             { signal },
+            signal && { background: true, schedule: signal },
         );
     }
 
@@ -50,7 +52,11 @@ export default class ObserverClient extends BaseHttpClient {
         return this.get(path, view ? { params: { view } } : undefined);
     }
 
-    public submitExploratoryDeploy(body: unknown): Promise<any> {
-        return this.post("/api/explore-deploy", body);
+    public submitExploratoryDeploy(body: unknown, options?: IReadOptions): Promise<any> {
+        return this.postRead("/api/explore-deploy", body, options);
+    }
+
+    public getDataAtNameByBlockHash(body: unknown, options?: IReadOptions): Promise<unknown> {
+        return this.postRead("/api/data-at-name-by-block-hash", body, options);
     }
 }

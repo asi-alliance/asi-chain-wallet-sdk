@@ -1,3 +1,5 @@
+import type ReadRateLimiter from "@services/ReadRateLimiter";
+import type { IReadOptions, ReadRateLimitKey } from "@services/ReadRateLimiter";
 import {
     DEFAULT_AUTO_LOCK_MS,
     RequirePassword,
@@ -176,6 +178,7 @@ export interface ICreateClientFlags {
 
 export interface ICreateClientOptions {
     networksConfig: TNetworksConfig;
+    readRateLimitKey?: ReadRateLimitKey;
     defaultNetwork?: NetworkName;
     storageOptions?: IStorageFabricOptions;
     eventDispatcher?: IClientEventDispatcher;
@@ -247,6 +250,7 @@ export default class Client extends ClosableDomain {
     private static async createWithStorage({
         networksConfig,
         defaultNetwork,
+        readRateLimitKey,
         storageOptions,
         eventDispatcher,
         onListenerError,
@@ -263,7 +267,7 @@ export default class Client extends ClosableDomain {
                 withInsensitiveCacheStorage: flags?.withInsensitiveCacheStorage,
             });
 
-            await NetworkManager.initialize(networksConfig, defaultNetwork);
+            await NetworkManager.initialize(networksConfig, defaultNetwork, readRateLimitKey);
             ApiServiceRegistry.getInstance();
 
             return new Client({
@@ -958,11 +962,12 @@ export default class Client extends ClosableDomain {
     }
 
     @EnsureActive
-    public async getBalance(address: Address): Promise<bigint> {
+    public async getBalance(address: Address, options?: IReadOptions): Promise<bigint> {
         const balance =
             await ApiServiceRegistry.getInstance().assets.getBalance(
                 address,
                 getNativeAsset(this.getCurrentNetwork().config),
+                options,
             );
 
         return balance.amount;
@@ -972,6 +977,7 @@ export default class Client extends ClosableDomain {
     public async getAvailableBalance(
         walletId: string,
         accountId: string,
+        options?: IReadOptions,
     ): Promise<bigint> {
         const account: Account = this.getAccount(walletId, accountId);
 
@@ -984,7 +990,7 @@ export default class Client extends ClosableDomain {
             );
         }
 
-        const balance = await reservationAdapter.getBalance(account);
+        const balance = await reservationAdapter.getBalance(account, options);
 
         return balance.amount;
     }
@@ -1315,9 +1321,10 @@ export default class Client extends ClosableDomain {
     }
 
     @EnsureActive
-    public exploreDeploy(rholang: string): Promise<unknown> {
+    public exploreDeploy(rholang: string, options?: IReadOptions): Promise<unknown> {
         return ApiServiceRegistry.getInstance().deploy.exploreDeployData(
             rholang,
+            options,
         );
     }
 
@@ -1334,6 +1341,11 @@ export default class Client extends ClosableDomain {
             callbacks,
             options,
         );
+    }
+
+    @EnsureActive
+    public getReadRateLimiter(): ReadRateLimiter {
+        return ApiClientManager.getInstance().readRateLimiter;
     }
 
     public toDisplayAmount(atomicAmount: bigint): string {

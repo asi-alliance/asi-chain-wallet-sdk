@@ -1,4 +1,4 @@
-import { ReadRateLimitError } from "@services/ReadRateLimiter";
+import { IReadOptions, ReadRateLimitError } from "@services/ReadRateLimiter";
 import { IBlockDto, IGetBlocksParams } from "@domains/ObserverClient";
 import { NodeApiProfile } from "@domains/NodeApiProfile";
 import {
@@ -22,7 +22,7 @@ import type { Pagination } from "@services/GraphqlParser/queryOptions";
 import type { SignedResult } from "@services/Signer";
 
 export interface IExploratoryDeployClient {
-    submitExploratoryDeploy(body: unknown): Promise<unknown>;
+    submitExploratoryDeploy(body: unknown, options?: IReadOptions): Promise<unknown>;
 }
 
 export type ValidatorProbe =
@@ -66,9 +66,10 @@ export default abstract class NodeApiAdapter {
         return term;
     }
 
-    public exploreDeploy(term: string): Promise<unknown> {
+    public exploreDeploy(term: string, options?: IReadOptions): Promise<unknown> {
         return this.getExploreDeployClient().submitExploratoryDeploy(
             this.buildExploreDeployBody(term),
+            options,
         );
     }
 

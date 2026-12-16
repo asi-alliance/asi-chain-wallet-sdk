@@ -1,4 +1,5 @@
 import DeployMonitorRegistry from "@services/DeployMonitorRegistry";
+import ReadRateLimiter, { ReadRateLimitKey } from "@services/ReadRateLimiter";
 import IndexerClient from "@domains/IndexerClient";
 import ObserverClient from "@domains/ObserverClient";
 import ValidatorClient from "@domains/ValidatorClient";
@@ -54,9 +55,14 @@ export default class ApiClientManager {
     private currentNetworkId: NetworkId | null = null;
 
     private monitorRegistry = new DeployMonitorRegistry();
+    private rateLimiter = new ReadRateLimiter();
 
     public get deployMonitors(): DeployMonitorRegistry {
         return this.monitorRegistry;
+    }
+
+    public get readRateLimiter(): ReadRateLimiter {
+        return this.rateLimiter;
     }
 
     private isInitialized: boolean = false;
@@ -78,6 +84,7 @@ export default class ApiClientManager {
         networksConfig: TNetworksConfig,
         customNetworks: IPersistedNetworkRecord[] = [],
         networkName?: NetworkName,
+        readRateLimitKey?: ReadRateLimitKey,
     ): void {
         if (this.isInitialized) {
             return;
@@ -92,6 +99,7 @@ export default class ApiClientManager {
                 ? records.find((record) => record.name === networkName)
                 : records[0]) ?? records[0];
 
+        this.rateLimiter = this.rateLimiter.forNextClient(readRateLimitKey);
         this.switchNetwork(defaultRecord.id);
 
         this.isInitialized = true;
@@ -103,7 +111,7 @@ export default class ApiClientManager {
         const { config } = this.networkConfigProvider.get(networkId);
 
         const { validator, observer, indexer }: IApiClients =
-            createApiClients(config);
+            createApiClients(config, this.readRateLimiter);
 
         this.validatorClient = validator;
         this.observerClient = observer;
@@ -209,7 +217,7 @@ export default class ApiClientManager {
         const { id, name, config }: INetworkRecord =
             this.networkConfigProvider.get(networkId ?? this.currentNetworkId!);
 
-        const clients: IApiClients = createApiClients(config);
+        const clients: IApiClients = createApiClients(config, this.readRateLimiter);
 
         return {
             networkId: id,
