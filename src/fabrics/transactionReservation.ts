@@ -194,6 +194,14 @@ export default class TransactionReservationFabric {
             : TransactionReservationFabric.createDeploy(payload, id);
     }
 
+    public static copy(reservation: ITransactionReservation): ITransactionReservation {
+        const { details } = reservation;
+        return {
+            ...reservation,
+            details: { ...details, timestamp: new Date(details.timestamp.getTime()) },
+        };
+    }
+
     public static toPendingTransaction(
         {
             networkId,
@@ -207,7 +215,7 @@ export default class TransactionReservationFabric {
             id: details.deployId,
             nativeTokenDecimals,
             deployId: details.deployId,
-            timestamp: details.timestamp,
+            timestamp: new Date(details.timestamp.getTime()),
             type:
                 kind === "deploy"
                     ? "deploy"

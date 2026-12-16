@@ -5,21 +5,20 @@ import ApiClientManager from "@domains/ApiClientManager";
 import { NetworkId } from "@domains/Network";
 import { NodeApiProfile } from "@domains/NodeApiProfile";
 import { IDeployStatusResult } from "@domains/Deploy";
-import { DeployVerdictError } from "@domains/CustomError";
+import TransactionReservationFabric from "@fabrics/transactionReservation";
+import { DeployVerdictError, DomainClosedError } from "@domains/CustomError";
 import { ITransactionReservation } from "@domains/Transaction";
 import DeployStatusPoller, {
     IDeployConfirmedResult,
+    IDeployMonitorSnapshot,
     IDeployWatchCallbacks,
     IDeployWatchHandle,
     IDeployWatchOptions,
     validateInitialIntervalMs,
 } from "@services/DeployStatusPoller";
-import {
-    EnsureExclusiveReservation,
-    FailSubscriptionWhenInactive,
-} from "@utils/decorators/transactionReservationsManager";
+import { EnsureExclusiveReservation } from "@utils/decorators/transactionReservationsManager";
 import { SkipWhenInactive } from "@utils/decorators";
-import { runProtected, setLongTimeout, TCancelTimer } from "@utils/index";
+import { isDeployTerminalStatus, runProtected, setLongTimeout, TCancelTimer } from "@utils/index";
 
 export interface ITransactionReservationsManagerOptions {
     onAdded?: (reservation: ITransactionReservation) => void;
@@ -36,6 +35,22 @@ export interface ITransactionReservationsManagerOptions {
     watchOptions?: IDeployWatchOptions;
 }
 
+interface Subscription {
+    callbacks: IDeployWatchCallbacks;
+}
+
+interface ReservationObservation {
+    readonly deployId: string;
+    readonly subscribers: Set<Subscription>;
+    deferred: boolean;
+    snapshot?: IDeployMonitorSnapshot;
+    pendingSnapshot?: IDeployMonitorSnapshot;
+    pendingOutcome?: IDeployConfirmedResult | DeployVerdictError;
+    status?: IDeployStatusResult;
+    confirmed?: IDeployConfirmedResult;
+    error?: Error;
+}
+
 type TBackgroundReleaseRunner = (release: () => Promise<void>) => Promise<void>;
 
 export default class TransactionReservationsManager
@@ -43,8 +58,7 @@ export default class TransactionReservationsManager
     implements IClosable
 {
     private readonly watchers: Map<string, IDeployWatchHandle> = new Map();
-    private readonly subscribers: Map<string, Set<IDeployWatchCallbacks>> =
-        new Map();
+    private readonly observations = new WeakMap<ITransactionReservation, ReservationObservation>();
     private readonly expirationTimers: Map<string, TCancelTimer> = new Map();
     private readonly exclusiveIds: Set<string> = new Set();
     private readonly pendingReleases: Set<ITransactionReservation> = new Set();
@@ -97,10 +111,20 @@ export default class TransactionReservationsManager
     }
 
     @SkipWhenInactive
-    public add(id: string, reservation: ITransactionReservation): void {
-        this.track(id, reservation);
+    public add(id: string, reservation: ITransactionReservation, deferMonitoring = false): void {
+        this.track(id, reservation, deferMonitoring);
 
-        this.onAdded?.(reservation);
+        this.onAdded?.(TransactionReservationFabric.copy(reservation));
+    }
+
+    @SkipWhenInactive
+    public startMonitoring(id: string): void {
+        const reservation = this.get(id);
+        if (!reservation) return;
+        const operation = this.observations.get(reservation)!;
+        if (!operation.deferred) return;
+        operation.deferred = false;
+        if (!this.isExclusiveReservation(id)) this.watch(reservation);
     }
 
     public getKnown(id: string): ITransactionReservation {
@@ -117,11 +141,13 @@ export default class TransactionReservationsManager
 
     @EnsureExclusiveReservation
     public replace(reservation: ITransactionReservation): void {
-        this.getKnown(reservation.id);
-
-        super.add(reservation.id, reservation);
-
-        this.onReplaced?.(reservation);
+        const previous = this.getKnown(reservation.id);
+        const sameOperation = previous.networkId === reservation.networkId &&
+            previous.details.deployId === reservation.details.deployId;
+        const operation = this.observations.get(previous)!;
+        if (!sameOperation) operation.subscribers.clear();
+        this.store(reservation, sameOperation ? operation : undefined);
+        this.onReplaced?.(TransactionReservationFabric.copy(reservation));
     }
 
     public isExclusiveReservation(id: string): boolean {
@@ -132,27 +158,35 @@ export default class TransactionReservationsManager
         id: string,
         operation: () => Promise<T>,
     ): Promise<T> {
-        this.getKnown(id);
+        const reservation = this.getKnown(id);
+        if (this.exclusiveIds.has(id)) {
+            throw new Error("The reservation is already being updated");
+        }
 
         this.exclusiveIds.add(id);
-        this.cancelWatch(id);
+        const previous = this.observations.get(reservation)?.snapshot
+            ? this.watchers.get(id)
+            : undefined;
+        if (!previous) this.cancelWatch(id);
         this.clearExpiration(id);
 
         try {
             return await operation();
         } finally {
             this.exclusiveIds.delete(id);
-            this.rearm(id);
+            this.watchers.delete(id);
+            try {
+                this.rearm(id);
+            } finally {
+                previous?.cancel();
+            }
         }
     }
 
     private untrack(id: string): ITransactionReservation {
-        const targetReservation: ITransactionReservation = super.remove(id);
-
         this.stopWatch(id);
         this.clearExpiration(id);
-
-        return targetReservation;
+        return super.remove(id);
     }
 
     public remove(id: string): ITransactionReservation {
@@ -196,20 +230,45 @@ export default class TransactionReservationsManager
         }
     }
 
-    @FailSubscriptionWhenInactive
     public subscribe(
         reservationId: string,
         callbacks: IDeployWatchCallbacks,
+        tracked?: ITransactionReservation,
     ): () => void {
-        const reservationSubscribers: Set<IDeployWatchCallbacks> =
-            this.subscribers.get(reservationId) ?? new Set();
+        if (!this.active) {
+            TransactionReservationsManager.runCallback(() =>
+                callbacks.onError?.(new DomainClosedError(this.constructor.name)),
+            );
+            return () => {};
+        }
 
-        reservationSubscribers.add(callbacks);
-        this.subscribers.set(reservationId, reservationSubscribers);
+        const current = this.get(reservationId);
+        const target = tracked ?? current;
+        const operation = target && this.observations.get(target);
+        if (!operation) return () => {};
 
-        return () => {
-            reservationSubscribers.delete(callbacks);
+        const { subscribers, snapshot, status, confirmed, error, deployId } = operation;
+        const terminal = confirmed || error;
+        const attached = current && this.observations.get(current) === operation;
+        if (!attached && !terminal) return () => {};
+        const subscription = { callbacks };
+        if (attached && !terminal) subscribers.add(subscription);
+        const replay = (callback: () => void): void => {
+            if (this.active && (terminal || subscribers.has(subscription))) {
+                TransactionReservationsManager.runCallback(callback);
+            }
         };
+        if (snapshot) replay(() => callbacks.onSnapshot?.(snapshot));
+        if (status) replay(() => callbacks.onStatus?.({ ...status }, deployId));
+        if (confirmed) replay(() => callbacks.onConfirmed?.({ ...confirmed }));
+        if (error instanceof DeployVerdictError) {
+            replay(() => callbacks.onVerdict?.(TransactionReservationsManager.copyVerdict(error)));
+        }
+        if (error) replay(() => callbacks.onError?.(error instanceof DeployVerdictError
+            ? TransactionReservationsManager.copyVerdict(error)
+            : error));
+
+        return () => { subscribers.delete(subscription); };
     }
 
     public getByAccountId(
@@ -239,13 +298,31 @@ export default class TransactionReservationsManager
             this.clearExpiration(id);
         }
 
-        this.subscribers.clear();
+        for (const reservation of this.items.values()) {
+            this.observations.get(reservation)?.subscribers.clear();
+        }
         this.clear();
     }
 
-    private track(id: string, reservation: ITransactionReservation): void {
-        super.add(id, reservation);
+    private store(
+        input: ITransactionReservation,
+        operation: ReservationObservation = {
+            deployId: input.details.deployId,
+            subscribers: new Set(),
+            deferred: false,
+        },
+    ): ITransactionReservation {
+        const stored = TransactionReservationFabric.copy(input);
+        this.observations.set(input, operation);
+        this.observations.set(stored, operation);
+        super.add(stored.id, stored);
+        return stored;
+    }
 
+    private track(id: string, input: ITransactionReservation, defer = false): void {
+        if (id !== input.id || this.has(id)) throw new Error("Invalid or duplicate reservation ID");
+        const reservation = this.store(input);
+        this.observations.get(reservation)!.deferred = defer;
         this.watch(reservation);
         this.scheduleExpiration(reservation);
     }
@@ -262,12 +339,17 @@ export default class TransactionReservationsManager
     }
 
     private watch(reservation: ITransactionReservation): void {
+        const observed = this.observations.get(reservation)!;
+        if (observed.deferred) return;
+
         const { deployId } = reservation.details;
 
-        const context = ApiClientManager.getInstance().createNetworkContext(
-            reservation.networkId,
-        );
-        const poller: DeployStatusPoller = new DeployStatusPoller(context);
+        const manager = ApiClientManager.getInstance();
+        const context = manager.createNetworkContext(reservation.networkId);
+        if (context.api.getProfile() === NodeApiProfile.RUST &&
+            reservation.expirationTime <= Date.now()) {
+            return;
+        }
         const watchOptions: IDeployWatchOptions = {
             ...this.watchOptions,
             startedAtMs: reservation.details.timestamp.getTime(),
@@ -289,48 +371,105 @@ export default class TransactionReservationsManager
             );
         }
 
-        const handle: IDeployWatchHandle = poller.watch(
+        observed.error = undefined;
+        let pairedStatus = false;
+        const attached = (): boolean => this.active && this.watchers.get(reservation.id) === handle;
+        const editing = (): boolean => attached() && this.isExclusiveReservation(reservation.id);
+        const isCurrent = (): boolean => attached() && !this.isExclusiveReservation(reservation.id);
+        const handle = manager.deployMonitors.watch(
+            context,
             deployId,
             {
-                onStatus: (status: IDeployStatusResult, deployId: string) =>
-                    this.notify(reservation.id, (callbacks) =>
-                        callbacks.onStatus?.(status, deployId),
-                    ),
-                onConfirmed: (result: IDeployConfirmedResult) => {
-                    this.notify(reservation.id, (callbacks) =>
-                        callbacks.onConfirmed?.(result),
-                    );
-
-                    this.handleConfirmed(reservation);
+                onSnapshot: (snapshot) => {
+                    if (editing() && isDeployTerminalStatus(snapshot.result.status)) {
+                        observed.pendingSnapshot = snapshot;
+                    }
+                    if (!isCurrent()) return;
+                    pairedStatus = snapshot.source !== null;
+                    this.publishSnapshot(observed, snapshot);
                 },
-                onVerdict: (verdict: DeployVerdictError) => {
-                    this.notify(reservation.id, (callbacks) =>
-                        callbacks.onVerdict?.(verdict),
-                    );
-
-                    this.handleReleased(reservation, verdict);
-                },
-                onError: (error: Error) => {
-                    this.notify(reservation.id, (callbacks) =>
-                        callbacks.onError?.(error),
-                    );
-
-                    if (
-                        !this.has(reservation.id) ||
-                        this.pendingReleases.has(reservation)
-                    ) {
-                        this.stopWatch(reservation.id);
-
+                onStatus: (status, deployId) => {
+                    if (!isCurrent()) return;
+                    if (pairedStatus) {
+                        pairedStatus = false;
                         return;
                     }
-
-                    this.handleFailed(reservation, error);
+                    observed.status = { ...status };
+                    this.notify(observed, (callbacks) =>
+                        callbacks.onStatus?.({ ...status }, deployId),
+                    );
+                },
+                onConfirmed: (result: IDeployConfirmedResult) => {
+                    if (editing()) observed.pendingOutcome = result;
+                    else if (isCurrent()) this.publishOutcome(reservation, observed, result);
+                },
+                onVerdict: (verdict: DeployVerdictError) => {
+                    if (editing()) observed.pendingOutcome = verdict;
+                    else if (isCurrent() && !observed.error) {
+                        this.publishOutcome(reservation, observed, verdict);
+                        if (isCurrent()) this.cancelWatch(reservation.id);
+                    }
+                },
+                onError: (error: Error) => {
+                    if (!isCurrent() || observed.error) return;
+                    observed.error = error;
+                    this.notify(observed, (callbacks) => callbacks.onError?.(error));
+                    if (!isCurrent()) return;
+                    if (this.pendingReleases.has(reservation)) {
+                        this.stopWatch(reservation.id);
+                    } else {
+                        this.handleFailed(reservation, error);
+                    }
                 },
             },
             watchOptions,
+            reservation.expirationTime,
         );
 
         this.watchers.set(reservation.id, handle);
+    }
+
+    private publishSnapshot(observed: ReservationObservation, snapshot: IDeployMonitorSnapshot): void {
+        if (observed.snapshot === snapshot) return;
+        observed.snapshot = snapshot;
+        observed.status = snapshot.source !== null ? snapshot.result : undefined;
+        this.notify(observed, (callbacks, subscribed) => {
+            TransactionReservationsManager.runCallback(() => callbacks.onSnapshot?.(snapshot));
+            if (snapshot.source !== null && subscribed()) {
+                return callbacks.onStatus?.({ ...snapshot.result }, snapshot.deployId);
+            }
+        });
+    }
+
+    private publishOutcome(
+        reservation: ITransactionReservation,
+        observed: ReservationObservation,
+        result: IDeployConfirmedResult | DeployVerdictError,
+    ): void {
+        if (result instanceof DeployVerdictError) {
+            observed.error = TransactionReservationsManager.copyVerdict(result);
+            this.notify(observed, (callbacks) =>
+                callbacks.onVerdict?.(TransactionReservationsManager.copyVerdict(result)),
+            );
+            this.handleReleased(reservation, TransactionReservationsManager.copyVerdict(result));
+            this.notify(observed, (callbacks) =>
+                callbacks.onError?.(TransactionReservationsManager.copyVerdict(result)),
+            );
+            observed.subscribers.clear();
+        } else {
+            if (!observed.confirmed) {
+                observed.confirmed = { ...result };
+                this.notify(observed, (callbacks) =>
+                    callbacks.onConfirmed?.({ ...result }),
+                );
+            }
+
+            this.handleConfirmed(reservation);
+        }
+    }
+
+    private static copyVerdict(verdict: DeployVerdictError): DeployVerdictError {
+        return new DeployVerdictError(verdict.deployId, verdict.state, verdict.detail);
     }
 
     private static runCallback(callback: () => void): void {
@@ -343,17 +482,20 @@ export default class TransactionReservationsManager
     }
 
     private notify(
-        reservationId: string,
-        invoke: (callbacks: IDeployWatchCallbacks) => void,
+        { subscribers }: ReservationObservation,
+        invoke: (callbacks: IDeployWatchCallbacks, subscribed: () => boolean) => void,
     ): void {
-        const invokeProtected = (callbacks: IDeployWatchCallbacks): void =>
-            TransactionReservationsManager.runCallback(() => invoke(callbacks));
-
-        if (this.watchCallbacks) {
-            invokeProtected(this.watchCallbacks);
+        const batch = Array.from(subscribers);
+        const global = this.watchCallbacks;
+        if (global && this.active) {
+            TransactionReservationsManager.runCallback(() => invoke(global, () => this.active));
         }
-
-        this.subscribers.get(reservationId)?.forEach(invokeProtected);
+        for (const subscription of batch) {
+            const subscribed = (): boolean => this.active && subscribers.has(subscription);
+            if (subscribed()) {
+                TransactionReservationsManager.runCallback(() => invoke(subscription.callbacks, subscribed));
+            }
+        }
     }
 
     private scheduleExpiration(reservation: ITransactionReservation): void {
@@ -381,8 +523,33 @@ export default class TransactionReservationsManager
             return;
         }
 
+        // The watch already checked the decision time against the deadline.
+        // Only same-operation replacements retain this observation.
+        const observed = this.observations.get(targetReservation)!;
+        if (observed.pendingOutcome) {
+            const { pendingSnapshot, pendingOutcome } = observed;
+            delete observed.pendingSnapshot;
+            delete observed.pendingOutcome;
+            if (pendingSnapshot) this.publishSnapshot(observed, pendingSnapshot);
+            this.publishOutcome(targetReservation, observed, pendingOutcome);
+            return;
+        }
+        if (this.releaseObservedOutcome(targetReservation)) return;
         this.watch(targetReservation);
         this.scheduleExpiration(targetReservation);
+    }
+
+    private releaseObservedOutcome(reservation: ITransactionReservation): boolean {
+        const observation = this.observations.get(reservation);
+        if (observation?.confirmed) {
+            this.handleConfirmed(reservation);
+        } else if (observation?.error instanceof DeployVerdictError) {
+            const verdict = TransactionReservationsManager.copyVerdict(observation.error);
+            this.release(reservation, () => this.onReleased?.(reservation, verdict));
+        } else {
+            return false;
+        }
+        return true;
     }
 
     private cancelWatch(id: string): void {
@@ -392,7 +559,8 @@ export default class TransactionReservationsManager
 
     private stopWatch(id: string): void {
         this.cancelWatch(id);
-        this.subscribers.delete(id);
+        const reservation = this.get(id);
+        if (reservation) this.observations.get(reservation)?.subscribers.clear();
     }
 
     private clearExpiration(id: string): void {
@@ -410,22 +578,25 @@ export default class TransactionReservationsManager
         notifyReleased: () => void,
         stopWatch: boolean = true,
     ): void {
-        if (this.pendingReleases.has(reservation)) {
+        const { id } = reservation;
+        if (this.pendingReleases.has(reservation) || this.isExclusiveReservation(id)) {
             return;
         }
 
-        const { id } = reservation;
-
         this.pendingReleases.add(reservation);
+        let deferredByUpdate = false;
 
         TransactionReservationsManager.runCallback(async () => {
             try {
                 await this.runBackgroundRelease(async () => {
                     if (
                         !this.active ||
-                        this.get(id) !== reservation ||
-                        this.isExclusiveReservation(id)
+                        this.get(id) !== reservation
                     ) {
+                        return;
+                    }
+                    if (this.isExclusiveReservation(id)) {
+                        deferredByUpdate = true;
                         return;
                     }
 
@@ -440,6 +611,10 @@ export default class TransactionReservationsManager
                 });
             } finally {
                 this.pendingReleases.delete(reservation);
+                if (deferredByUpdate && this.active && this.get(id) === reservation &&
+                    !this.isExclusiveReservation(id)) {
+                    this.release(reservation, notifyReleased, stopWatch);
+                }
             }
         });
     }
@@ -470,7 +645,7 @@ export default class TransactionReservationsManager
         this.stopWatch(reservation.id);
 
         TransactionReservationsManager.runCallback(() =>
-            this.onFailed?.(reservation, error),
+            this.onFailed?.(TransactionReservationFabric.copy(reservation), error),
         );
     }
 }

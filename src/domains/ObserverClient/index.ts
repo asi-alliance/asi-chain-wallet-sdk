@@ -22,8 +22,11 @@ export interface IGetBlocksParams {
 const BLOCKS_PATH: string = "api/blocks";
 
 export default class ObserverClient extends BaseHttpClient {
-    public getDeploy(deployHash: string) {
-        return this.get(`/api/deploy/${deployHash}`);
+    public getDeploy(deployHash: string, signal?: AbortSignal) {
+        return this.get(
+            `/api/deploy/${deployHash}`,
+            { signal },
+        );
     }
 
     public getBlock(blockHash: string): Promise<IBlockDto> {

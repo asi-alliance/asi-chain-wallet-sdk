@@ -1,3 +1,4 @@
+import { ReadRateLimitError } from "@services/ReadRateLimiter";
 import { IBlockDto, IGetBlocksParams } from "@domains/ObserverClient";
 import { NodeApiProfile } from "@domains/NodeApiProfile";
 import {
@@ -71,8 +72,8 @@ export default abstract class NodeApiAdapter {
         );
     }
 
-    public getDeploy(deployHash: string): Promise<unknown> {
-        return this.clients.observer.getDeploy(deployHash);
+    public getDeploy(deployHash: string, signal?: AbortSignal): Promise<unknown> {
+        return this.clients.observer.getDeploy(deployHash, signal);
     }
 
     public isDeployFinalized(deploy: IDeployInfo): boolean {
@@ -98,10 +99,12 @@ export default abstract class NodeApiAdapter {
 
     public getValidatorDeployStatus?(
         deployHash: string,
+        signal?: AbortSignal,
     ): Promise<ValidatorProbe | undefined>;
 
     public getObserverDeployStatus(
         deployHash: string,
+        signal?: AbortSignal,
     ): Promise<IDeployStatusResult> {
         return this.getDeployStatus(deployHash);
     }
@@ -109,17 +112,29 @@ export default abstract class NodeApiAdapter {
     public async getDeployStatus(
         deployHash: string,
     ): Promise<IDeployStatusResult> {
-        try {
-            const deploy = (await this.getDeploy(deployHash)) as IDeployInfo;
+        return this.readDeployStatus(deployHash);
+    }
 
-            if (!deploy?.blockHash) {
+    protected async readDeployStatus(
+        deployHash: string,
+        signal?: AbortSignal,
+    ): Promise<IDeployStatusResult & { blockHash?: string }> {
+        try {
+            const deploy = (await this.getDeploy(deployHash, signal)) as IDeployInfo;
+
+            const blockHash = deploy?.blockHash;
+            if (!blockHash || (signal && (typeof blockHash !== "string" || !blockHash.trim()))) {
                 return {
                     status: DeployStatus.DEPLOYING,
                 };
             }
 
-            return this.getIncludedDeployStatus(deploy);
+            const status = this.getIncludedDeployStatus(deploy);
+            return signal && typeof blockHash === "string"
+                ? { ...status, blockHash }
+                : status;
         } catch (error) {
+            if (signal && error instanceof ReadRateLimitError) throw error;
             return this.getDeployStatusErrorResult(error);
         }
     }

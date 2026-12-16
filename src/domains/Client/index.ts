@@ -20,7 +20,7 @@ import ApiServiceRegistry from "@domains/ApiServiceRegistry";
 import {
     IDeployWatchCallbacks,
     IDeployWatchHandle,
-    IDeployWatchOptions,
+    IClientDeployWatchOptions,
 } from "@services/DeployStatusPoller";
 import Wallet, { Address } from "@domains/Wallet";
 import Account from "@domains/Account";
@@ -194,6 +194,8 @@ interface IClientOptions {
 }
 
 export default class Client extends ClosableDomain {
+    private static closingRuntime?: Promise<void>;
+    private static runtimeInUse = false;
     private readonly walletManager: WalletManager;
     private readonly reservationAdapterManager: ReservationAdapterManager;
     private readonly eventBus: ClientEventBus;
@@ -236,8 +238,13 @@ export default class Client extends ClosableDomain {
         }
     }
 
+    public static async create(options: ICreateClientOptions): Promise<Client> {
+        while (Client.closingRuntime) await Client.closingRuntime;
+        return Client.createWithStorage(options);
+    }
+
     @SharedStorageAccess
-    public static async create({
+    private static async createWithStorage({
         networksConfig,
         defaultNetwork,
         storageOptions,
@@ -246,20 +253,29 @@ export default class Client extends ClosableDomain {
         flags,
         security,
     }: ICreateClientOptions): Promise<Client> {
-        await StorageBootstrap.init({
-            storageOptions,
-            withInsensitiveCacheStorage: flags?.withInsensitiveCacheStorage,
-        });
+        if (Client.runtimeInUse) {
+            throw new Error("The SDK already has an active or initializing Client");
+        }
+        Client.runtimeInUse = true;
+        try {
+            await StorageBootstrap.init({
+                storageOptions,
+                withInsensitiveCacheStorage: flags?.withInsensitiveCacheStorage,
+            });
 
-        await NetworkManager.initialize(networksConfig, defaultNetwork);
-        ApiServiceRegistry.getInstance();
+            await NetworkManager.initialize(networksConfig, defaultNetwork);
+            ApiServiceRegistry.getInstance();
 
-        return new Client({
-            eventDispatcher,
-            onListenerError,
-            flags,
-            security,
-        });
+            return new Client({
+                eventDispatcher,
+                onListenerError,
+                flags,
+                security,
+            });
+        } catch (error) {
+            Client.runtimeInUse = false;
+            throw error;
+        }
     }
 
     private shouldHoldSession(): boolean {
@@ -321,14 +337,33 @@ export default class Client extends ClosableDomain {
     }
 
     protected async onClose(): Promise<void> {
+        let signalClosed!: () => void;
+        const closing = new Promise<void>((resolve) => {
+            signalClosed = resolve;
+        });
+        Client.closingRuntime = closing;
+        try {
+            await this.closeRuntime();
+        } finally {
+            Client.runtimeInUse = false;
+            Client.closingRuntime = undefined;
+            signalClosed();
+        }
+    }
+
+    private async closeRuntime(): Promise<void> {
         this.eventBus.clear();
+        const apiClientManager = ApiClientManager.getInstance();
+        apiClientManager.deployMonitors.close();
 
-        await this.resetAndDrainRuntimeState();
-
-        StorageManager.close();
-        InsensitiveCacheStorageManager.close();
-        StorageBootstrap.close();
-        ApiClientManager.getInstance().close();
+        try {
+            await this.resetAndDrainRuntimeState();
+            StorageManager.close();
+            InsensitiveCacheStorageManager.close();
+            StorageBootstrap.close();
+        } finally {
+            apiClientManager.close();
+        }
     }
 
     public generateMnemonic(
@@ -976,6 +1011,7 @@ export default class Client extends ClosableDomain {
     public addTransactionReservation(
         request: TTransactionReservationRequest,
         password?: string,
+        { deferMonitoring = false }: { deferMonitoring?: boolean } = {},
     ): Promise<ITransactionReservation> {
         return ApiClientManager.getInstance().runNetworkOperation(
             async () => {
@@ -1011,12 +1047,19 @@ export default class Client extends ClosableDomain {
                         wallet,
                         payload,
                         passwordProvider,
+                        deferMonitoring,
                     );
 
                 return reservation;
             },
             { onBusyChanged: this.emitNetworkBusyChanged.bind(this) },
         );
+    }
+
+    /** Start observing an external reservation after its first submission attempt. */
+    @EnsureActive
+    public startReservationMonitoring(walletId: string, reservationId: string): void {
+        this.reservationAdapterManager.get(walletId)?.startMonitoring(reservationId);
     }
 
     @EnsureActive
@@ -1282,9 +1325,11 @@ export default class Client extends ClosableDomain {
     public watchDeploy(
         deployId: string,
         callbacks?: IDeployWatchCallbacks,
-        options?: IDeployWatchOptions,
+        options?: IClientDeployWatchOptions,
     ): IDeployWatchHandle {
-        return ApiServiceRegistry.getInstance().poller.watch(
+        const manager = ApiClientManager.getInstance();
+        return manager.deployMonitors.watch(
+            manager.createNetworkContext(options?.networkId),
             deployId,
             callbacks,
             options,

@@ -23,8 +23,10 @@ export default class ApiServiceRegistry {
 
     //API WORKERS
     public get poller(): DeployStatusPoller {
-        return new DeployStatusPoller(
-            this.apiClientManager.createNetworkContext(),
+        const context = this.apiClientManager.createNetworkContext();
+        const monitors = this.apiClientManager.deployMonitors;
+        return new DeployStatusPoller(context, (deployId, callbacks, options) =>
+            monitors.watch(context, deployId, callbacks, options),
         );
     }
 

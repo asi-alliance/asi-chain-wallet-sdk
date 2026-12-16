@@ -12,6 +12,7 @@ import {
 import {
     ensureValid,
     generateRandomId,
+    isSameNetworkConfig,
     validateNativeTokenDecimals,
     validateNetworkShardId,
     validateNetworkConfigUrls,
@@ -27,6 +28,21 @@ import {
     EnsureNetworkNotDefault,
     EnsureNetworkRecordNotDefault,
 } from "@utils/decorators/networkConfigProvider";
+
+const revisions = new WeakMap<IResolvedNetworkConfig, IResolvedNetworkConfig>();
+
+export const getConnectionRevision = (config: IResolvedNetworkConfig): IResolvedNetworkConfig =>
+    revisions.get(config) ?? config;
+
+const preserveRevision = (
+    candidate: IResolvedNetworkConfig,
+    previous?: IResolvedNetworkConfig,
+): IResolvedNetworkConfig => {
+    if (previous && isSameNetworkConfig(previous, candidate) && previous.shardId === candidate.shardId) {
+        revisions.set(candidate, getConnectionRevision(previous));
+    }
+    return candidate;
+};
 
 export default class NetworkConfigProvider {
     private networksRecords: Map<NetworkId, INetworkRecord> | null = null;
@@ -134,8 +150,9 @@ export default class NetworkConfigProvider {
             { context: "NetworkConfigProvider.set" },
         );
 
-        const config: IResolvedNetworkConfig = createNetworkConfigSnapshot(
-            record.config,
+        const config = preserveRevision(
+            createNetworkConfigSnapshot(record.config),
+            this.networksRecords!.get(record.id)?.config,
         );
 
         ensureValid(
@@ -259,7 +276,7 @@ export default class NetworkConfigProvider {
         );
 
         record.name = name;
-        record.config = config;
+        record.config = preserveRevision(config, record.config);
     }
 
     public isReady(): boolean {

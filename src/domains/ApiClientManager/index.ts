@@ -1,3 +1,4 @@
+import DeployMonitorRegistry from "@services/DeployMonitorRegistry";
 import IndexerClient from "@domains/IndexerClient";
 import ObserverClient from "@domains/ObserverClient";
 import ValidatorClient from "@domains/ValidatorClient";
@@ -51,6 +52,12 @@ export default class ApiClientManager {
     private networkSession: NetworkSession | null = null;
 
     private currentNetworkId: NetworkId | null = null;
+
+    private monitorRegistry = new DeployMonitorRegistry();
+
+    public get deployMonitors(): DeployMonitorRegistry {
+        return this.monitorRegistry;
+    }
 
     private isInitialized: boolean = false;
 
@@ -268,6 +275,9 @@ export default class ApiClientManager {
     }
 
     public close(): void {
+        this.deployMonitors.close();
+        this.monitorRegistry = new DeployMonitorRegistry();
+
         this.validatorClient = null;
         this.observerClient = null;
         this.indexerClient = null;

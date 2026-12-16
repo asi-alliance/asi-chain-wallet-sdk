@@ -66,15 +66,19 @@ const NETWORKS_CONFIG: TNetworksConfig = {
     },
 };
 
-const createClient = (
+let testClient: Client | undefined;
+
+const createClient = async (
     eventDispatcher?: IClientEventDispatcher,
-): Promise<Client> =>
-    Client.create({
+): Promise<Client> => {
+    testClient = await Client.create({
         networksConfig: NETWORKS_CONFIG,
         defaultNetwork: NETWORK_NAME,
         storageOptions: STORAGE_OPTIONS,
         eventDispatcher,
     });
+    return testClient;
+};
 
 const createUpgradeTrackingClient = async (): Promise<{
     client: Client;
@@ -1369,6 +1373,11 @@ test("opening a private key wallet through the client keeps its fingerprint and 
 });
 
 test.afterEach(async () => {
-    await SignersStorageRepository.getInstance().clearAllData();
-    await AccountsStorageRepository.getInstance().clearAllData();
+    try {
+        await SignersStorageRepository.getInstance().clearAllData();
+        await AccountsStorageRepository.getInstance().clearAllData();
+    } finally {
+        await testClient?.close();
+        testClient = undefined;
+    }
 });

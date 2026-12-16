@@ -14,10 +14,12 @@ export default class ValidatorClient extends BaseHttpClient {
     // every network once Dev and DevNet both run the Rust node.
     public getDeployFinalizationStatus(
         deploySignature: string,
+        signal?: AbortSignal,
     ): Promise<unknown> {
         return this.get(
             `/api/deploy-finalization-status/${encodeURIComponent(deploySignature)}`,
             {
+                signal,
                 timeout: Math.min(
                     this.client.defaults.timeout ||
                         DEPLOY_VERDICT_REQUEST_TIMEOUT,

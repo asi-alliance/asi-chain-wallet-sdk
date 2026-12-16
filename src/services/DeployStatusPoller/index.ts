@@ -1,3 +1,4 @@
+import { DEPLOY_STATUS_POLLING_TIMEOUT } from "@config/index";
 import ApiWorker from "@domains/ApiWorker";
 import { DeployStatus, IDeployStatusResult } from "@domains/Deploy";
 import {
@@ -9,20 +10,33 @@ import {
 } from "@domains/CustomError";
 import {
     getErrorMessage,
-    isDeployTerminalStatus,
     isDeployVerdictStatus,
     isErrorWithMessage,
     runProtected,
     setLongTimeout,
     TCancelTimer,
 } from "@utils/index";
+import type { INetworkContextInput, NetworkId } from "@domains/Network";
+import { DeployStatusSource, createPolling, getPollingIntervals } from "./polling";
+
+export type { DeployStatusSource } from "./polling";
 
 export interface IDeployConfirmedResult {
     deployId: string;
     blockHash?: string;
 }
 
+export interface IDeployMonitorSnapshot {
+    readonly deployId: string;
+    readonly networkId: NetworkId;
+    readonly result: Readonly<IDeployStatusResult>;
+    readonly source: DeployStatusSource | null;
+    readonly blockHash?: string;
+}
+
 export interface IDeployWatchCallbacks {
+    /** Current Rust monitor snapshot, then updates when its contents change. */
+    onSnapshot?: (snapshot: IDeployMonitorSnapshot) => void;
     onConfirmed?: (result: IDeployConfirmedResult) => void;
     onError?: (error: Error) => void;
     onStatus?: (status: IDeployStatusResult, deployId: string) => void;
@@ -39,31 +53,24 @@ export interface IDeployWatchOptions {
     timeoutMs?: number;
 }
 
+export interface IClientDeployWatchOptions extends IDeployWatchOptions {
+    /** Monitor a specific network even if it is no longer selected. */
+    networkId?: NetworkId;
+}
+
+export class DeployWatchCancelledError extends Error {
+    constructor() {
+        super("Deploy observation was cancelled");
+        this.name = "DeployWatchCancelledError";
+    }
+}
+
 export interface IDeployWatchHandle {
     cancel: () => void;
     done: Promise<IDeployConfirmedResult>;
 }
 
 const DEFAULT_INTERVAL_IN_MILLISECOND: number = 5000;
-const DEFAULT_TIMEOUT_IN_MILLISECONDS: number = 180000;
-
-const FINAL_CHECK_LEAD_MS = 5_000;
-const FALLBACK_COALESCE_MS = 1_000;
-
-const getPollingIntervals = (
-    ageMs: number,
-): [validatorMs: number, observerMs: number] => {
-    if (ageMs < 30_000) {
-        return [5_000, 15_000];
-    }
-    if (ageMs < 60_000) {
-        return [10_000, 30_000];
-    }
-    if (ageMs < 180_000) {
-        return [15_000, 30_000];
-    }
-    return [30_000, 60_000];
-};
 
 export const validateInitialIntervalMs = (initialIntervalMs?: number): void => {
     if (
@@ -79,18 +86,22 @@ export default class DeployStatusPoller extends ApiWorker {
         return getPollingIntervals(Date.now() - startedAtMs)[0];
     }
 
+    constructor(
+        context: INetworkContextInput,
+        private readonly sharedWatch?: DeployStatusPoller["watch"],
+    ) {
+        super(context);
+    }
+
     public watch(
         deployId: string,
         callbacks: IDeployWatchCallbacks = {},
-        {
-            startedAtMs,
-            initialIntervalMs,
-            intervalMs,
-            timeoutMs = DEFAULT_TIMEOUT_IN_MILLISECONDS,
-        }: IDeployWatchOptions = {},
+        options: IDeployWatchOptions = {},
     ): IDeployWatchHandle {
-        validateInitialIntervalMs(initialIntervalMs);
+        if (this.sharedWatch) return this.sharedWatch(deployId, callbacks, options);
 
+        validateInitialIntervalMs(options.initialIntervalMs);
+        const { startedAtMs, initialIntervalMs, intervalMs, timeoutMs = DEPLOY_STATUS_POLLING_TIMEOUT } = options;
         let checking: boolean = false;
         let finished: boolean = false;
         let cancelPoll: TCancelTimer;
@@ -205,15 +216,16 @@ export default class DeployStatusPoller extends ApiWorker {
         );
 
         if (initialIntervalMs !== undefined) {
-            cancelPoll = this.startAdaptivePolling(
+            const polling = createPolling(
+                api,
                 deployId,
                 active,
                 report,
                 onRequestError,
-                initialIntervalMs,
-                startedAtMs ?? started,
-                deadline,
+                { initialIntervalMs, startedAtMs: startedAtMs ?? started, deadline },
             );
+            cancelPoll = polling.cancel;
+            polling.start();
         } else {
             const timer = setInterval(
                 tick,
@@ -226,202 +238,6 @@ export default class DeployStatusPoller extends ApiWorker {
         void done.catch(() => undefined);
 
         return { cancel: stop, done };
-    }
-
-    private startAdaptivePolling(
-        deployId: string,
-        active: () => boolean,
-        report: (status: IDeployStatusResult) => void,
-        fail: (error: unknown) => void,
-        initialIntervalMs: number,
-        startedAtMs: number,
-        deadline: number,
-    ): TCancelTimer {
-        const api = this.getApi();
-        const validator = api.getValidatorDeployStatus?.bind(api);
-        const coalesceMs = Math.min(initialIntervalMs, FALLBACK_COALESCE_MS);
-        const started = Number.isFinite(startedAtMs)
-            ? Math.min(startedAtMs, Date.now())
-            : Date.now();
-        let nextValidator = validator ? 0 : Infinity;
-        let nextObserver = 0;
-        let finalCheckAt = deadline - FINAL_CHECK_LEAD_MS;
-        let lastObserverReadAt = -Infinity;
-        let followUp = false;
-        let observing = false;
-        let probing = false;
-        let followUpProbe = false;
-        let observedDuringProbe = false;
-        let validatorUnavailable = false;
-        let deferredStatus: IDeployStatusResult | undefined;
-        let lastHint: "Failed" | "Finalized" | undefined;
-
-        const observe = async (): Promise<void> => {
-            if (observing || !active()) {
-                return;
-            }
-
-            observing = true;
-            observedDuringProbe = true;
-            lastObserverReadAt = Date.now();
-
-            try {
-                const status: IDeployStatusResult =
-                    await api.getObserverDeployStatus(deployId);
-
-                // A paired queue verdict can supersede an intermediate status.
-                // Terminal observer evidence always wins immediately.
-                if (
-                    probing &&
-                    !validatorUnavailable &&
-                    !isDeployTerminalStatus(status.status)
-                ) {
-                    deferredStatus = status;
-                } else {
-                    // Only a completed fallback read supersedes a held status.
-                    deferredStatus = undefined;
-                    report(status);
-                }
-            } finally {
-                observing = false;
-            }
-
-            if (followUp && active()) {
-                followUp = false;
-                await observe();
-            }
-        };
-
-        const readObserver = (now: number): void => {
-            const finalWindow = finalCheckAt === Infinity;
-            const regularDue = now >= nextObserver;
-            if (
-                !regularDue &&
-                !finalWindow &&
-                (observing || now - lastObserverReadAt < coalesceMs)
-            ) {
-                return;
-            }
-
-            // A fallback must not displace a regular read after the final check.
-            const scheduledAfterFinalCheck =
-                nextObserver > finalCheckAt && nextObserver < deadline;
-            if (regularDue || (!finalWindow && !scheduledAfterFinalCheck)) {
-                const [primaryMs, observerMs] = getPollingIntervals(now - started);
-                const delay = nextObserver === 0 ? initialIntervalMs : primaryMs;
-                nextObserver = now + (validator ? Math.max(delay, observerMs) : delay);
-            }
-
-            if (observing && finalWindow) {
-                followUp = true;
-
-                return;
-            }
-
-            void observe().catch(fail);
-        };
-
-        const probe = async (): Promise<void> => {
-            probing = true;
-            validatorUnavailable = false;
-            observedDuringProbe = observing;
-
-            try {
-                const result = await validator?.(deployId);
-                if (!active()) {
-                    return;
-                }
-
-                const observed = deferredStatus;
-                deferredStatus = undefined;
-                if (result?.verdict) {
-                    report(result.verdict);
-
-                    return;
-                }
-
-                validatorUnavailable = !result;
-                if (!result) {
-                    // An unavailable or incompatible validator leaves the
-                    // observer responsible for every poll.
-                    if (!observedDuringProbe) {
-                        readObserver(Date.now());
-                    }
-                } else if (result.state === "Pending") {
-                    lastHint = undefined;
-                } else if (result.state !== lastHint) {
-                    // A hint cannot supersede evidence of block inclusion.
-                    // The refresh may stall or return an older snapshot.
-                    if (observed?.status === DeployStatus.INCLUDED_IN_BLOCK) {
-                        report(observed);
-                    }
-
-                    lastHint = result.state;
-                    if (observing) {
-                        followUp = true;
-                    } else {
-                        void observe().catch(fail);
-                    }
-
-                    return;
-                }
-
-                if (observed) {
-                    report(observed);
-                }
-            } finally {
-                probing = false;
-                if (followUpProbe && active()) {
-                    followUpProbe = false;
-                    void probe().catch(fail);
-                }
-            }
-        };
-
-        let cancel: TCancelTimer | undefined;
-
-        const tick = (): void => {
-            if (!active()) {
-                return;
-            }
-
-            // Schedule from the actual wake-up time. A suspended tab owes no
-            // requests for the ticks it missed.
-            const now: number = Date.now();
-            const [validatorMs] = getPollingIntervals(now - started);
-            const validatorDue = now >= nextValidator;
-            const fallback = validatorDue && (probing || validatorUnavailable);
-
-            const finalCheckDue = now >= finalCheckAt;
-            if (finalCheckDue) {
-                finalCheckAt = Infinity;
-            }
-
-            if (validatorDue) {
-                const delay = nextValidator === 0 ? initialIntervalMs : validatorMs;
-                nextValidator = now + delay;
-            }
-
-            // A regular and a final check on the same tick share one request.
-            if (validator && (validatorDue || finalCheckDue)) {
-                if (probing) {
-                    validatorUnavailable = true;
-                    followUpProbe = finalCheckAt === Infinity;
-                } else {
-                    void probe().catch(fail);
-                }
-            }
-
-            if (now >= nextObserver || fallback || finalCheckDue) {
-                readObserver(now);
-            }
-
-            const next = Math.min(nextValidator, nextObserver, finalCheckAt);
-            cancel = setLongTimeout(tick, Math.max(1, next - now));
-        };
-
-        tick();
-        return () => cancel?.();
     }
 
     public waitFor(
