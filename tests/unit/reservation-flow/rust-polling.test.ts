@@ -310,25 +310,37 @@ test("a reservation can confirm in the last interval after a validator hint", as
     manager.close();
 });
 
-test("a final read preserves the restored observer tick at 60 seconds", async (t) => {
-    let confirmed = false;
-    const { advance, calls } = setup(t, undefined, () =>
-        confirmed ? observed("Finalized") : {},
-    );
-    const events: string[] = [];
-    const manager = new TransactionReservationsManager(
-        [reservation(DEPLOY_PENDING_EXPIRATION_TIME - 61_000)],
-        { onConfirmed: () => events.push("confirmed") },
-    );
-    await advance(30_000);
-    await advance(26_000);
-    await advance(2_000);
-    confirmed = true;
-    await advance(2_000);
-    assert.deepEqual(calls.observer, [0, 56_000, 60_000]);
-    assert.deepEqual(events, ["confirmed"]);
-    manager.close();
-});
+for (const outage of [false, true]) {
+    const scenario = outage ? "after validator recovery" : "with a pending validator";
+    test(`a restored watch preserves the 60 s observer tick ${scenario}`, async (t) => {
+        let confirmed = false;
+        let unavailable = false;
+        const { advance, calls } = setup(
+            t,
+            () => (unavailable ? undefined : { state: "Pending" }),
+            () => (confirmed ? observed("Finalized") : {}),
+        );
+        const events: string[] = [];
+        const manager = new TransactionReservationsManager(
+            [reservation(DEPLOY_PENDING_EXPIRATION_TIME - 61_000)],
+            { onConfirmed: () => events.push("confirmed") },
+        );
+        await advance(0);
+        unavailable = outage;
+        await advance(30_000);
+        unavailable = false;
+        await advance(26_000);
+        await advance(2_000);
+        confirmed = true;
+        await advance(2_000);
+        assert.deepEqual(
+            calls.observer,
+            outage ? [0, 30_000, 56_000, 60_000] : [0, 56_000, 60_000],
+        );
+        assert.deepEqual(events, ["confirmed"]);
+        manager.close();
+    });
+}
 
 test("a restored reservation catches rejection four seconds after a regular probe", async (t) => {
     const { advance, calls } = setup(t, () => ({

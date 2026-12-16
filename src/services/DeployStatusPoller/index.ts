@@ -148,8 +148,7 @@ export default class DeployStatusPoller extends ApiWorker {
 
         const api = this.getApi();
         const started = Date.now();
-        const deadline =
-            initialIntervalMs !== undefined ? started + timeoutMs : Infinity;
+        const deadline = started + timeoutMs;
         const active = (): boolean => !finished && Date.now() < deadline;
 
         const report = (status: IDeployStatusResult): void => {
@@ -185,7 +184,7 @@ export default class DeployStatusPoller extends ApiWorker {
         };
 
         const tick = async (): Promise<void> => {
-            if (checking || finished) {
+            if (checking || !active()) {
                 return;
             }
 
@@ -304,8 +303,10 @@ export default class DeployStatusPoller extends ApiWorker {
                 return;
             }
 
-            // Extra reads in the final window must leave regular ticks intact.
-            if (regularDue || !finalWindow) {
+            // A fallback must not displace a regular read after the final check.
+            const scheduledAfterFinalCheck =
+                nextObserver > finalCheckAt && nextObserver < deadline;
+            if (regularDue || (!finalWindow && !scheduledAfterFinalCheck)) {
                 const [primaryMs, observerMs] = getPollingIntervals(now - started);
                 const delay = nextObserver === 0 ? initialIntervalMs : primaryMs;
                 nextObserver = now + (validator ? Math.max(delay, observerMs) : delay);

@@ -42,6 +42,24 @@ for (const state of ["Finalized", "Failed"]) {
 }
 
 for (const [mode, options] of Object.entries({ fixed: {}, adaptive })) {
+    test(`${mode}: a late confirmation cannot beat a delayed timeout`, async (t) => {
+        const { context, advance } = pollingNode(t, undefined, () =>
+            observed("Finalized"),
+        );
+        const statuses: DeployStatus[] = [];
+        const handle = new DeployStatusPoller(context).watch(
+            "id",
+            { onStatus: ({ status }) => statuses.push(status) },
+            { ...options, timeoutMs: 10_000 },
+        );
+
+        // Let the response settle after the deadline but before timers run.
+        t.mock.timers.setTime(Date.now() + 11_000);
+        await advance(0);
+        await assert.rejects(handle.done, DeployTimeoutError);
+        assert.deepEqual(statuses, []);
+    });
+
     for (const first of ["validator", "observer"]) {
         test(`${mode}: first terminal answer from ${first} wins once`, async (t) => {
             let release!: () => void;
