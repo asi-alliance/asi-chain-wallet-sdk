@@ -12,6 +12,7 @@ import DeployStatusPoller, {
     IDeployWatchCallbacks,
     IDeployWatchHandle,
     IDeployWatchOptions,
+    validateInitialIntervalMs,
 } from "@services/DeployStatusPoller";
 import {
     EnsureExclusiveReservation,
@@ -76,6 +77,8 @@ export default class TransactionReservationsManager
         runBackgroundRelease: TBackgroundReleaseRunner = (release) => release(),
     ) {
         super();
+
+        validateInitialIntervalMs(options.watchOptions?.initialIntervalMs);
 
         this.onAdded = options.onAdded;
         this.onReplaced = options.onReplaced;
@@ -275,6 +278,16 @@ export default class TransactionReservationsManager
                     context.api.getProfile(),
                 ),
         };
+
+        if (
+            context.api.getProfile() === NodeApiProfile.RUST &&
+            watchOptions.intervalMs === undefined &&
+            watchOptions.initialIntervalMs === undefined
+        ) {
+            watchOptions.initialIntervalMs = DeployStatusPoller.getInitialIntervalMs(
+                reservation.details.timestamp.getTime(),
+            );
+        }
 
         const handle: IDeployWatchHandle = poller.watch(
             deployId,

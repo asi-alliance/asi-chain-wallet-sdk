@@ -24,6 +24,10 @@ export interface IExploratoryDeployClient {
     submitExploratoryDeploy(body: unknown): Promise<unknown>;
 }
 
+export type ValidatorProbe =
+    | { verdict: IDeployStatusResult }
+    | { verdict?: never; state: "Pending" | "Finalized" | "Failed" };
+
 export default abstract class NodeApiAdapter {
     protected readonly clients: IApiClients;
 
@@ -90,6 +94,16 @@ export default abstract class NodeApiAdapter {
             status: DeployStatus.CHECK_ERROR,
             errorMessage: getErrorMessage(error, UnknownErrorReason.NODE_API),
         };
+    }
+
+    public getValidatorDeployStatus?(
+        deployHash: string,
+    ): Promise<ValidatorProbe | undefined>;
+
+    public getObserverDeployStatus(
+        deployHash: string,
+    ): Promise<IDeployStatusResult> {
+        return this.getDeployStatus(deployHash);
     }
 
     public async getDeployStatus(

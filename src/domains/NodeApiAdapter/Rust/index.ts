@@ -1,4 +1,4 @@
-import NodeApiAdapter from "@domains/NodeApiAdapter";
+import NodeApiAdapter, { ValidatorProbe } from "@domains/NodeApiAdapter";
 import { IGetBlocksParams } from "@domains/ObserverClient";
 import { MAX_UINT256 } from "@utils/constants";
 import {
@@ -28,16 +28,6 @@ export enum DeployFinalizationState {
     PENDING = "Pending",
     EXPIRED = "Expired",
 }
-
-type ValidatorProbe =
-    | { verdict: IDeployStatusResult }
-    | {
-          verdict?: never;
-          state:
-              | DeployFinalizationState.PENDING
-              | DeployFinalizationState.FINALIZED
-              | DeployFinalizationState.FAILED;
-      };
 
 interface IRustDeployInfo extends IDeployInfo {
     finalizationState?: DeployFinalizationState;
@@ -99,7 +89,7 @@ export default class RustNodeApiAdapter extends NodeApiAdapter {
         );
     }
 
-    public async probeValidator(
+    public async getValidatorDeployStatus(
         deployHash: string,
     ): Promise<ValidatorProbe | undefined> {
         let answer: unknown;
@@ -154,7 +144,7 @@ export default class RustNodeApiAdapter extends NodeApiAdapter {
     }
 
     public getDeployStatus(deployHash: string): Promise<IDeployStatusResult> {
-        const validator = this.probeValidator(deployHash);
+        const validator = this.getValidatorDeployStatus(deployHash);
         const observedStatus = this.getObserverDeployStatus(deployHash);
 
         return new Promise<IDeployStatusResult>((resolve) => {

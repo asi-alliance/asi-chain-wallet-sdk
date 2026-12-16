@@ -64,7 +64,7 @@ test("a validator failure alone cannot release reserved funds", async (t) => {
     manager.close();
 });
 
-test("a pending Rust reservation uses 151 reads over its full lifetime", async (t) => {
+test("a pending Rust reservation uses 152 reads over its full lifetime", async (t) => {
     const { advance, calls } = setup(t);
     const events: string[] = [];
     const manager = new TransactionReservationsManager([reservation()], {
@@ -89,14 +89,17 @@ test("a pending Rust reservation uses 151 reads over its full lifetime", async (
             expected.validator.push(s * 1000);
             if ((s - from) % observer === 0) expected.observer.push(s * 1000);
         }
-        if (until === 2700) expected.observer.push(2_695_000);
+        if (until === 2700) {
+            expected.validator.push(2_695_000);
+            expected.observer.push(2_695_000);
+        }
         while (elapsed < until) {
             await advance(elapsed === 0 ? 0 : 5_000);
             elapsed += 5;
         }
         assert.deepEqual(calls, expected);
     }
-    assert.equal(calls.validator.length, 101);
+    assert.equal(calls.validator.length, 102);
     assert.equal(calls.observer.length, 50);
     await advance(4_999);
     assert.equal(manager.getAll().length, 1);
@@ -229,7 +232,7 @@ for (const remaining of [59_900, 60_100, 60_500]) {
         await advance(remaining - 35_000);
         await advance(250);
         await advance(4_750);
-        assert.deepEqual(calls.observer, [0, remaining - 5_000]);
+        assert.deepEqual(calls.observer, [0, 0, remaining - 5_000]);
         assert.deepEqual(events, ["confirmed"]);
         manager.close();
     });
@@ -257,8 +260,8 @@ for (const mode of ["offline", "unknown"]) {
         await advance(100);
         await advance(100);
         await advance(4_900);
-        assert.deepEqual(calls.observer, [0, 30_100]);
-        assert.deepEqual(statuses, ["Deploying", "Deploying"]);
+        assert.deepEqual(calls.observer, [0, 0, 30_100]);
+        assert.deepEqual(statuses, ["Deploying", "Deploying", "Deploying"]);
         manager.close();
     });
 }
@@ -302,7 +305,123 @@ test("a reservation can confirm in the last interval after a validator hint", as
     await advance(25_000);
     await advance(5_000);
     assert.deepEqual(events, ["confirmed"]);
-    assert.deepEqual(calls.observer, [0, 55_000]);
+    assert.deepEqual(calls.observer, [0, 0, 55_000]);
     assert.equal(manager.getAll().length, 0);
     manager.close();
+});
+
+test("a final read preserves the restored observer tick at 60 seconds", async (t) => {
+    let confirmed = false;
+    const { advance, calls } = setup(t, undefined, () =>
+        confirmed ? observed("Finalized") : {},
+    );
+    const events: string[] = [];
+    const manager = new TransactionReservationsManager(
+        [reservation(DEPLOY_PENDING_EXPIRATION_TIME - 61_000)],
+        { onConfirmed: () => events.push("confirmed") },
+    );
+    await advance(30_000);
+    await advance(26_000);
+    await advance(2_000);
+    confirmed = true;
+    await advance(2_000);
+    assert.deepEqual(calls.observer, [0, 56_000, 60_000]);
+    assert.deepEqual(events, ["confirmed"]);
+    manager.close();
+});
+
+test("a restored reservation catches rejection four seconds after a regular probe", async (t) => {
+    const { advance, calls } = setup(t, () => ({
+        state: Date.now() - start >= 32_000 ? "Rejected" : "Pending",
+    }));
+    const start = Date.now();
+    const events: string[] = [];
+    const manager = new TransactionReservationsManager(
+        [reservation(DEPLOY_PENDING_EXPIRATION_TIME - 39_000)],
+        { onReleased: (_, verdict) => events.push(verdict.state) },
+    );
+    await advance(30_000);
+    await advance(2_000);
+    await advance(2_000);
+    assert.deepEqual(calls.validator, [0, 30_000, 34_000]);
+    assert.deepEqual(events, ["Rejected"]);
+    manager.close();
+});
+
+test("a slow final observer read queues the regular check before expiry", async (t) => {
+    const { advance, calls } = setup(t, undefined, async () => {
+        const elapsed = Date.now() - start;
+        if (elapsed === 56_000) {
+            await new Promise((resolve) => setTimeout(resolve, 4_200));
+        }
+        return elapsed >= 58_000 ? observed("Finalized") : {};
+    });
+    const start = Date.now();
+    const events: string[] = [];
+    const manager = new TransactionReservationsManager(
+        [reservation(DEPLOY_PENDING_EXPIRATION_TIME - 61_000)],
+        { onConfirmed: () => events.push("confirmed") },
+    );
+    await advance(30_000);
+    await advance(26_000);
+    await advance(2_000);
+    await advance(2_000);
+    assert.deepEqual(calls.observer, [0, 56_000]);
+    await advance(200);
+    assert.deepEqual(calls.observer, [0, 56_000, 60_200]);
+    assert.deepEqual(events, ["confirmed"]);
+    manager.close();
+});
+
+test("a slow final probe preserves the regular validator check before expiry", async (t) => {
+    const { advance, calls } = setup(t, async () => {
+        const elapsed = Date.now() - start;
+        if (elapsed === 56_000) {
+            await new Promise((resolve) => setTimeout(resolve, 4_200));
+        }
+        return { state: elapsed >= 58_000 ? "Rejected" : "Pending" };
+    });
+    const start = Date.now();
+    const events: string[] = [];
+    const manager = new TransactionReservationsManager(
+        [reservation(DEPLOY_PENDING_EXPIRATION_TIME - 61_000)],
+        { onReleased: (_, verdict) => events.push(verdict.state) },
+    );
+    await advance(30_000);
+    await advance(26_000);
+    await advance(2_000);
+    await advance(2_000);
+    assert.deepEqual(calls.validator, [0, 30_000, 56_000]);
+    await advance(200);
+    assert.deepEqual(calls.validator, [0, 30_000, 56_000, 60_200]);
+    assert.deepEqual(events, ["Rejected"]);
+    manager.close();
+});
+
+test("a recent observer read does not suppress the final check", async (t) => {
+    const { advance, calls } = setup(t, undefined, () =>
+        Date.now() - start >= 62_000 ? observed("Finalized") : {},
+    );
+    const start = Date.now();
+    const events: string[] = [];
+    const manager = new TransactionReservationsManager(
+        [reservation(DEPLOY_PENDING_EXPIRATION_TIME - 69_000)],
+        { onConfirmed: () => events.push("confirmed") },
+    );
+    await advance(30_000);
+    await advance(30_000);
+    await advance(2_000);
+    await advance(2_000);
+    assert.deepEqual(calls.observer, [0, 60_000, 64_000]);
+    assert.deepEqual(events, ["confirmed"]);
+    manager.close();
+});
+
+test("invalid watch options fail before any reservation can be tracked", () => {
+    assert.throws(
+        () => new TransactionReservationsManager([], {
+            watchOptions: { initialIntervalMs: 0 },
+        }),
+        RangeError,
+    );
 });
