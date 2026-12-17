@@ -13,13 +13,12 @@ import {
     ensureValid,
     generateRandomId,
     validateNativeTokenDecimals,
-    validateNetworkShardId,
     validateNetworkConfigUrls,
     validateNetworkName,
     validateNetworkUniqueness,
     validateNodeApiProfile,
 } from "@utils/index";
-import { isNodeApiProfile } from "@utils/guards";
+import { isPersistedNetworkRecord } from "@utils/guards";
 import { createNetworkConfigSnapshot } from "@fabrics/network";
 import {
     EnsureNetworkConfigProviderReady,
@@ -61,32 +60,12 @@ export default class NetworkConfigProvider {
 
     @EnsureNetworkConfigProviderReady
     public restoreCustomNetworks(records: IPersistedNetworkRecord[]): void {
-        records.forEach((record: IPersistedNetworkRecord) => {
-            if (!isNodeApiProfile(record.config.nodeApiProfile)) {
+        for (const record of records) {
+            if (!isPersistedNetworkRecord(record)) {
                 console.warn(
-                    `NetworkConfigProvider: Skipped stored network "${record.name}" with unknown nodeApiProfile "${String(record.config.nodeApiProfile)}"`,
+                    "NetworkConfigProvider: Skipped malformed stored network record",
                 );
-
-                return;
-            }
-
-            if (
-                !validateNativeTokenDecimals(record.config.nativeTokenDecimals)
-                    .isValid
-            ) {
-                console.warn(
-                    `NetworkConfigProvider: Skipped stored network "${record.name}" with invalid nativeTokenDecimals`,
-                );
-
-                return;
-            }
-
-            if (!validateNetworkShardId(record.config.shardId).isValid) {
-                console.warn(
-                    `NetworkConfigProvider: Skipped stored network "${record.name}" with invalid shardId`,
-                );
-
-                return;
+                continue;
             }
 
             this.networksRecords!.set(record.id, {
@@ -95,7 +74,7 @@ export default class NetworkConfigProvider {
                 config: createNetworkConfigSnapshot(record.config),
                 isDefault: false,
             });
-        });
+        }
     }
 
     @EnsureNetworkConfigProviderReady

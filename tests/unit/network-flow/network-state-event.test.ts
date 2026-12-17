@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 
 import Client, { ISignDeployRequest } from "@domains/Client";
 import ApiClientManager from "@domains/ApiClientManager";
+import { NATIVE_TOKEN_DECIMALS_AMOUNT } from "@config/index";
+import { CustomNetworksStorageRepository } from "@domains/CustomNetworksStorageRepository";
 import StorageManager from "@services/StorageManager";
 import {
     NetworkBusyError,
@@ -219,6 +221,82 @@ test("service URLs follow the selected network and survive storage restoration",
 
     await reopened.removeNetwork(custom.id);
     await reopened.close();
+});
+
+test("startup skips malformed stored networks and restores valid legacy records", async (t) => {
+    const legacy: IPersistedNetworkRecord = {
+        id: "legacy-custom-network",
+        name: CUSTOM_NETWORK,
+        config: CUSTOM_NETWORK_CONFIG,
+    };
+    const legacyWithBlankName: IPersistedNetworkRecord = {
+        id: "legacy-blank-network-name",
+        name: " ",
+        config: OTHER_NETWORK_CONFIG,
+    };
+    const malformedValue = { toString: null };
+    const invalidRecords: unknown[] = [
+        null,
+        { ...legacy, id: 12 },
+        { ...legacy, id: "invalid-name", name: malformedValue },
+        { ...legacy, id: "missing-config", config: null },
+        {
+            ...legacy,
+            id: "invalid-profile",
+            config: { ...legacy.config, nodeApiProfile: malformedValue },
+        },
+        {
+            ...legacy,
+            id: "missing-endpoint",
+            config: { ...legacy.config, ReadOnlyURL: undefined },
+        },
+        {
+            ...legacy,
+            id: "invalid-endpoint",
+            config: { ...legacy.config, ValidatorURL: "/validator" },
+        },
+        {
+            ...legacy,
+            id: "invalid-service-url",
+            config: { ...legacy.config, ExplorerURL: "/explorer" },
+        },
+    ];
+    t.mock.method(
+        CustomNetworksStorageRepository.prototype,
+        "getAllCustomNetworks",
+        async () => [...invalidRecords, legacy, legacyWithBlankName],
+    );
+    const warn = t.mock.method(console, "warn", () => {});
+
+    const { client }: INetworkStateContext = await createContext();
+    t.after(() => client.close());
+
+    assert.deepEqual(client.getNetworks().map(({ id }) => id), [
+        SCALA_NETWORK,
+        RUST_NETWORK,
+        legacy.id,
+        legacyWithBlankName.id,
+    ]);
+    assert.deepEqual(client.getNetwork(legacy.id), {
+        ...legacy,
+        config: {
+            ...legacy.config,
+            nativeTokenDecimals: NATIVE_TOKEN_DECIMALS_AMOUNT,
+        },
+        isDefault: false,
+    });
+    assert.equal(
+        client.getNetwork(legacyWithBlankName.id).name,
+        legacyWithBlankName.name,
+    );
+    assert.equal(warn.mock.callCount(), invalidRecords.length);
+
+    warn.mock.resetCalls();
+    assert.deepEqual(await StorageManager.getCustomNetworks(), [
+        legacy,
+        legacyWithBlankName,
+    ]);
+    assert.equal(warn.mock.callCount(), invalidRecords.length);
 });
 
 test("invalid service URLs are rejected without saving the network", async () => {
