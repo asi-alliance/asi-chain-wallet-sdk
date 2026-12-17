@@ -51,6 +51,9 @@ export const createPolling = (
 } => {
     const validatorRequest = new AbortController();
     const observerRequest = new AbortController();
+    const validatorOptions = { background: true, schedule: {}, propagateRateLimit: true };
+    const observerOptions = { ...validatorOptions, schedule: {}, requireBlockHash: true };
+
     const normalizeStart = (time: number): number =>
         Number.isFinite(time) ? Math.min(time, Date.now()) : Date.now();
     let { initialIntervalMs, intervalMs, deadline, useDefaultIntervals } = initial;
@@ -106,7 +109,11 @@ export const createPolling = (
         observedDuringProbe = true;
         lastReadAt = Date.now();
         try {
-            const status: ObservedStatus = await api.getObserverDeployStatus(deployId, observerRequest.signal);
+            const status: ObservedStatus = await api.getObserverDeployStatus(
+                deployId,
+                observerRequest.signal,
+                observerOptions,
+            );
             if (!active()) return;
             knownBlockHash = status.blockHash ?? knownBlockHash;
             // A paired queue verdict can supersede an intermediate status.
@@ -173,7 +180,11 @@ export const createPolling = (
         unavailable = false;
         observedDuringProbe = observing;
         try {
-            const result = await validator?.(deployId, validatorRequest.signal);
+            const result = await validator?.(
+                deployId,
+                validatorRequest.signal,
+                validatorOptions,
+            );
             if (!active()) return;
 
             if (result?.verdict) {

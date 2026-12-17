@@ -23,11 +23,11 @@ export interface IGetBlocksParams {
 const BLOCKS_PATH: string = "api/blocks";
 
 export default class ObserverClient extends BaseHttpClient {
-    public getDeploy(deployHash: string, signal?: AbortSignal) {
+    public getDeploy(deployHash: string, signal?: AbortSignal, options?: IReadOptions) {
         return this.get(
             `/api/deploy/${deployHash}`,
             { signal },
-            signal && { background: true, schedule: signal },
+            options,
         );
     }
 

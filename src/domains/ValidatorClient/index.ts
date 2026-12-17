@@ -16,6 +16,7 @@ export default class ValidatorClient extends BaseHttpClient {
     public getDeployFinalizationStatus(
         deploySignature: string,
         signal?: AbortSignal,
+        options?: IReadOptions,
     ): Promise<unknown> {
         return this.get(
             `/api/deploy-finalization-status/${encodeURIComponent(deploySignature)}`,
@@ -27,7 +28,7 @@ export default class ValidatorClient extends BaseHttpClient {
                     DEPLOY_VERDICT_REQUEST_TIMEOUT,
                 ),
             },
-            signal && { background: true, schedule: signal },
+            options,
         );
     }
 

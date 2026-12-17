@@ -716,3 +716,13 @@ for (const state of ["Failed", "Finalized"]) {
         assert.deepEqual(seen, [DeployStatus.INCLUDED_IN_BLOCK]);
     });
 }
+
+test("an abort signal alone does not change the observer status", async (t) => {
+    const { context } = pollingNode(t, undefined, () => observed("Finalized"));
+    const signal = new AbortController().signal;
+    const status = await context.api.getObserverDeployStatus("id");
+    assert.deepEqual(await context.api.getObserverDeployStatus("id", signal), status);
+    assert.deepEqual(await context.api.getObserverDeployStatus("id", undefined, {
+        requireBlockHash: true,
+    }), { ...status, blockHash: "b1" });
+});
