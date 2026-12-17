@@ -66,3 +66,7 @@ export * from "./TransactionService";
 export { default as TransactionService } from "./TransactionService";
 export * from "./Wallets";
 export { default as Wallets } from "./Wallets";
+
+export { default as ReadRateLimiter } from "./ReadRateLimiter";
+export type { IReadOptions, ReadRateLimitKey } from "./ReadRateLimiter";
+export { ReadRateLimitError } from "./ReadRateLimiter";

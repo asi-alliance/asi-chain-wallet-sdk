@@ -1,3 +1,4 @@
+import type { IReadOptions } from "@services/ReadRateLimiter";
 import { encodeBase16 } from "./../../utils/codec/index";
 import Asset, { Assets, DEFAULT_ASSET } from "@domains/Asset";
 import SecretsProvider, {
@@ -198,10 +199,11 @@ class Account {
         this.name = options.name;
     }
 
-    public async getBalance() {
+    public async getBalance(options?: IReadOptions) {
         return ApiServiceRegistry.getInstance().assets.getBalance(
             this.address,
             this.primaryAsset,
+            options,
         );
     }
 

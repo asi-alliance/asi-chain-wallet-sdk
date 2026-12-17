@@ -72,6 +72,7 @@ export interface IFakeNode {
     onBeforeSubmitResponse: (listener: () => Promise<void>) => void;
     holdSubmitResponse: () => IHeldStep;
     getSubmittedDeploys: () => SignedResult[];
+    getDeployStatusReadCount: () => number;
     close: () => Promise<void>;
 }
 
@@ -105,6 +106,7 @@ export const startFakeNode = async (): Promise<IFakeNode> => {
     let beforeSubmitResponse: (() => Promise<void>) | null = null;
 
     const submittedDeploys: SignedResult[] = [];
+    let deployStatusReads = 0;
 
     const respondToSubmit = async (
         request: http.IncomingMessage,
@@ -189,6 +191,7 @@ export const startFakeNode = async (): Promise<IFakeNode> => {
         }
 
         if (url.startsWith("/api/deploy-finalization-status/")) {
+            deployStatusReads++;
             sendJson(response, {
                 rejection_count: 0,
                 latest_block_hash: null,
@@ -199,6 +202,7 @@ export const startFakeNode = async (): Promise<IFakeNode> => {
         }
 
         if (url.startsWith("/api/deploy/")) {
+            deployStatusReads++;
             response.writeHead(404, { "content-type": "application/json" });
             response.end(
                 JSON.stringify({
@@ -285,6 +289,7 @@ export const startFakeNode = async (): Promise<IFakeNode> => {
             return step;
         },
         getSubmittedDeploys: () => submittedDeploys,
+        getDeployStatusReadCount: () => deployStatusReads,
         close: () =>
             new Promise<void>((resolve) => {
                 server.closeAllConnections();
