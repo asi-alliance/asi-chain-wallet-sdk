@@ -83,7 +83,8 @@ A failure raises `CorruptedDataError`, never `InvalidPasswordError`.
 - Secret: the signer's existing `encryptedSecret`, copied unchanged. Export never
   decrypts it, so no plaintext key exists during export.
 - Account list: encrypted with the wallet password under the profile in
-  section 1, so a keyfile leaks neither keys nor the wallet's account layout.
+  section 1. For HD wallets this payload includes hidden account flags and can
+  include the next derivation index.
 - Import: the decrypted secret is re-encrypted locally through the normal signer
   fabric, producing a new signer id, new salts, and a **newly generated data
   key**. The exporting side's ciphertext is never adopted as local at-rest data.
@@ -94,6 +95,17 @@ A failure raises `CorruptedDataError`, never `InvalidPasswordError`.
   - `src/services/ExportKeyfileService/index.ts`
   - `src/services/ImportKeyfileService/index.ts`
   - `src/fabrics/signer.ts`
+
+## 1a-2. Persisted Storage Dump Profile
+
+- Format `asi-wallet-storage-dump`, version `1`. The backup password encrypts
+  the data tables using the password-based profile in section 1. Existing
+  signer and reservation ciphertext is copied as stored.
+- The encrypted payload includes the schema version and interrupted-migration
+  marker. Import checks these against the outer header. The envelope also
+  carries the dump format, version, and creation time.
+- Restoring storage preserves the wallets' existing encryption and passwords.
+  See [Persisted storage backups](docs/SERVICES.md#persisted-storage-backups).
 
 ## 1b. Key Fingerprint Profile
 
