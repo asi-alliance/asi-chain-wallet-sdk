@@ -12,7 +12,7 @@ import WalletsService from "@services/Wallets";
 import { SignedResult } from "@services/Signer";
 import { DeployStatus } from "@domains/Deploy";
 import { NodeApiProfile } from "@domains/NodeApiProfile";
-import { DeploySubmissionUnknownError, DeployTimeoutError, DeployVerdictError } from "@domains/CustomError";
+import { ApiRequestError, BalanceUnavailableError, DeploySubmissionUnknownError, DeployTimeoutError, DeployVerdictError } from "@domains/CustomError";
 import TransactionReservationsManager from "@services/TransactionReservationsManager";
 import { DeployWatchCancelledError, IDeployMonitorSnapshot } from "@services/DeployStatusPoller";
 import { ReadRateLimitError } from "@services/ReadRateLimiter";
@@ -285,7 +285,9 @@ test("long gateway 429 blocks SDK and direct reads while deadlines and other ori
     await advance(0);
     const alphaCalls = () => calls.filter(({ url }) => url.hostname === "alpha.test").length;
     assert.equal(alphaCalls(), 2);
-    await assert.rejects(client.exploreDeploy("Nil"), ReadRateLimitError);
+    await assert.rejects(client.exploreDeploy("Nil"), (error: unknown) =>
+        error instanceof ApiRequestError && error.retryAtMs === now + 90_000 &&
+        error.resumeAtMs === error.retryAtMs);
     await assert.rejects(
         ApiClientManager.getInstance().getObserverClient().getDataAtNameByBlockHash({}),
         ReadRateLimitError,
@@ -594,7 +596,7 @@ test("browser-relative submit 429 joins the right pause and stays an unknown out
     });
     const deploy = ApiServiceRegistry.getInstance().deploy;
     await assert.rejects(deploy.submitSignedDeploy({ signature: "deploy" } as SignedResult), DeploySubmissionUnknownError);
-    await assert.rejects(opened.exploreDeploy("Nil"), ReadRateLimitError);
+    await assert.rejects(opened.exploreDeploy("Nil"), ApiRequestError);
     assert.deepEqual(calls.map(({ url }) => url.href), ["https://alpha.test/api/deploy"]);
 });
 
@@ -774,7 +776,7 @@ test("same-deploy edits preserve deferred ownership, replacing A → B → A det
 
 test("public balance reads distinguish manual and scheduled recovery", async (t) => {
     const address = WalletsService.deriveAddressFromPublicKey(KeysManager.generateKeyPair().publicKey);
-    const { client, calls, advance } = await setup(t, () => ({
+    const { client, calls, advance, now } = await setup(t, () => ({
         data: { expr: [{ ExprInt: { data: "42" } }] },
     }));
     t.mock.method(Math, "random", () => 0.5);
@@ -782,10 +784,14 @@ test("public balance reads distinguish manual and scheduled recovery", async (t)
     await assert.rejects(client.getReadRateLimiter().runRead("https://alpha.test/status",
         async () => new Response(null, { status: 429, headers: { "Retry-After": "1" } })),
         ReadRateLimitError);
-    await assert.rejects(client.getBalance(address, options), ReadRateLimitError);
+    await assert.rejects(client.getBalance(address, options), (error: unknown) =>
+        error instanceof BalanceUnavailableError && error.retryAtMs === now + 1_000 &&
+        error.resumeAtMs === now + 1_501);
     await advance(1_000);
     assert.equal(await client.getBalance(address), 42n);
-    await assert.rejects(client.getBalance(address, options), ReadRateLimitError);
+    await assert.rejects(client.getBalance(address, options), (error: unknown) =>
+        error instanceof BalanceUnavailableError && error.retryAtMs === now + 1_000 &&
+        error.resumeAtMs === now + 1_501);
     assert.equal(calls.length, 1);
     await advance(501);
     assert.equal(await client.getBalance(address, options), 42n);

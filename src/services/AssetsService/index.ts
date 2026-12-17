@@ -1,9 +1,10 @@
-import { IReadOptions, ReadRateLimitError } from "@services/ReadRateLimiter";
+import { IReadOptions } from "@services/ReadRateLimiter";
 import Asset from "@domains/Asset";
 import { IDeployTermFactory } from "@domains/Deploy/factory";
 import NodeApiProvider from "@domains/NodeApiProvider";
 import { Address } from "@domains/Wallet";
 import {
+    ApiRequestError,
     BalanceUnavailableError,
     UnknownErrorReason,
 } from "@domains/CustomError";
@@ -71,10 +72,10 @@ export default class AssetsService {
             expr =
                 await this.deployService.exploreDeployData(checkBalanceDeploy, options);
         } catch (error) {
-            if (error instanceof ReadRateLimitError) throw error;
             throw new BalanceUnavailableError(
                 address,
                 getErrorMessage(error, UnknownErrorReason.NODE_API),
+                error instanceof ApiRequestError ? error : undefined,
             );
         }
 

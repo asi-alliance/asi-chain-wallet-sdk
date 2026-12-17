@@ -190,11 +190,13 @@ export default class DeployService {
 
             return result.expr;
         } catch (error) {
-            if (error instanceof ReadRateLimitError) throw error;
             throw new ApiRequestError(
                 ApiSource.NODE,
                 "DeployService.exploreDeployData",
                 getErrorMessage(error, UnknownErrorReason.NODE_API),
+                undefined,
+                undefined,
+                error instanceof ReadRateLimitError ? error : undefined,
             );
         }
     }

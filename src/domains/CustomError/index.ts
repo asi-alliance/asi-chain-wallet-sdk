@@ -245,7 +245,14 @@ export class StorageOperationError extends CustomError {
     }
 }
 
+interface RetryTiming {
+    retryAtMs?: number;
+    resumeAtMs?: number;
+}
+
 export class ApiRequestError extends CustomError {
+    public readonly retryAtMs?: number;
+    public readonly resumeAtMs?: number;
     public readonly source: ApiSource;
     public readonly operation: string;
     public readonly reason: string;
@@ -256,6 +263,7 @@ export class ApiRequestError extends CustomError {
         reason: string,
         code: CustomErrorCode = CustomErrorCode.API_REQUEST_FAILED,
         status: number = 502,
+        timing?: RetryTiming,
     ) {
         super(
             code,
@@ -263,6 +271,8 @@ export class ApiRequestError extends CustomError {
             status,
         );
 
+        this.retryAtMs = timing?.retryAtMs;
+        this.resumeAtMs = timing?.resumeAtMs;
         this.source = source;
         this.operation = operation;
         this.reason = reason;
@@ -867,10 +877,12 @@ export class PersistedStorageImportInterruptedError extends StorageSchemaError {
 }
 
 export class BalanceUnavailableError extends CustomError {
+    public readonly retryAtMs?: number;
+    public readonly resumeAtMs?: number;
     public readonly address: Address;
     public readonly reason: string;
 
-    constructor(address: Address, reason: string) {
+    constructor(address: Address, reason: string, timing?: RetryTiming) {
         super(
             CustomErrorCode.BALANCE_UNAVAILABLE,
             `Balance of ${address} could not be read: ${reason}`,
@@ -879,5 +891,7 @@ export class BalanceUnavailableError extends CustomError {
 
         this.address = address;
         this.reason = reason;
+        this.retryAtMs = timing?.retryAtMs;
+        this.resumeAtMs = timing?.resumeAtMs;
     }
 }

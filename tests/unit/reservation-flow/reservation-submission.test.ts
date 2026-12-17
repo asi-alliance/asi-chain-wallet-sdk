@@ -17,6 +17,7 @@ import {
 import { ITransactionReservationsStorageRecord } from "@domains/TransactionReservationsStorageRepository";
 import {
     ApiRequestError,
+    BalanceUnavailableError,
     CustomErrorCode,
     DeploySubmissionRejectedError,
     DeploySubmissionUnknownError,
@@ -897,8 +898,8 @@ test("available balance forwards the background schedule to the node read", asyn
             new Response(null, { status: 429, headers: { "Retry-After": "10" } })),
             ReadRateLimitError);
         await assert.rejects(client.getAvailableBalance(walletId, accountId, options),
-            (error: unknown) => error instanceof ReadRateLimitError &&
-                !error.fromResponse && error.resumeAtMs - error.retryAtMs === 501);
+            (error: unknown) => error instanceof BalanceUnavailableError &&
+                error.retryAtMs !== undefined && error.resumeAtMs === error.retryAtMs + 501);
     } finally {
         await client.close();
     }
