@@ -466,18 +466,26 @@ test("SDK resumes distinct monitors at different transport times after a short p
     }
 });
 
-test("a second Client cannot acquire an existing or initializing SDK runtime", async (t) => {
-    const { client, create } = await setup(t);
-    const watch = client.watchDeploy("deploy");
-    await assert.rejects(create({ networksConfig: { other: config("other") } }), /already has an active/);
-    assert.equal(client.getCurrentNetworkId(), "alpha");
-    const close = client.close();
-    const active = create({ networksConfig: { other: config("other") } });
-    const competing = create();
-    await assert.rejects(competing, /already has an active/);
-    await close;
-    assert.equal((await active).getCurrentNetworkId(), "other");
-    await assert.rejects(watch.done, DeployWatchCancelledError);
+test("closing a client releases only its own deploy subscriptions", async (t) => {
+    const { client, create, calls, advance } = await setup(t);
+    const [second, third] = await Promise.all([create(), create()]);
+    const firstWatch = client.watchDeploy("deploy");
+    const secondWatch = second.watchDeploy("deploy");
+    await advance(0);
+    assert.equal(calls.length, 2);
+
+    await Promise.all([client.close(), third.close()]);
+    await assert.rejects(firstWatch.done, DeployWatchCancelledError);
+    assert.equal(second.getCurrentNetworkId(), "alpha");
+    await advance(5_000);
+    assert.equal(calls.length, 4);
+    await second.close();
+    await assert.rejects(secondWatch.done, DeployWatchCancelledError);
+    await advance(5_000);
+    assert.equal(calls.length, 4);
+
+    const reopened = await create({ networksConfig: { other: config("other") } });
+    assert.equal(reopened.getCurrentNetworkId(), "other");
 });
 
 test("a nested terminal reservation subscriber sees one coherent result", async (t) => {

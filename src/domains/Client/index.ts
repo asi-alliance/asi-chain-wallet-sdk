@@ -198,7 +198,8 @@ interface IClientOptions {
 
 export default class Client extends ClosableDomain {
     private static closingRuntime?: Promise<void>;
-    private static runtimeInUse = false;
+    private static runtimeUsers = 0;
+    private readonly deployWatches = new Set<IDeployWatchHandle>();
     private readonly walletManager: WalletManager;
     private readonly reservationAdapterManager: ReservationAdapterManager;
     private readonly eventBus: ClientEventBus;
@@ -242,8 +243,17 @@ export default class Client extends ClosableDomain {
     }
 
     public static async create(options: ICreateClientOptions): Promise<Client> {
-        while (Client.closingRuntime) await Client.closingRuntime;
-        return Client.createWithStorage(options);
+        while (Client.closingRuntime) {
+            await Client.closingRuntime;
+        }
+
+        Client.runtimeUsers++;
+        try {
+            return await Client.createWithStorage(options);
+        } catch (error) {
+            Client.releaseRuntime();
+            throw error;
+        }
     }
 
     @SharedStorageAccess
@@ -257,29 +267,20 @@ export default class Client extends ClosableDomain {
         flags,
         security,
     }: ICreateClientOptions): Promise<Client> {
-        if (Client.runtimeInUse) {
-            throw new Error("The SDK already has an active or initializing Client");
-        }
-        Client.runtimeInUse = true;
-        try {
-            await StorageBootstrap.init({
-                storageOptions,
-                withInsensitiveCacheStorage: flags?.withInsensitiveCacheStorage,
-            });
+        await StorageBootstrap.init({
+            storageOptions,
+            withInsensitiveCacheStorage: flags?.withInsensitiveCacheStorage,
+        });
 
-            await NetworkManager.initialize(networksConfig, defaultNetwork, readRateLimitKey);
-            ApiServiceRegistry.getInstance();
+        await NetworkManager.initialize(networksConfig, defaultNetwork, readRateLimitKey);
+        ApiServiceRegistry.getInstance();
 
-            return new Client({
-                eventDispatcher,
-                onListenerError,
-                flags,
-                security,
-            });
-        } catch (error) {
-            Client.runtimeInUse = false;
-            throw error;
-        }
+        return new Client({
+            eventDispatcher,
+            onListenerError,
+            flags,
+            security,
+        });
     }
 
     private shouldHoldSession(): boolean {
@@ -340,33 +341,46 @@ export default class Client extends ClosableDomain {
         this.emitWalletsChanged();
     }
 
+    private static releaseRuntime(): void {
+        Client.runtimeUsers--;
+        const manager = ApiClientManager.getInstance();
+        if (Client.runtimeUsers || !manager.isReady()) {
+            return;
+        }
+
+        try {
+            StorageManager.close();
+            InsensitiveCacheStorageManager.close();
+            StorageBootstrap.close();
+        } finally {
+            manager.close();
+        }
+    }
+
     protected async onClose(): Promise<void> {
         let signalClosed!: () => void;
         const closing = new Promise<void>((resolve) => {
             signalClosed = resolve;
         });
+        const previous = Client.closingRuntime;
         Client.closingRuntime = closing;
         try {
-            await this.closeRuntime();
-        } finally {
-            Client.runtimeInUse = false;
-            Client.closingRuntime = undefined;
-            signalClosed();
-        }
-    }
-
-    private async closeRuntime(): Promise<void> {
-        this.eventBus.clear();
-        const apiClientManager = ApiClientManager.getInstance();
-        apiClientManager.deployMonitors.close();
-
-        try {
+            this.eventBus.clear();
+            for (const watch of this.deployWatches) {
+                watch.cancel();
+            }
+            this.deployWatches.clear();
             await this.resetAndDrainRuntimeState();
-            StorageManager.close();
-            InsensitiveCacheStorageManager.close();
-            StorageBootstrap.close();
         } finally {
-            apiClientManager.close();
+            await previous;
+            try {
+                Client.releaseRuntime();
+            } finally {
+                if (Client.closingRuntime === closing) {
+                    Client.closingRuntime = undefined;
+                }
+                signalClosed();
+            }
         }
     }
 
@@ -1335,12 +1349,29 @@ export default class Client extends ClosableDomain {
         options?: IClientDeployWatchOptions,
     ): IDeployWatchHandle {
         const manager = ApiClientManager.getInstance();
-        return manager.deployMonitors.watch(
+        const handle = manager.deployMonitors.watch(
             manager.createNetworkContext(options?.networkId),
             deployId,
             callbacks,
             options,
         );
+
+        if (!this.isActive()) {
+            handle.cancel();
+            return handle;
+        }
+
+        this.deployWatches.add(handle);
+        const detach = () => this.deployWatches.delete(handle);
+        void handle.done.then(detach, detach);
+
+        return {
+            done: handle.done,
+            cancel: () => {
+                detach();
+                handle.cancel();
+            },
+        };
     }
 
     @EnsureActive
