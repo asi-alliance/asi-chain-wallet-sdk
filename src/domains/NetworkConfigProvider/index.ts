@@ -29,9 +29,9 @@ import {
     EnsureNetworkRecordNotDefault,
 } from "@utils/decorators/networkConfigProvider";
 
-const revisions = new WeakMap<IResolvedNetworkConfig, IResolvedNetworkConfig>();
+const revisions = new WeakMap<INetworkConfig, INetworkConfig>();
 
-export const getConnectionRevision = (config: IResolvedNetworkConfig): IResolvedNetworkConfig =>
+export const getConnectionRevision = (config: INetworkConfig): INetworkConfig =>
     revisions.get(config) ?? config;
 
 const preserveRevision = (

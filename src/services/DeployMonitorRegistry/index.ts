@@ -1,12 +1,10 @@
 import { DEPLOY_STATUS_POLLING_TIMEOUT } from "@config/index";
 import { DeployTimeoutError, DeployVerdictError } from "@domains/CustomError";
 import { DeployStatus, IDeployStatusResult } from "@domains/Deploy";
-import { INetworkContext, NetworkId } from "@domains/Network";
+import { INetworkContextInput, NetworkId } from "@domains/Network";
 import { getConnectionRevision } from "@domains/NetworkConfigProvider";
-import RustNodeApiAdapter from "@domains/NodeApiAdapter/Rust";
-import DeployStatusPoller, {
-    validateInitialIntervalMs,
-    DeployWatchCancelledError,
+import type NodeApiAdapter from "@domains/NodeApiAdapter";
+import type {
     IDeployConfirmedResult,
     IDeployMonitorSnapshot,
     IDeployWatchCallbacks,
@@ -27,17 +25,21 @@ import {
 type Outcome = IDeployConfirmedResult | Error;
 type Polling = ReturnType<typeof createPolling>;
 
-interface CompletedDeploy {
-    snapshot: IDeployMonitorSnapshot;
-    decidedAtMs: number;
+export class DeployWatchCancelledError extends Error {
+    constructor() {
+        super("Deploy observation was cancelled");
+        this.name = "DeployWatchCancelledError";
+    }
 }
 
-const COMPLETED_PER_REVISION = 1024;
-
-interface Revision {
-    monitors: Map<string, DeployMonitor>;
-    completed: Map<string, CompletedDeploy>;
-}
+export const validateInitialIntervalMs = (initialIntervalMs?: number): void => {
+    if (
+        initialIntervalMs !== undefined &&
+        (!Number.isFinite(initialIntervalMs) || initialIntervalMs <= 0)
+    ) {
+        throw new RangeError("initialIntervalMs must be positive and finite");
+    }
+};
 
 const notify = (fn: () => void): void =>
     runProtected(fn, (error) => console.error("Deploy watch callback failed:", error));
@@ -63,7 +65,7 @@ class DeployWatch {
         options: IDeployWatchOptions,
         public readonly reservationExpiresAtMs: number | undefined,
         detach: () => void,
-        private readonly callbacksAllowed: () => boolean,
+        public readonly standalone: boolean,
     ) {
         const now = Date.now();
         this.detach = detach;
@@ -105,7 +107,7 @@ class DeployWatch {
     }
 
     private emit(fn: () => void): void {
-        if (!this.cancelled && this.callbacksAllowed()) notify(fn);
+        if (!this.cancelled) notify(fn);
     }
 
     private deliverStatus(snapshot: IDeployMonitorSnapshot): void {
@@ -116,21 +118,26 @@ class DeployWatch {
         this.finish(new DeployTimeoutError(this.deployId, this.timeoutMs));
     }
 
-    public complete({ snapshot, decidedAtMs }: CompletedDeploy, replay = false): void {
-        if (this.settled) return;
-        if (!replay && this.deadline <= decidedAtMs) {
+    public complete(snapshot: IDeployMonitorSnapshot, decidedAtMs: number): void {
+        if (this.settled) {
+            return;
+        }
+
+        if (this.deadline <= decidedAtMs) {
             this.timeout();
             return;
         }
-        const observedAt = replay ? Date.now() : decidedAtMs;
-        if ((this.reservationExpiresAtMs ?? Infinity) <= observedAt) return;
+
+        if ((this.reservationExpiresAtMs ?? Infinity) <= decidedAtMs) {
+            return;
+        }
 
         const { deployId, result, blockHash } = snapshot;
         if (isDeployVerdictStatus(result.status)) {
             const detail = "detail" in result ? result.detail : undefined;
             this.finish(new DeployVerdictError(deployId, result.status, detail), snapshot);
         } else {
-            this.finish(blockHash ? { deployId, blockHash } : { deployId }, snapshot);
+            this.finish(blockHash && !this.standalone ? { deployId, blockHash } : { deployId }, snapshot);
         }
     }
 
@@ -177,12 +184,10 @@ class DeployMonitor {
     private readonly createdAt = Date.now();
 
     constructor(
-        private readonly api: RustNodeApiAdapter,
+        private readonly api: NodeApiAdapter,
         private readonly deployId: string,
         networkId: NetworkId,
-        private readonly onStop: (completed?: CompletedDeploy) => void,
-        private readonly hasPeers: () => boolean,
-        private readonly callbacksAllowed: () => boolean,
+        private readonly onStop: () => void,
     ) {
         this.snapshot = Object.freeze({
             deployId,
@@ -196,6 +201,7 @@ class DeployMonitor {
         callbacks: IDeployWatchCallbacks,
         options: IDeployWatchOptions,
         reservationExpiresAtMs: number | undefined,
+        standalone: boolean,
     ): IDeployWatchHandle {
         const watch = new DeployWatch(
             this.deployId, callbacks, options, reservationExpiresAtMs,
@@ -203,7 +209,7 @@ class DeployMonitor {
                 this.watches.delete(watch);
                 this.updatePolling();
             },
-            this.callbacksAllowed,
+            standalone,
         );
         this.watches.add(watch);
         watch.armTimeout();
@@ -215,11 +221,11 @@ class DeployMonitor {
                 if (this.snapshot === snapshot) watch.snapshot(snapshot);
             });
         }
-        this.updatePolling();
+        this.updatePolling(watch);
         return watch;
     }
 
-    private updatePolling(): void {
+    private updatePolling(joining?: DeployWatch): void {
         if (this.stopped) return;
         if (this.watches.size === 0) {
             this.stop();
@@ -240,22 +246,30 @@ class DeployMonitor {
             }
             return Math.min(interval ?? Infinity, watch.intervalMs);
         }, undefined);
-        const defaults = cadence.filter((watch) => watch.initialIntervalMs !== undefined);
+        const defaults = cadence.filter(
+            (watch): watch is DeployWatch & { initialIntervalMs: number } => watch.initialIntervalMs !== undefined,
+        );
         const started = Math.max(...defaults.map((watch) => watch.startedAtMs ?? this.createdAt));
         this.deadline = Math.max(...live.map((watch) => watch.observationDeadline));
         const options = {
             intervalMs,
-            initialIntervalMs: defaults.length ? Math.min(...defaults.map((watch) =>
-                watch.initialIntervalMs ?? DeployStatusPoller.getInitialIntervalMs(watch.startedAtMs ?? this.createdAt),
-            )) : undefined,
+            initialIntervalMs: defaults.length
+                ? Math.min(...defaults.map((watch) => watch.initialIntervalMs))
+                : undefined,
             useDefaultIntervals: defaults.length > 0,
             startedAtMs: defaults.length ? started : this.createdAt,
-            hasPeers: this.hasPeers,
+            hasPeers: () => activeCount > 1,
             deadline: this.deadline,
-            finalCheckDeadline: Math.min(...live.map((watch) => watch.observationDeadline)),
+            // Standalone fixed-interval watches only read on their regular ticks.
+            finalCheckDeadline: Math.min(...live
+                .filter((watch) => !watch.standalone || watch.initialIntervalMs !== undefined)
+                .map((watch) => watch.observationDeadline)),
         };
         if (this.polling) {
-            this.polling.update(options);
+            const joiningDeadline = joining?.standalone && joining.initialIntervalMs === undefined
+                ? joining.deadline
+                : undefined;
+            this.polling.update(options, joiningDeadline);
         } else {
             this.polling = createPolling(
                 this.api,
@@ -302,9 +316,10 @@ class DeployMonitor {
         });
         this.snapshot = snapshot;
         if (finalized || isDeployVerdictStatus(result.status)) {
-            const completed = { snapshot, decidedAtMs: now };
-            this.stop(completed);
-            for (const watch of this.watches) watch.complete(completed);
+            this.stop();
+            for (const watch of this.watches) {
+                watch.complete(snapshot, now);
+            }
         } else {
             for (const watch of Array.from(this.watches)) watch.snapshot(snapshot);
         }
@@ -317,94 +332,55 @@ class DeployMonitor {
         for (const watch of this.watches) watch.finish(failure);
     }
 
-    public cancel(): void {
-        this.stop();
-        for (const watch of this.watches) watch.cancel();
-    }
+    private stop(): void {
+        if (this.stopped) {
+            return;
+        }
 
-    private stop(completed?: CompletedDeploy): void {
-        if (this.stopped) return;
         this.stopped = true;
-        this.onStop(completed);
+        this.onStop();
         this.polling?.cancel();
     }
 }
 
-export default class DeployMonitorRegistry {
-    private revisions = new WeakMap<INetworkContext["config"], Map<NetworkId, Revision>>();
-    private readonly running = new Set<DeployMonitor>();
-    private closed = false;
+type ActiveMonitors = Map<string, DeployMonitor>;
+const revisions = new WeakMap<INetworkContextInput["config"], Map<NetworkId, ActiveMonitors>>();
+let activeCount = 0;
 
-    public watch(
-        context: INetworkContext,
-        deployId: string,
-        callbacks: IDeployWatchCallbacks = {},
-        options: IDeployWatchOptions = {},
-        reservationExpiresAtMs?: number,
-    ): IDeployWatchHandle {
-        if (this.closed) throw new DeployWatchCancelledError();
-        validateInitialIntervalMs(options.initialIntervalMs);
-        const api = context.api;
-        if (!(api instanceof RustNodeApiAdapter)) {
-            return new DeployStatusPoller(context).watch(deployId, callbacks, options);
-        }
+export const watchRustDeploy = (
+    context: INetworkContextInput,
+    deployId: string,
+    callbacks: IDeployWatchCallbacks = {},
+    options: IDeployWatchOptions = {},
+    { reservationExpiresAtMs, standalone = false }: {
+        reservationExpiresAtMs?: number;
+        standalone?: boolean;
+    } = {},
+): IDeployWatchHandle => {
+    validateInitialIntervalMs(options.initialIntervalMs);
+    const connection = getConnectionRevision(context.config);
+    const networks = revisions.get(connection) ?? new Map<NetworkId, ActiveMonitors>();
+    revisions.set(connection, networks);
+    const monitors = networks.get(context.networkId) ?? new Map<string, DeployMonitor>();
+    networks.set(context.networkId, monitors);
 
-        const connection = getConnectionRevision(context.config);
-        const networks = this.revisions.get(connection) ?? new Map<NetworkId, Revision>();
-        this.revisions.set(connection, networks);
-        const revision = networks.get(context.networkId) ?? { monitors: new Map(), completed: new Map() };
-        networks.set(context.networkId, revision);
-
-        const completed = revision.completed.get(deployId);
-        const callbacksAllowed = (): boolean => !this.closed;
-        if (completed) {
-            revision.completed.delete(deployId);
-            revision.completed.set(deployId, completed);
-            const watch = new DeployWatch(
-                deployId, callbacks, options, reservationExpiresAtMs,
-                () => undefined, callbacksAllowed,
-            );
-            if (reservationExpiresAtMs !== undefined) {
-                queueMicrotask(() => {
-                    if (this.closed) watch.cancel();
-                    else watch.complete(completed, true);
-                });
-            } else {
-                watch.complete(completed, true);
-            }
-            return watch;
-        }
-
-        let monitor = revision.monitors.get(deployId);
-        if (!monitor) {
-            const created = new DeployMonitor(
-                api,
-                deployId,
-                context.networkId,
-                (result) => {
-                    this.running.delete(created);
-                    revision.monitors.delete(deployId);
-                    if (result) {
-                        revision.completed.set(deployId, result);
-                        if (revision.completed.size > COMPLETED_PER_REVISION) {
-                            const oldest = revision.completed.keys().next();
-                            if (!oldest.done) revision.completed.delete(oldest.value);
-                        }
-                    }
-                },
-                () => this.running.size > 1,
-                callbacksAllowed,
-            );
-            this.running.add(created);
-            revision.monitors.set(deployId, created);
-            monitor = created;
-        }
-        return monitor.add(callbacks, options, reservationExpiresAtMs);
+    let monitor = monitors.get(deployId);
+    if (!monitor) {
+        monitor = new DeployMonitor(
+            context.api,
+            deployId,
+            context.networkId,
+            () => {
+                activeCount--;
+                monitors.delete(deployId);
+                if (!monitors.size) {
+                    networks.delete(context.networkId);
+                }
+            },
+        );
+        activeCount++;
+        monitors.set(deployId, monitor);
     }
 
-    public close(): void {
-        this.closed = true;
-        for (const monitor of this.running) monitor.cancel();
-        this.revisions = new WeakMap();
-    }
-}
+    return monitor.add(callbacks, options, reservationExpiresAtMs, standalone);
+};

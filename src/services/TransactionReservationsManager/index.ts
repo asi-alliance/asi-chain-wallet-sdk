@@ -376,7 +376,7 @@ export default class TransactionReservationsManager
         const attached = (): boolean => this.active && this.watchers.get(reservation.id) === handle;
         const editing = (): boolean => attached() && this.isExclusiveReservation(reservation.id);
         const isCurrent = (): boolean => attached() && !this.isExclusiveReservation(reservation.id);
-        const handle = manager.deployMonitors.watch(
+        const handle = manager.watchDeploy(
             context,
             deployId,
             {

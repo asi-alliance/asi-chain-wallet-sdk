@@ -540,6 +540,64 @@ for (const state of ["Finalized", "Failed"]) {
     });
 }
 
+test("a short standalone watch joining between ticks gets a fresh read", async (t) => {
+    const { context, calls, advance } = pollingNode(t, undefined, (attempt) =>
+        attempt === 1 ? {} : observed("Finalized"),
+    );
+    const poller = new DeployStatusPoller(context);
+    const first = poller.watch("id");
+    await advance(3_000);
+    const second = poller.watch("id", {}, { timeoutMs: 1_000 });
+    await advance(1_000);
+    assert.deepEqual(await second.done, { deployId: "id" });
+    assert.deepEqual(await first.done, { deployId: "id" });
+    assert.deepEqual(calls, { validator: [0, 3_000], observer: [0, 3_000] });
+});
+
+test("short standalone joins share a refresh and preserve the next fixed tick", async (t) => {
+    const { context, calls, advance } = pollingNode(t);
+    const poller = new DeployStatusPoller(context);
+    const first = poller.watch("id");
+    await advance(3_000);
+    const second = poller.watch("id", {}, { timeoutMs: 1_000 });
+    await advance(100);
+    const third = poller.watch("id", {}, { timeoutMs: 1_000 });
+    await advance(1_000);
+    await assert.rejects(second.done, DeployTimeoutError);
+    await assert.rejects(third.done, DeployTimeoutError);
+    await advance(900);
+    first.cancel();
+    assert.deepEqual(calls.validator, [0, 3_000, 5_000]);
+    assert.deepEqual(calls.observer, calls.validator);
+});
+
+for (const slow of ["observer", "validator"] as const) {
+    test(`fixed polling skips a busy ${slow} without queuing a catch-up read`, async (t) => {
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        const { context, calls, advance } = pollingNode(
+            t,
+            async () => {
+                if (slow === "validator") await held;
+                return { state: "Pending" };
+            },
+            async () => {
+                if (slow === "observer") await held;
+                return {};
+            },
+        );
+        const handle = new DeployStatusPoller(context).watch("id");
+        await advance(5_000);
+        await advance(4_900);
+        release();
+        await advance(100);
+        handle.cancel();
+        assert.deepEqual(calls[slow], [0, 10_000]);
+    });
+}
+
 test("Rust watch defaults to fixed five-second reads", async (t) => {
     const { context, calls, advance } = pollingNode(t);
     const handle = new DeployStatusPoller(context).watch("id");
@@ -725,4 +783,16 @@ test("an abort signal alone does not change the observer status", async (t) => {
     assert.deepEqual(await context.api.getObserverDeployStatus("id", undefined, {
         requireBlockHash: true,
     }), { ...status, blockHash: "b1" });
+});
+
+test("standalone pollers share one loop and have independent deadlines without a Client", async (t) => {
+    const { context, calls, advance } = pollingNode(t);
+    const first = new DeployStatusPoller(context).watch("id", {}, { timeoutMs: 1_000 });
+    const second = new DeployStatusPoller(context).watch("id");
+    await advance(1_000);
+    await assert.rejects(first.done, DeployTimeoutError);
+    await advance(4_000);
+    second.cancel();
+    await advance(5_000);
+    assert.deepEqual(calls, { validator: [0, 5_000], observer: [0, 5_000] });
 });

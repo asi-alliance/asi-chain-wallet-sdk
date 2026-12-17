@@ -1349,7 +1349,7 @@ export default class Client extends ClosableDomain {
         options?: IClientDeployWatchOptions,
     ): IDeployWatchHandle {
         const manager = ApiClientManager.getInstance();
-        const handle = manager.deployMonitors.watch(
+        const handle = manager.watchDeploy(
             manager.createNetworkContext(options?.networkId),
             deployId,
             callbacks,

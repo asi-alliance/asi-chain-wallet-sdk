@@ -14,7 +14,7 @@ import { DeployStatus } from "@domains/Deploy";
 import { NodeApiProfile } from "@domains/NodeApiProfile";
 import { ApiRequestError, BalanceUnavailableError, DeploySubmissionUnknownError, DeployTimeoutError, DeployVerdictError } from "@domains/CustomError";
 import TransactionReservationsManager from "@services/TransactionReservationsManager";
-import { DeployWatchCancelledError, IDeployMonitorSnapshot } from "@services/DeployStatusPoller";
+import DeployStatusPoller, { DeployWatchCancelledError, IDeployMonitorSnapshot } from "@services/DeployStatusPoller";
 import { ReadRateLimitError } from "@services/ReadRateLimiter";
 import { flush } from "./pollingNode";
 
@@ -136,7 +136,7 @@ test("three adaptive UI watches and a reservation share the 60 s and 180 s budge
     assert.equal(manager.has("reservation"), false);
 });
 
-test("a reservation survives cancel and timeout, then replays source and block hash", async (t) => {
+test("a reservation survives cancel and timeout and retains its result for reservation subscribers", async (t) => {
     let finalizationState = "Pending";
     const { client, calls, now, advance } = await setup(t, (url) => ({
         data: url.pathname.includes("validator")
@@ -175,14 +175,15 @@ test("a reservation survives cancel and timeout, then replays source and block h
     const attempts = calls.length;
     const late: IDeployMonitorSnapshot[] = [];
     const fourth = client.watchDeploy("deploy", { onSnapshot: (s) => late.push(s) });
-    assert.deepEqual(late, [snapshots[snapshots.length - 1]]);
+    assert.equal(late[0].source, null);
     assert.deepEqual(await fourth.done, await third.done);
+    assert.deepEqual(late[1], snapshots[snapshots.length - 1]);
     const legacy: string[] = [];
     manager.subscribe(reservation.id, {
         onConfirmed: (result) => legacy.push(result.blockHash!),
     }, reservation);
     assert.deepEqual(legacy, ["block"]);
-    assert.equal(calls.length, attempts);
+    assert.equal(calls.length, attempts + 2);
 });
 
 test("network switches and config edits isolate identical IDs and keep the original endpoint", async (t) => {
@@ -215,7 +216,7 @@ test("network switches and config edits isolate identical IDs and keep the origi
     for (const handle of [old, renamed, edited, updated, alpha, beta]) handle.cancel();
 });
 
-test("reentrant subscription sees the decided verdict once, with no extra HTTP", async (t) => {
+test("a reentrant subscription after completion reads a fresh verdict", async (t) => {
     const { client, calls, advance } = await setup(t, (url) => ({
         data: url.pathname.includes("validator") ? { state: "Rejected" } : {},
     }));
@@ -224,7 +225,7 @@ test("reentrant subscription sees the decided verdict once, with no extra HTTP",
         onSnapshot: ({ result }) => {
             if (result.status !== DeployStatus.REJECTED) return;
             const inner = client.watchDeploy("deploy", {
-                onSnapshot: ({ source }) => order.push(source!),
+                onSnapshot: ({ source }) => order.push(source ?? "initial"),
                 onVerdict: () => order.push("inner verdict"),
             });
             void assert.rejects(inner.done, DeployVerdictError);
@@ -234,8 +235,8 @@ test("reentrant subscription sees the decided verdict once, with no extra HTTP",
     });
     await advance(0);
     await assert.rejects(outer.done, DeployVerdictError);
-    assert.deepEqual(order, ["validator", "inner verdict", "outer verdict", "outer error"]);
-    assert.equal(calls.length, 2);
+    assert.deepEqual(order, ["initial", "outer verdict", "outer error", "validator", "inner verdict"]);
+    assert.equal(calls.length, 4);
 });
 
 test("last unsubscribe and close abort reads; reopening ignores old responses", async (t) => {
@@ -624,19 +625,33 @@ test("a Rust submit rejected with raw Axios 429 is still an unknown outcome", as
     await assert.rejects(deploy.submitSignedDeploy({ signature: "deploy" } as SignedResult), DeploySubmissionUnknownError);
 });
 
-test("the terminal cache keeps recent outcomes and does not retain every deploy ID", async (t) => {
-    const { client, calls, advance } = await setup(t, (url) => ({
-        data: url.pathname.includes("/validator/") ? { state: "Rejected" } : {},
-    }));
-    const watches = Array.from({ length: 1025 }, (_, n) => client.watchDeploy(`deploy-${n}`));
-    await advance(0);
-    await Promise.all(watches.map((watch) => assert.rejects(watch.done, DeployVerdictError)));
-    const attempts = calls.length;
-    await assert.rejects(client.watchDeploy("deploy-1024").done, DeployVerdictError);
-    assert.equal(calls.length, attempts);
-    await assert.rejects(client.watchDeploy("deploy-0").done, DeployVerdictError);
-    assert.equal(calls.length, attempts + 2);
-});
+for (const standaloneFirst of [true, false]) {
+    test(`standalone and reservation watches share active reads (standalone first: ${standaloneFirst})`, async (t) => {
+        const { client, calls, now, advance } = await setup(t);
+        const manager = new TransactionReservationsManager([]);
+        t.after(() => manager.close());
+        const context = ApiClientManager.getInstance().createNetworkContext();
+        const poller = new DeployStatusPoller(context);
+        if (!standaloneFirst) {
+            addReservation(manager, now + 60_000);
+        }
+        const watch = poller.watch("deploy");
+        if (standaloneFirst) {
+            addReservation(manager, now + 60_000);
+        }
+        const ui = client.watchDeploy("deploy");
+        await advance(0);
+        assert.equal(calls.length, 2);
+        ui.cancel();
+        manager.close();
+        await client.close();
+        await advance(5_000);
+        assert.equal(calls.length, 4);
+        watch.cancel();
+        await advance(5_000);
+        assert.equal(calls.length, 4);
+    });
+}
 
 test("a watcher joining from the transport cannot start a second poller", async (t) => {
     let attach: (() => void) | undefined;
@@ -689,7 +704,7 @@ test("a pause spanning the last check still allows one read before expiry", asyn
     assert.equal(manager.has("reservation"), false);
 });
 
-test("a deferred operation cannot be redirected to a cached confirmation by its caller", async (t) => {
+test("a deferred operation cannot be redirected to another deploy by its caller", async (t) => {
     const { now, client, advance, calls } = await setup(t, (url) => ({
         data: url.pathname.includes("validator") ? { state: "Pending" }
             : url.pathname.endsWith("/other") ? { finalizationState: "Finalized", blockHash: "other" } : {},
@@ -847,24 +862,16 @@ for (const exclusive of [false, true]) {
     });
 }
 
-test("cached outcomes survive service edits but never cross connection revisions, including A → B → A", async (t) => {
+test("a later watch reads the latest block hash even on the same connection", async (t) => {
+    let blockHash = "first";
     const { client, calls } = await setup(t, (url) => ({
         data: url.pathname.includes("validator") ? { state: "Pending" }
-            : { finalizationState: "Finalized", blockHash: url.hostname },
+            : { finalizationState: "Finalized", blockHash },
     }));
-    const { id } = await client.addNetwork("cache", config("first"));
-    const read = () => client.watchDeploy("deploy", {}, { networkId: id }).done;
-    assert.equal((await read()).blockHash, "first.test");
-    for (const key of ["ExplorerURL", "FaucetURL", "BridgeBackendURL"]) {
-        await client.updateNetwork(id, { config: { [key]: "https://service.test" } });
-        assert.equal((await read()).blockHash, "first.test");
-        assert.equal(calls.length, 2);
-    }
-    await client.updateNetwork(id, { config: config("second") });
-    assert.equal((await read()).blockHash, "second.test");
-    await client.updateNetwork(id, { config: config("first") });
-    assert.equal((await read()).blockHash, "first.test");
-    assert.equal(calls.length, 6);
+    assert.equal((await client.watchDeploy("deploy").done).blockHash, "first");
+    blockHash = "second";
+    assert.equal((await client.watchDeploy("deploy").done).blockHash, "second");
+    assert.equal(calls.length, 4);
 });
 
 test("an active reservation edit cannot reroute existing or delayed submit subscribers", async (t) => {

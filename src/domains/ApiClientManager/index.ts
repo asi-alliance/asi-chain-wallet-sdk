@@ -1,4 +1,10 @@
-import DeployMonitorRegistry from "@services/DeployMonitorRegistry";
+import { watchRustDeploy } from "@services/DeployMonitorRegistry";
+import DeployStatusPoller, {
+    IDeployWatchCallbacks,
+    IDeployWatchHandle,
+    IDeployWatchOptions,
+} from "@services/DeployStatusPoller";
+import RustNodeApiAdapter from "@domains/NodeApiAdapter/Rust";
 import ReadRateLimiter, { ReadRateLimitKey } from "@services/ReadRateLimiter";
 import IndexerClient from "@domains/IndexerClient";
 import ObserverClient from "@domains/ObserverClient";
@@ -54,11 +60,20 @@ export default class ApiClientManager {
 
     private currentNetworkId: NetworkId | null = null;
 
-    private monitorRegistry = new DeployMonitorRegistry();
     private rateLimiter = new ReadRateLimiter();
 
-    public get deployMonitors(): DeployMonitorRegistry {
-        return this.monitorRegistry;
+    public watchDeploy(
+        context: INetworkContext,
+        deployId: string,
+        callbacks?: IDeployWatchCallbacks,
+        options?: IDeployWatchOptions,
+        reservationExpiresAtMs?: number,
+    ): IDeployWatchHandle {
+        if (context.api instanceof RustNodeApiAdapter) {
+            return watchRustDeploy(context, deployId, callbacks, options, { reservationExpiresAtMs });
+        }
+
+        return new DeployStatusPoller(context).watch(deployId, callbacks, options);
     }
 
     public get readRateLimiter(): ReadRateLimiter {
@@ -283,9 +298,6 @@ export default class ApiClientManager {
     }
 
     public close(): void {
-        this.deployMonitors.close();
-        this.monitorRegistry = new DeployMonitorRegistry();
-
         this.validatorClient = null;
         this.observerClient = null;
         this.indexerClient = null;

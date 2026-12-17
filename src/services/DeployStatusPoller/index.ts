@@ -1,4 +1,6 @@
 import { DEPLOY_STATUS_POLLING_TIMEOUT } from "@config/index";
+import RustNodeApiAdapter from "@domains/NodeApiAdapter/Rust";
+import { validateInitialIntervalMs, watchRustDeploy } from "@services/DeployMonitorRegistry";
 import ApiWorker from "@domains/ApiWorker";
 import { DeployStatus, IDeployStatusResult } from "@domains/Deploy";
 import {
@@ -16,9 +18,10 @@ import {
     setLongTimeout,
     TCancelTimer,
 } from "@utils/index";
-import type { INetworkContextInput, NetworkId } from "@domains/Network";
+import type { NetworkId } from "@domains/Network";
 import { DeployStatusSource, createPolling, getPollingIntervals } from "@services/DeployPollingScheduler";
 
+export { DeployWatchCancelledError, validateInitialIntervalMs } from "@services/DeployMonitorRegistry";
 export type { DeployStatusSource } from "@services/DeployPollingScheduler";
 
 export interface IDeployConfirmedResult {
@@ -58,13 +61,6 @@ export interface IClientDeployWatchOptions extends IDeployWatchOptions {
     networkId?: NetworkId;
 }
 
-export class DeployWatchCancelledError extends Error {
-    constructor() {
-        super("Deploy observation was cancelled");
-        this.name = "DeployWatchCancelledError";
-    }
-}
-
 export interface IDeployWatchHandle {
     cancel: () => void;
     done: Promise<IDeployConfirmedResult>;
@@ -72,25 +68,9 @@ export interface IDeployWatchHandle {
 
 const DEFAULT_INTERVAL_IN_MILLISECOND: number = 5000;
 
-export const validateInitialIntervalMs = (initialIntervalMs?: number): void => {
-    if (
-        initialIntervalMs !== undefined &&
-        (!Number.isFinite(initialIntervalMs) || initialIntervalMs <= 0)
-    ) {
-        throw new RangeError("initialIntervalMs must be positive and finite");
-    }
-};
-
 export default class DeployStatusPoller extends ApiWorker {
     public static getInitialIntervalMs(startedAtMs: number): number {
         return getPollingIntervals(Date.now() - startedAtMs)[0];
-    }
-
-    constructor(
-        context: INetworkContextInput,
-        private readonly sharedWatch?: DeployStatusPoller["watch"],
-    ) {
-        super(context);
     }
 
     public watch(
@@ -98,7 +78,9 @@ export default class DeployStatusPoller extends ApiWorker {
         callbacks: IDeployWatchCallbacks = {},
         options: IDeployWatchOptions = {},
     ): IDeployWatchHandle {
-        if (this.sharedWatch) return this.sharedWatch(deployId, callbacks, options);
+        if (this.getApi() instanceof RustNodeApiAdapter) {
+            return watchRustDeploy(this.networkContext, deployId, callbacks, options, { standalone: true });
+        }
 
         validateInitialIntervalMs(options.initialIntervalMs);
         const { startedAtMs, initialIntervalMs, intervalMs, timeoutMs = DEPLOY_STATUS_POLLING_TIMEOUT } = options;

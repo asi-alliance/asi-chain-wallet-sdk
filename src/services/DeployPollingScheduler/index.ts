@@ -56,7 +56,7 @@ export const createPolling = (
 ): {
     start: () => void;
     cancel: TCancelTimer;
-    update: (options: PollingOptions) => void;
+    update: (options: PollingOptions, joiningDeadline?: number) => void;
 } => {
     const validatorRequest = new AbortController();
     const observerRequest = new AbortController();
@@ -96,6 +96,7 @@ export const createPolling = (
     let finalRetryUsed = false;
     let finalCheckDeadline = initial.finalCheckDeadline ?? deadline;
     let finalCheckAt = finalCheckDeadline - FINAL_CHECK_LEAD_MS;
+    const inFinalWindow = (): boolean => finalCheckDeadline < Infinity && finalCheckAt === Infinity;
     let lastReadAt = -Infinity;
     let observing = false;
     let probing = false;
@@ -193,14 +194,14 @@ export const createPolling = (
         }
 
         if (
-            !due && finalCheckAt !== Infinity && observerRetryAt === undefined &&
+            !due && !inFinalWindow() && observerRetryAt === undefined &&
             now < nextObserver &&
             (observing || now - lastReadAt < Math.min(initialIntervalMs ?? Infinity, FALLBACK_COALESCE_MS))
         ) {
             return;
         }
 
-        const finalWindow = finalCheckAt === Infinity;
+        const finalWindow = inFinalWindow();
         if (now >= nextObserver || (!finalWindow &&
             !(nextObserver > finalCheckAt && nextObserver < finalCheckDeadline))) {
             lastObserverTick = now;
@@ -278,7 +279,7 @@ export const createPolling = (
 
             validatorLimit = error;
             validatorRetryAt = retryTime(error, nextValidator);
-            if (finalCheckDeadline < Infinity && finalCheckAt === Infinity && !validatorFinalRetryUsed &&
+            if (inFinalWindow() && !validatorFinalRetryUsed &&
                 error.resumeAtMs < finalCheckDeadline) {
                 validatorFinalRetryUsed = true;
                 validatorRetryAt = error.resumeAtMs;
@@ -394,7 +395,7 @@ export const createPolling = (
         if (validator && (validatorDue || (finalDue && validatorRetryAt === undefined))) {
             if (probing) {
                 unavailable = true;
-                followUpProbe = finalCheckAt === Infinity;
+                followUpProbe = inFinalWindow();
             } else {
                 void probe().catch(fail);
             }
@@ -414,7 +415,7 @@ export const createPolling = (
             validatorRequest.abort();
             observerRequest.abort();
         },
-        update: (options) => {
+        update: (options, joiningDeadline) => {
             const start = normalizeStart(options.startedAtMs);
             if (initialIntervalMs !== options.initialIntervalMs || intervalMs !== options.intervalMs || started !== start ||
                 useDefaultIntervals !== options.useDefaultIntervals) {
@@ -453,6 +454,20 @@ export const createPolling = (
                 validatorFinalRetryUsed = false;
                 // A newly attached short watch can reuse a recent paired read.
                 finalCheckAt = Math.max(nextCheck - FINAL_CHECK_LEAD_MS, lastRoundAt + FALLBACK_COALESCE_MS);
+            }
+
+            // Give a short fixed watch one shared read without moving regular ticks.
+            const now = Date.now();
+            if (
+                joiningDeadline !== undefined && now < joiningDeadline &&
+                joiningDeadline <= nextReadAt() && now >= wakeAt &&
+                now - lastRoundAt >= FALLBACK_COALESCE_MS
+            ) {
+                lastRoundAt = now;
+                if (validator && !probing && validatorRetryAt === undefined) {
+                    void probe().catch(fail);
+                }
+                void observe().catch(fail);
             }
 
             schedule();
