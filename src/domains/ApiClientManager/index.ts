@@ -250,10 +250,16 @@ export default class ApiClientManager {
         }
     }
 
+    // TODO(next-major): Remove this wrapper and rename removeNetworkWithResult to removeNetwork.
+    /** @deprecated Use {@link ApiClientManager.removeNetworkWithResult} instead. */
+    public removeNetwork(id: NetworkId): void {
+        this.removeNetworkWithResult(id);
+    }
+
     @EnsureApiClientManagerInitialized
     @EnsureTargetNetworkNotBusy
-    public removeNetwork(id: NetworkId): void {
-        this.networkConfigProvider.remove(id);
+    public removeNetworkWithResult(id: NetworkId): INetworkRecord {
+        const removed: INetworkRecord = this.networkConfigProvider.remove(id);
 
         if (this.currentNetworkId === id) {
             const firstNetworkId: NetworkId =
@@ -261,6 +267,8 @@ export default class ApiClientManager {
 
             this.switchNetwork(firstNetworkId);
         }
+
+        return removed;
     }
 
     public isReady(): boolean {
