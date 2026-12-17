@@ -11,7 +11,12 @@ import {
     TRANSACTION_RESERVATION_KINDS,
     TSerializedTransactionReservationDetails,
 } from "@domains/Transaction";
-import type { NetworkId } from "@domains/Network";
+import {
+    NETWORK_SERVICE_URL_FIELDS,
+    NETWORK_URL_FIELDS,
+    type IPersistedNetworkRecord,
+    type NetworkId,
+} from "@domains/Network";
 import { NODE_API_PROFILES, NodeApiProfile } from "@domains/NodeApiProfile";
 import {
     DEPLOY_ADMISSION_CODES,
@@ -33,7 +38,9 @@ import {
     isIntegerInRange,
     isPrivateKeyValid,
 } from "@utils/validators/primitives";
+import { validateUrl } from "@utils/validators/url";
 import {
+    isNonEmptyString,
     isRecord,
     isSerializedDecimal,
     isSerializedInteger,
@@ -99,6 +106,38 @@ export const isNativeTokenDecimals = (value: unknown): value is number => {
     return (
         typeof value === "number" &&
         isIntegerInRange(value, 0, MAX_NATIVE_TOKEN_DECIMALS)
+    );
+};
+
+const isStoredNetworkUrl = (value: unknown): boolean =>
+    typeof value === "string" && validateUrl(value).isValid;
+
+export const isPersistedNetworkRecord = (
+    value: unknown,
+): value is IPersistedNetworkRecord => {
+    // TODO(next-major): Require non-blank names after migrating legacy records.
+    if (
+        !isRecord(value) ||
+        !isNonEmptyString(value.id) ||
+        typeof value.name !== "string" ||
+        !isRecord(value.config)
+    ) {
+        return false;
+    }
+
+    const config: Record<string, unknown> = value.config;
+
+    return (
+        isNodeApiProfile(config.nodeApiProfile) &&
+        (config.nativeTokenDecimals === undefined ||
+            isNativeTokenDecimals(config.nativeTokenDecimals)) &&
+        (config.shardId === undefined || isNonEmptyString(config.shardId)) &&
+        NETWORK_URL_FIELDS.every((field) => isStoredNetworkUrl(config[field])) &&
+        NETWORK_SERVICE_URL_FIELDS.every((field) => {
+            const url: unknown = config[field];
+
+            return url === undefined || isStoredNetworkUrl(url);
+        })
     );
 };
 
