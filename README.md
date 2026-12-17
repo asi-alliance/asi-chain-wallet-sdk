@@ -834,12 +834,18 @@ Rules:
 - `@deprecated` is for an old API kept next to its replacement;
   `TODO(next-major)` is for behavior inside an API that stays.
 
-Open marker groups as of 2.1.0:
+The following markers are open as of `v2.4.0`.
 
 | Group | Where | Major release change |
 | --- | --- | --- |
 | Legacy HD fingerprints | `LegacyFingerprintService`, `KeyFingerprintService.fromMnemonic`, `WalletUniquenessService`, `WalletManager.persist`, `Wallet.restore`, `Client.openWallet`, `ClientEvent.WALLET_FINGERPRINT_UPGRADED`, `onWalletFingerprintUpgraded` | remove the legacy lookup, the upgrade on open, and the transitional event |
 | Non-positive `autoLockMs` | `Client` constructor, `SigningSession.hold` | validate the policy and throw instead of silently disabling the session; both must change together |
+| Native token precision | `INetworkConfig`, `INetworkRecordInput`, `INetworkContextInput`, `ITransactionReservationInput`, `TransactionReservationFabric` | require `nativeTokenDecimals`, migrate custom networks that lack it, and remove the compatibility input types and fallback |
+| Unknown deploy submission outcome | `DeploySubmissionUnknownError` | use `DEPLOY_SUBMISSION_UNKNOWN` and identify the unknown outcome in the reason |
+| Block response types | `ObserverClient.getBlocks`, `RustNodeApiAdapter.getLatestBlockNumber` | type the response for both profiles and read the Rust DTO through its guard |
+| Rust finalization threshold | `RUST_FAULT_TOLERANCE_THRESHOLD` | remove the deprecated threshold now that the Rust API reports `finalizationState` |
+| Signed deploy data | `SignedResult.data` | replace `any` with `DeployData` |
+| Hidden account metadata | `IWalletMetadata.hiddenAccounts` | make the hidden account list required |
 
 ### Before a Major Release
 
