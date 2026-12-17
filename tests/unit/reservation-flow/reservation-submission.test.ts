@@ -1,3 +1,4 @@
+import { ReadRateLimitError } from "@services/ReadRateLimiter";
 import test from "node:test";
 import assert from "node:assert/strict";
 
@@ -16,8 +17,10 @@ import {
 import { ITransactionReservationsStorageRecord } from "@domains/TransactionReservationsStorageRepository";
 import {
     ApiRequestError,
+    BalanceUnavailableError,
     CustomErrorCode,
     DeploySubmissionRejectedError,
+    DeploySubmissionUnknownError,
     DeployAdmissionRefusedError,
     DeployQueueRefusedError,
     DeployRefusedError,
@@ -29,6 +32,7 @@ import {
 import {
     DEFAULT_PHLO_LIMIT,
     DEFAULT_PHLO_PRICE,
+    DEPLOY_PENDING_EXPIRATION_TIME,
     SUBMISSION_SETTLE_TIMEOUT_MS,
 } from "@config/index";
 import { SignedResult } from "@services/Signer";
@@ -101,6 +105,7 @@ let fakeNode: IFakeNode;
 const createFundedWallet = async (): Promise<IFundedWallet> => {
     const client: Client = await Client.create({
         networksConfig: fakeNode.networksConfig,
+        readRateLimitKey: (url) => url.origin,
         defaultNetwork: FAKE_NETWORK,
         storageOptions: STORAGE_OPTIONS,
     });
@@ -296,6 +301,37 @@ test("a successful submit keeps the reservation live and holds the funds", async
     assert.equal(reservations.length, 1);
     assert.equal(stored.length, 1);
     assert.equal(available, BALANCE - RESERVED);
+
+    await funded.client.close();
+});
+
+test("a pending Rust deploy is deploying and keeps its funds for the deploy lifetime", async () => {
+    console.log("\n=== PENDING RUST DEPLOY KEEPS A LONG RESERVATION ===");
+
+    const funded: IFundedWallet = await createFundedWallet();
+
+    const operation: IReservedOperationResult = await funded.transfer();
+
+    const status: IDeployStatusResult =
+        await new Promise<IDeployStatusResult>((resolve) => {
+            operation.subscribe({ onStatus: resolve });
+        });
+
+    const reservations: ITransactionReservation[] =
+        await funded.client.getReservations(funded.walletId);
+    const stored: ITransactionReservationsStorageRecord[] =
+        await readStoredReservations(funded.signerId);
+    const remainingMs: number =
+        reservations[0].expirationTime - Date.now();
+
+    console.log("    First watched status:", status.status);
+    console.log("    Reservation lifetime left:", remainingMs);
+    console.log("    Stored reservations:", stored.length);
+
+    assert.equal(status.status, DeployStatus.DEPLOYING);
+    assert.equal(reservations.length, 1);
+    assert.equal(stored.length, 1);
+    assert.ok(remainingMs >= DEPLOY_PENDING_EXPIRATION_TIME - 5_000);
 
     await funded.client.close();
 });
@@ -780,4 +816,91 @@ test("only a client-side status counts as a refusal by the server", () => {
     assert.equal(isRejectedByServer(withResponse(503)), false);
     assert.equal(isRejectedByServer(withoutResponse), false);
     assert.equal(isRejectedByServer(new Error("plain")), false);
+});
+
+test("a submit 429 is attempted once and keeps the persisted Rust reservation", async () => {
+    const funded = await createFundedWallet();
+    try {
+        const before = fakeNode.getSubmittedDeploys().length;
+        fakeNode.setSubmitOutcome({ kind: "unavailable", status: 429 });
+
+        await assert.rejects(funded.transfer(), DeploySubmissionUnknownError);
+        assert.equal(fakeNode.getSubmittedDeploys().length, before + 1);
+        assert.equal((await readStoredReservations(funded.signerId)).length, 1);
+        assert.equal((await funded.client.getReservations(funded.walletId)).length, 1);
+    } finally {
+        await funded.client.close();
+    }
+});
+
+for (const resume of ["activate", "reopen"]) {
+    test(`an unsubmitted external reservation holds funds and can resume after ${resume}`, { timeout: 5_000 }, async () => {
+        const funded = await createFundedWallet();
+        const { client, walletId, accountId, signerId } = funded;
+        try {
+            const before = fakeNode.getDeployStatusReadCount();
+            const reservation = await client.addTransactionReservation({
+                walletId,
+                accountId,
+                kind: "deploy",
+                deployId: "external-bridge-lock",
+                gasCost: 0n,
+                pendingAmount: TRANSFER_AMOUNT,
+            }, undefined, { deferMonitoring: true });
+
+            const updated = await client.updateTransactionReservation(reservation.id, {
+                walletId,
+                accountId,
+                kind: "deploy",
+                deployId: "external-bridge-lock",
+                gasCost: 0n,
+                pendingAmount: TRANSFER_AMOUNT,
+            });
+            const timestamp = updated.details.timestamp.getTime();
+            const listed = (await client.getReservations(walletId))[0];
+            for (const exposed of [reservation, updated, listed]) {
+                exposed.networkId = "other-network";
+                exposed.pendingAmount = "0";
+                exposed.details.deployId = "other-deploy";
+                exposed.details.timestamp.setTime(0);
+            }
+            const [actual] = await client.getReservations(walletId);
+            assert.equal(actual.networkId, FAKE_NETWORK);
+            assert.equal(actual.details.deployId, "external-bridge-lock");
+            assert.equal(actual.details.timestamp.getTime(), timestamp);
+            assert.equal((await readStoredReservations(signerId)).length, 1);
+            assert.equal(await client.getAvailableBalance(walletId, accountId), BALANCE - TRANSFER_AMOUNT);
+            assert.equal(fakeNode.getDeployStatusReadCount(), before);
+            fakeNode.setFinalizationStatus({ state: DeployStatus.REJECTED });
+
+            if (resume === "activate") {
+                client.startReservationMonitoring(walletId, reservation.id);
+                client.startReservationMonitoring(walletId, reservation.id);
+            } else {
+                client.closeWallet(walletId);
+                await client.openWallet(signerId, PASSWORD);
+            }
+            await waitUntilNoStoredReservations(signerId);
+            assert.ok(fakeNode.getDeployStatusReadCount() > before);
+        } finally {
+            await client.close();
+        }
+    });
+}
+
+test("available balance forwards the background schedule to the node read", async (t) => {
+    const { client, walletId, accountId } = await createFundedWallet();
+    try {
+        const options = { background: true, schedule: {} };
+        t.mock.method(Math, "random", () => 0.5);
+        const url = fakeNode.networksConfig[FAKE_NETWORK].ReadOnlyURL;
+        await assert.rejects(client.getReadRateLimiter().runRead(url, async () =>
+            new Response(null, { status: 429, headers: { "Retry-After": "10" } })),
+            ReadRateLimitError);
+        await assert.rejects(client.getAvailableBalance(walletId, accountId, options),
+            (error: unknown) => error instanceof BalanceUnavailableError &&
+                error.retryAtMs !== undefined && error.resumeAtMs === error.retryAtMs + 501);
+    } finally {
+        await client.close();
+    }
 });

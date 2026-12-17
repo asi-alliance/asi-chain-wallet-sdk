@@ -3,10 +3,13 @@ import assert from "node:assert/strict";
 
 import { RequirePassword } from "@config/index";
 import Client from "@domains/Client";
+import { WalletOperationCancelledError } from "@domains/CustomError";
 import Wallet from "@domains/Wallet";
 import { NodeApiProfile } from "@domains/NodeApiProfile";
 import { NetworkName, TNetworksConfig } from "@domains/Network";
 import KeysManager from "@services/KeysManager";
+import InsensitiveCacheStorageManager from "@services/InsensitiveCacheStorageManager";
+import StorageManager from "@services/StorageManager";
 
 const PASSWORD = "12345678";
 
@@ -26,12 +29,14 @@ const NETWORKS_CONFIG: TNetworksConfig = {
 const createClient = (
     autoLockMs: number,
     requirePassword?: RequirePassword,
+    withInsensitiveCacheStorage: boolean = false,
 ): Promise<Client> =>
     Client.create({
         networksConfig: NETWORKS_CONFIG,
         defaultNetwork: NETWORK_NAME,
         storageOptions: STORAGE_OPTIONS,
         security: { autoLockMs, requirePassword },
+        flags: { withInsensitiveCacheStorage },
     });
 
 const createWallet = (client: Client): Promise<Wallet> =>
@@ -93,4 +98,55 @@ test("a zero autoLockMs overrides an explicit once-per-session password policy",
 
     await client.clearPersistence();
     await client.close();
+});
+
+test("unhide should not repopulate the insensitive cache during clearPersistence", async (t) => {
+    const client: Client = await createClient(0, undefined, true);
+
+    t.after(() => client.close());
+
+    const wallet: Wallet = await client.createHDWallet(
+        { mnemonic: client.generateMnemonic(), accountName: "Main" },
+        PASSWORD,
+    );
+
+    const walletId: string = wallet.getId();
+    const { accountId } = await client.deriveAccount(
+        walletId,
+        "Account 1",
+        PASSWORD,
+    );
+
+    await client.hideAccount(walletId, accountId);
+
+    let releaseWrite!: () => void;
+
+    const pendingWrite: Promise<void> = new Promise<void>((resolve) => {
+        releaseWrite = resolve;
+    });
+
+    const updateAccount = StorageManager.updateAccount;
+    const write = t.mock.method(
+        StorageManager,
+        "updateAccount",
+        async (...args: Parameters<typeof updateAccount>) => {
+            await pendingWrite;
+            await updateAccount(...args);
+        },
+    );
+    const saveCache = t.mock.method(InsensitiveCacheStorageManager, "save");
+
+    const unhiding: Promise<void> = assert.rejects(
+        client.unhideAccount(walletId, accountId),
+        WalletOperationCancelledError,
+    );
+    const clearing: Promise<void> = client.clearPersistence();
+
+    releaseWrite();
+
+    await Promise.all([clearing, unhiding]);
+
+    assert.equal(write.mock.callCount(), 1);
+    assert.equal(saveCache.mock.callCount(), 0);
+    assert.deepEqual(await client.getInsensitiveAccountsData(), []);
 });

@@ -24,12 +24,24 @@ Runtime defaults used across the SDK.
   read fails). Deploys are signed with the node minimum by default, see
   `NetworkSession` in `DOMAINS.md`.
 - `DEFAULT_NODE_STORAGE_DIR: string` — default `node-persist` directory (`./storage`).
+- `PERSISTED_STORAGE_DUMP_TYPE: string` and `PERSISTED_STORAGE_DUMP_VERSION: number`
+  identify encrypted storage dumps (`asi-wallet-storage-dump`, version `1`). The
+  dump format version is separate from the storage schema version. See
+  [Persisted storage backups](SERVICES.md#persisted-storage-backups).
 - `GasFee: { MIN: 170000n; MAX: 250000n }` — gas fee bounds (`bigint`). `MAX` is
   the transfer gas reserve on the `scala` profile; on `rust` a transfer reserves
   its signed budget, `phloLimit * phloPrice` (see `NodeApiAdapter` in
   `DOMAINS.md`).
-- `DEPLOY_STATUS_POLLING_TIMEOUT: number` — reservation deploy watch timeout (3 min).
-- `RESERVATION_EXPIRATION_TIME: number` — reservation TTL (5 min).
+- `DEPLOY_STATUS_POLLING_TIMEOUT: number` — deploy watch timeout (3 min). A
+  `TransactionReservationsManager` watch on the `rust` profile uses the
+  reservation's remaining lifetime instead, so a queued deploy keeps being
+  watched (see `SERVICES.md`).
+- `RESERVATION_EXPIRATION_TIME: number` — reservation TTL on the `scala` profile
+  (5 min).
+- `DEPLOY_PENDING_EXPIRATION_TIME: number` — reservation TTL on the `rust`
+  profile (45 min), because an accepted deploy can wait in the node's deploy
+  queue for longer than the fixed watch timeout and reservation TTL (see
+  `SERVICES.md`).
 - `DEPLOY_VERDICT_REQUEST_TIMEOUT: number` — the longest a validator verdict
   request may take (2s); a client configured with a shorter timeout keeps its
   own (see `ValidatorClient` in `DOMAINS.md`).

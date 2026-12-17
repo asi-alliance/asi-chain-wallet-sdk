@@ -192,7 +192,7 @@ useNativeAsset(currentNetwork: INetworkRecord | null): Asset
 
 Returns the native asset of the current network, `getNativeAsset(config)` from
 the SDK, so amounts are formatted and parsed with that network's
-`nativeTokenDecimals` (8 on DevNet, 18 on Dev and TestNet). Before a network is
+`nativeTokenDecimals` (8 on DevNet, 18 on Dev and Testnet). Before a network is
 known it returns `DEFAULT_ASSET`. Memoized on the network record, which is a new
 object on every `NETWORKS_CHANGED` event, so a precision change of the current
 network reaches every page. `AccountCard`, `DeployPage`, `TxHistoryPage`, and
@@ -235,9 +235,9 @@ of silently swallowed, and `security.autoLockMs` comes from
 ### networksConfig.ts
 
 Builds `NETWORKS_CONFIG: TNetworksConfig` from `import.meta.env` (`DevNet`, `Dev`,
-`AlexanderNet`, `TestNet`, plus an empty `MainNet` placeholder) and exposes
+`AlexanderNet`, `Testnet`, plus an empty `MainNet` placeholder) and exposes
 `DEFAULT_NETWORK` (default `"DevNet"`; set `VITE_DEFAULT_NETWORK` to `Dev` or
-`TestNet` to start on a Rust network).
+`Testnet` to start on a Rust network).
 
 `nodeApiProfile` is read from env per network rather than hardcoded, the same way
 `DEFAULT_NETWORK` already was:
@@ -251,7 +251,7 @@ Env keys: `VITE_DEVNET_NODE_API_PROFILE=scala`, `VITE_DEV_NODE_API_PROFILE=rust`
 `VITE_MAINNET_NODE_API_PROFILE`. New keys must also be declared in
 `playground/src/vite-env.d.ts`.
 
-TestNet endpoints come from env too (`VITE_TESTNET_VALIDATOR_URL`,
+Testnet endpoints come from env too (`VITE_TESTNET_VALIDATOR_URL`,
 `VITE_TESTNET_READONLY_URL`, `VITE_TESTNET_INDEXER_URL`), like the other
 networks.
 
@@ -272,7 +272,7 @@ Env keys: `VITE_DEVNET_NATIVE_TOKEN_DECIMALS`, `VITE_DEV_NATIVE_TOKEN_DECIMALS`,
 `VITE_MAINNET_NATIVE_TOKEN_DECIMALS`. A missing or blank key leaves the field
 unset, so the SDK applies 8; any other value is passed to the SDK as a number,
 and an invalid one (`19`, `1.5`, text) makes `Client.create` throw at startup
-rather than run with a wrong precision. Dev and TestNet run with 18 decimals,
+rather than run with a wrong precision. Dev and Testnet run with 18 decimals,
 DevNet with 8.
 
 For validators that omit `shardId` in `/api/status`, set a built-in network's
@@ -290,7 +290,7 @@ boot. An application that would rather refuse an unknown profile should throw in
 its own wrapper instead — the SDK still rejects an invalid value it is given
 directly.
 
-`DevNet` runs the legacy Scala node, `Dev` and `TestNet` the Rust node with the
+`DevNet` runs the legacy Scala node, `Dev` and `Testnet` the Rust node with the
 #881 API (profile `rust`). `AlexanderNet` is configured only through its env
 keys and is not a target of the SDK.
 
@@ -315,7 +315,7 @@ surfaces use, so the unit comes from `asset.getName()` rather than a hardcoded
 `"ASI"`.
 
 `formatTransactionAmount` renders a history amount, which the SDK passes on as
-the indexer returned it (the TestNet indexer sends 77 fractional digits). It
+the indexer returned it (the Testnet indexer sends 77 fractional digits). It
 converts exactly with the SDK (`fromAtomicAmount(toExactAtomicAmount(amount,
 decimals), decimals)`), which drops trailing zeros; a missing amount renders as
 `-`, and a value the conversion rejects (malformed, or with a nonzero digit
@@ -393,7 +393,7 @@ loader.
 ## Routing (`playground/src/router`)
 
 - `paths.ts` — `PATHS` (`/wallets`, `/tx-history`, `/networks`, `/deploy`,
-  `/deploy-utils`, `/reservations`, default `/wallets`).
+  `/deploy-utils`, `/reservations`, `/storage`, default `/wallets`).
 - `routes.ts` — `PAGE_ROUTES` mapping each path to a label and page component.
 - `index.tsx` — `ApplicationNavigation` (NavLinks) and `PersistentPageRoutes`,
   which keep every page mounted and toggle visibility with `hidden` so page state
@@ -430,19 +430,18 @@ The page matches metadata to open wallets through a
 `walletsMetadata` is keyed by `signerId` while the in-memory wallets are keyed by
 `walletId`.
 
-Account removal is offered only when the SDK would actually allow it:
-`canRemoveAccount` requires an HD wallet with more than one account, and
-`AccountCard`'s `onRemove` prop is optional, so the delete control is not
-rendered at all otherwise. This mirrors the `@OnlyHDWallet` and
-`LastAccountRemovalError` guards rather than letting the user click into an
-error.
+The Hide action is available on visible non-root HD accounts when the wallet
+has more than one visible account. The separate hidden list offers Unhide for
+each entry. Closed wallets show the visible and hidden account counts from
+wallet metadata. The SDK still checks visibility and concurrent operations
+when a user clicks Hide or Unhide.
 
 `helpers.ts` builds `WalletPageHandlers`: `createPk`, `importPk`, `createHd`,
 `importHd`, `importKeyfile`, `openWallet`, `closeWallet`, `lockWallet`,
 `unlockWallet`, `deriveAccount`, `exportWalletKeyfile`, `removeWallet`,
-`renameAccount`, `removeAccount`. These open the relevant modals and call the
-matching `useSdk` methods through `withLoader`. Every failure path reports
-through `toErrorText`, so an alert carries the SDK error code, and
+`renameAccount`, `hideAccount`, `unhideAccount`. These open the relevant modals
+and call the matching `useSdk` methods through `withLoader`. Every failure path
+reports through `toErrorText`, so an alert carries the SDK error code, and
 `renameAccount` runs the prompted name through `toAccountNameError` before
 calling the SDK — the same `validateAccountName` rule, applied before a round
 trip.
@@ -460,9 +459,20 @@ The preview-then-select flow for wallet keyfile import, registered as
 The user picks a file and enters its password; the modal calls
 `previewWalletKeyfileImport` and renders the result: the wallet type, whether the
 secret already belongs to a stored wallet, and the per-account list with each
-entry marked `new` or `already-imported`. Only the new accounts are selectable,
+entry marked `new` or `already-imported`. Hidden accounts appear separately
+and retain their visibility when imported. Only the new accounts are selectable,
 so a selection cannot be built that the SDK would reject as a duplicate. It
 submits `IKeyfileImportPayload` with the chosen `accountIndexes`.
+
+### StoragePage (`pages/StoragePage/index.tsx`)
+
+The Storage route exports an encrypted JSON backup of the SDK's persisted tables
+and restores it into empty storage. It remains available when the SDK client
+fails to start. Export uses `ExportPersistedStorageService` with the backup
+password, and import takes the JSON file and that same password. While import is
+running, the rest of the playground is disabled. A successful import reloads the
+page so the client starts on restored data. The page also offers a separate
+clear action, with confirmation, through `StorageBootstrap.clear`.
 
 ### TxHistoryPage (`pages/TxHistoryPage/index.tsx`)
 
@@ -560,8 +570,9 @@ The deploy calls that sit outside the reserve-and-submit flow, in three panels:
   capped by the node maximum when one is available.
 - **Watch a deploy by id** — `sdk.watchDeploy` with a configurable interval and
   timeout, appending every `IDeployStatusResult` to a status log. It polls the
-  node of the current network and needs no wallet, so any deploy id works,
-  including one produced elsewhere.
+  network selected when the watch starts and needs no wallet. On Rust, it joins
+  any active monitor for the same deploy on that connection, including a
+  reservation watch.
 - **Exploratory deploy** — `sdk.exploreDeploy`, read-only, no unlock or password.
 
 Deploy ids are validated as signatures: hex only while typing
@@ -623,7 +634,7 @@ Represents one SDK `Account`. Shows name, address, available balance (via
 `TransferModal`, then runs `sdk.transfer` through `useSecureAction` — a confirm
 when a session is active, otherwise a `PasswordModal` — and shows
 `TransferCompletedModal`), Reload balance, Rename, Copy address, and Export
-(downloads the encrypted keyfile from `sdk.getExportedAccountData`).
+(downloads the public account descriptor from `sdk.getExportedAccountData`).
 
 The transfer itself runs inside `withLoader`, so the loader stays up until the
 reservation exists and the balance has been re-read, and the subscription to the
@@ -641,7 +652,7 @@ interface IAccountCardProps {
     walletId: string;
     account: Account;
     onRename: () => void;
-    onRemove: () => void;
+    onHide?: () => void;
 }
 ```
 

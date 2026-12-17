@@ -5,6 +5,7 @@ import Client, { TTransactionReservationRequest } from "@domains/Client";
 import Wallet from "@domains/Wallet";
 import Account from "@domains/Account";
 import StorageManager from "@services/StorageManager";
+import StorageAccessGuard from "@services/StorageAccessGuard";
 import TransactionReservationsManager from "@services/TransactionReservationsManager";
 import ReservationAdapter from "@domains/ReservationAdapter";
 import { ITransactionReservation } from "@domains/Transaction";
@@ -16,7 +17,10 @@ import {
     DomainClosedError,
     OperationsSuspendedError,
 } from "@domains/CustomError";
-import { NATIVE_TOKEN_DECIMALS_AMOUNT } from "@config/index";
+import {
+    DEPLOY_STATUS_POLLING_TIMEOUT,
+    NATIVE_TOKEN_DECIMALS_AMOUNT,
+} from "@config/index";
 import {
     FAKE_NETWORK,
     IFakeNode,
@@ -427,6 +431,61 @@ test("onReleased reports a verdict release after the reservation leaves the stor
     await client.close();
 });
 
+test("background release waits for exclusive storage access", async (t) => {
+    const client: Client = await createClient();
+    const networkId: NetworkId = client.getNetworks()[0].id;
+    const deletion = t.mock.method(
+        StorageManager,
+        "deleteTransactionReservation",
+    );
+    const transfer: IHeldStep = createHeldStep();
+    const transferring: Promise<void> = StorageAccessGuard.runExclusive(
+        transfer.wait,
+    );
+
+    await transfer.reached;
+
+    let markVerdict!: () => void;
+    const verdict: Promise<void> = new Promise((resolve) => {
+        markVerdict = resolve;
+    });
+
+    let markReleased!: () => void;
+    const released: Promise<void> = new Promise((resolve) => {
+        markReleased = resolve;
+    });
+
+    fakeNode.setFinalizationStatus({ state: DeployStatus.REJECTED });
+
+    const adapter: ReservationAdapter = new ReservationAdapter(
+        [createReservation(VERDICT_RESERVATION_ID, networkId)],
+        {
+            watchCallbacks: { onVerdict: markVerdict },
+            onReleased: markReleased,
+            watchOptions: { intervalMs: WATCH_INTERVAL_MS },
+        },
+    );
+
+    try {
+        await verdict;
+
+        assert.equal(adapter.getReservations().length, 1);
+        assert.equal(deletion.mock.callCount(), 0);
+
+        transfer.release();
+        await transferring;
+        await released;
+
+        assert.equal(adapter.getReservations().length, 0);
+        assert.equal(deletion.mock.callCount(), 1);
+    } finally {
+        transfer.release();
+        await transferring;
+        adapter.dispose();
+        await client.close();
+    }
+});
+
 test("a rejecting async onReleased is reported instead of being lost", async (t) => {
     console.log("\n=== ASYNC ON RELEASED FAILURE IS REPORTED ===");
 
@@ -566,6 +625,63 @@ test("a watch timeout keeps the reservation and does not call onReleased", async
     assert.notEqual(manager.get(TIMEOUT_RESERVATION_ID), null);
 
     manager.close();
+
+    await client.close();
+});
+
+test("a pending Rust deploy keeps its watch past the fixed polling timeout", async (t) => {
+    console.log("\n=== PENDING RUST DEPLOY KEEPS THE WATCH ===");
+
+    const client: Client = await createClient();
+    const networkId: NetworkId = client.getNetworks()[0].id;
+    const events: string[] = [];
+    const longIntervalMs: number = 2 ** 31 - 1;
+
+    let markStatusSeen!: () => void;
+
+    const statusSeen: Promise<void> = new Promise<void>((resolve) => {
+        markStatusSeen = resolve;
+    });
+
+    t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+
+    const manager: TransactionReservationsManager =
+        new TransactionReservationsManager(
+            [createReservation(TIMEOUT_RESERVATION_ID, networkId)],
+            {
+                onFailed: (
+                    _reservation: ITransactionReservation,
+                    error: Error,
+                ) => {
+                    events.push(`onFailed:${error.constructor.name}`);
+                },
+                onExpired: () => {
+                    events.push("onExpired");
+                },
+                watchCallbacks: {
+                    onStatus: () => markStatusSeen(),
+                },
+                watchOptions: { intervalMs: longIntervalMs },
+            },
+        );
+
+    await statusSeen;
+
+    t.mock.timers.tick(DEPLOY_STATUS_POLLING_TIMEOUT + 1_000);
+
+    await nextTurn();
+
+    console.log("    Events:", events);
+    console.log(
+        "    Tracked after the fixed polling timeout:",
+        manager.get(TIMEOUT_RESERVATION_ID) !== null,
+    );
+
+    assert.deepEqual(events, []);
+    assert.notEqual(manager.get(TIMEOUT_RESERVATION_ID), null);
+
+    manager.close();
+    t.mock.timers.reset();
 
     await client.close();
 });

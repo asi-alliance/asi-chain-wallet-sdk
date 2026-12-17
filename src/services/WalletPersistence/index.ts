@@ -1,5 +1,5 @@
 import type Account from "@domains/Account";
-import type { TCreateAccountPayload } from "@domains/Account";
+import type { TImportAccountPayload } from "@domains/Account";
 import type SecretsProvider from "@domains/SecretsProvider";
 import { WalletAction } from "@domains/CustomError";
 import AccountsService from "@services/Accounts";
@@ -35,7 +35,7 @@ export default class WalletPersistenceService {
 
     public static async createAccounts(
         signerId: string,
-        accounts: TCreateAccountPayload[],
+        accounts: TImportAccountPayload[],
         secretProvider: SecretsProvider,
     ): Promise<Account[]> {
         const createdAccounts: Account[] = await AccountsService.createAccounts(

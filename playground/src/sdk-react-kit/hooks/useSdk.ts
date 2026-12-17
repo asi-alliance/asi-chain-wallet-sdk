@@ -45,6 +45,7 @@ export interface ICreatePkWalletInput {
 
 const useSdk = () => {
     const [client, setClient] = useState<Client | null>(null);
+    const [initError, setInitError] = useState<unknown>(null);
     const [walletsMetadata, setWalletsMetadata] = useState<IWalletMetadata[]>(
         [],
     );
@@ -88,7 +89,19 @@ const useSdk = () => {
         let disposed = false;
 
         const initialize = async (): Promise<void> => {
-            const createdClient = await init();
+            let createdClient: Client;
+
+            try {
+                createdClient = await init();
+            } catch (error) {
+                console.error(error);
+
+                if (!disposed) {
+                    setInitError(error);
+                }
+
+                return;
+            }
 
             if (disposed) {
                 await createdClient.close();
@@ -345,9 +358,18 @@ const useSdk = () => {
         [requireClient, refresh],
     );
 
-    const removeAccount = useCallback(
+    const hideAccount = useCallback(
         async (walletId: string, accountId: string): Promise<void> => {
-            await requireClient().removeAccount(walletId, accountId);
+            await requireClient().hideAccount(walletId, accountId);
+
+            await refresh();
+        },
+        [requireClient, refresh],
+    );
+
+    const unhideAccount = useCallback(
+        async (walletId: string, accountId: string): Promise<void> => {
+            await requireClient().unhideAccount(walletId, accountId);
 
             await refresh();
         },
@@ -589,6 +611,7 @@ const useSdk = () => {
     return {
         client,
         isReady: client !== null,
+        initError,
         walletsMetadata,
         openWallets,
         reservationsByWallet,
@@ -611,7 +634,8 @@ const useSdk = () => {
         removeWallet,
         deriveAccount,
         renameAccount,
-        removeAccount,
+        hideAccount,
+        unhideAccount,
         transfer,
         deploy,
         signDeploy,

@@ -1,3 +1,5 @@
+import type ReadRateLimiter from "@services/ReadRateLimiter";
+import type { IReadOptions, ReadRateLimitKey } from "@services/ReadRateLimiter";
 import {
     DEFAULT_AUTO_LOCK_MS,
     RequirePassword,
@@ -20,7 +22,7 @@ import ApiServiceRegistry from "@domains/ApiServiceRegistry";
 import {
     IDeployWatchCallbacks,
     IDeployWatchHandle,
-    IDeployWatchOptions,
+    IClientDeployWatchOptions,
 } from "@services/DeployStatusPoller";
 import Wallet, { Address } from "@domains/Wallet";
 import Account from "@domains/Account";
@@ -69,6 +71,7 @@ import { IInsensitiveCacheRecord } from "@domains/InsensitiveCacheStorageReposit
 import {
     EnsureActive,
     EnsureWithInsensitiveCacheStorage,
+    SharedStorageAccess,
     TrackOperation,
 } from "@utils/decorators";
 import { getNativeAsset } from "@domains/Asset";
@@ -175,6 +178,7 @@ export interface ICreateClientFlags {
 
 export interface ICreateClientOptions {
     networksConfig: TNetworksConfig;
+    readRateLimitKey?: ReadRateLimitKey;
     defaultNetwork?: NetworkName;
     storageOptions?: IStorageFabricOptions;
     eventDispatcher?: IClientEventDispatcher;
@@ -193,6 +197,9 @@ interface IClientOptions {
 }
 
 export default class Client extends ClosableDomain {
+    private static closingRuntime?: Promise<void>;
+    private static runtimeUsers = 0;
+    private readonly deployWatches = new Set<IDeployWatchHandle>();
     private readonly walletManager: WalletManager;
     private readonly reservationAdapterManager: ReservationAdapterManager;
     private readonly eventBus: ClientEventBus;
@@ -235,9 +242,25 @@ export default class Client extends ClosableDomain {
         }
     }
 
-    public static async create({
+    public static async create(options: ICreateClientOptions): Promise<Client> {
+        while (Client.closingRuntime) {
+            await Client.closingRuntime;
+        }
+
+        Client.runtimeUsers++;
+        try {
+            return await Client.createWithStorage(options);
+        } catch (error) {
+            Client.releaseRuntime();
+            throw error;
+        }
+    }
+
+    @SharedStorageAccess
+    private static async createWithStorage({
         networksConfig,
         defaultNetwork,
+        readRateLimitKey,
         storageOptions,
         eventDispatcher,
         onListenerError,
@@ -249,7 +272,7 @@ export default class Client extends ClosableDomain {
             withInsensitiveCacheStorage: flags?.withInsensitiveCacheStorage,
         });
 
-        await NetworkManager.initialize(networksConfig, defaultNetwork);
+        await NetworkManager.initialize(networksConfig, defaultNetwork, readRateLimitKey);
         ApiServiceRegistry.getInstance();
 
         return new Client({
@@ -306,6 +329,7 @@ export default class Client extends ClosableDomain {
     }
 
     @EnsureActive
+    @SharedStorageAccess
     public async clearPersistence(): Promise<void> {
         await this.lifecycleGuard.runExclusive(async () => {
             await this.resetAndDrainRuntimeState();
@@ -317,15 +341,47 @@ export default class Client extends ClosableDomain {
         this.emitWalletsChanged();
     }
 
+    private static releaseRuntime(): void {
+        Client.runtimeUsers--;
+        const manager = ApiClientManager.getInstance();
+        if (Client.runtimeUsers || !manager.isReady()) {
+            return;
+        }
+
+        try {
+            StorageManager.close();
+            InsensitiveCacheStorageManager.close();
+            StorageBootstrap.close();
+        } finally {
+            manager.close();
+        }
+    }
+
     protected async onClose(): Promise<void> {
-        this.eventBus.clear();
-
-        await this.resetAndDrainRuntimeState();
-
-        StorageManager.close();
-        InsensitiveCacheStorageManager.close();
-        StorageBootstrap.close();
-        ApiClientManager.getInstance().close();
+        let signalClosed!: () => void;
+        const closing = new Promise<void>((resolve) => {
+            signalClosed = resolve;
+        });
+        const previous = Client.closingRuntime;
+        Client.closingRuntime = closing;
+        try {
+            this.eventBus.clear();
+            for (const watch of this.deployWatches) {
+                watch.cancel();
+            }
+            this.deployWatches.clear();
+            await this.resetAndDrainRuntimeState();
+        } finally {
+            await previous;
+            try {
+                Client.releaseRuntime();
+            } finally {
+                if (Client.closingRuntime === closing) {
+                    Client.closingRuntime = undefined;
+                }
+                signalClosed();
+            }
+        }
     }
 
     public generateMnemonic(
@@ -338,16 +394,24 @@ export default class Client extends ClosableDomain {
         return KeysManager.generateKeyPair().privateKey;
     }
 
-    private cacheInsensitiveAccountsData(accounts: Account[]): void {
+    private async cacheInsensitiveAccountsData(
+        accounts: Account[],
+    ): Promise<void> {
         if (!this.flags?.withInsensitiveCacheStorage) {
             return;
         }
 
-        for (const account of accounts) {
-            InsensitiveCacheStorageManager.save(
-                InsensitiveCacheStorageSerializer.serialize(account),
-            );
-        }
+        await Promise.all(
+            accounts.map(async (account: Account) => {
+                try {
+                    await InsensitiveCacheStorageManager.save(
+                        InsensitiveCacheStorageSerializer.serialize(account),
+                    );
+                } catch {
+                    InsensitiveCacheStorageManager.reportUpdateFailure();
+                }
+            }),
+        );
     }
 
     private discardWallet(wallet: Wallet): void {
@@ -365,6 +429,7 @@ export default class Client extends ClosableDomain {
     }
 
     @EnsureActive
+    @SharedStorageAccess
     public async createHDWallet(
         { mnemonic, accountName, index }: ICreateHDWalletPayload,
         password: string,
@@ -398,12 +463,13 @@ export default class Client extends ClosableDomain {
 
         this.emitWalletsChanged();
 
-        this.cacheInsensitiveAccountsData(wallet.getAccounts());
+        await this.cacheInsensitiveAccountsData(wallet.getAccounts());
 
         return wallet;
     }
 
     @EnsureActive
+    @SharedStorageAccess
     public async createPrivateKeyWallet(
         { privateKey, accountName }: ICreatePrivateKeyWalletPayload,
         password: string,
@@ -434,12 +500,13 @@ export default class Client extends ClosableDomain {
 
         this.emitWalletsChanged();
 
-        this.cacheInsensitiveAccountsData(wallet.getAccounts());
+        await this.cacheInsensitiveAccountsData(wallet.getAccounts());
 
         return wallet;
     }
 
     @EnsureActive
+    @SharedStorageAccess
     public async removeWallet(walletId: string): Promise<Wallet> {
         const removedWallet: Wallet = await this.lifecycleGuard.runExclusive(
             async () => {
@@ -458,9 +525,9 @@ export default class Client extends ClosableDomain {
         );
 
         if (this.flags?.withInsensitiveCacheStorage) {
-            InsensitiveCacheStorageManager.deleteAll(
+            await InsensitiveCacheStorageManager.deleteAll(
                 Array.from(removedWallet.getAccountsMap().keys()),
-            );
+            ).catch(InsensitiveCacheStorageManager.reportUpdateFailure);
         }
 
         this.emitWalletsChanged();
@@ -495,6 +562,7 @@ export default class Client extends ClosableDomain {
     }
 
     @EnsureActive
+    @SharedStorageAccess
     public async openWallet(
         signerId: string,
         password: string,
@@ -595,6 +663,7 @@ export default class Client extends ClosableDomain {
     }
 
     @EnsureActive
+    @SharedStorageAccess
     public async deriveAccount(
         walletId: string,
         accountName: string,
@@ -614,12 +683,14 @@ export default class Client extends ClosableDomain {
 
         this.emitAccountsChanged(walletId);
 
-        this.cacheInsensitiveAccountsData([createdAccountData.account]);
+        await this.cacheInsensitiveAccountsData([createdAccountData.account]);
 
         return createdAccountData;
     }
 
+    /** @deprecated Use {@link Client.hideAccount} instead. */
     @EnsureActive
+    @SharedStorageAccess
     public async removeAccount(
         walletId: string,
         accountId: string,
@@ -630,7 +701,9 @@ export default class Client extends ClosableDomain {
         );
 
         if (this.flags?.withInsensitiveCacheStorage) {
-            InsensitiveCacheStorageManager.delete(removedAccount.getId());
+            await InsensitiveCacheStorageManager.delete(
+                removedAccount.getId(),
+            ).catch(InsensitiveCacheStorageManager.reportUpdateFailure);
         }
 
         this.emitAccountsChanged(walletId);
@@ -639,6 +712,83 @@ export default class Client extends ClosableDomain {
     }
 
     @EnsureActive
+    @SharedStorageAccess
+    public async hideAccount(
+        walletId: string,
+        accountId: string,
+    ): Promise<Account> {
+        return this.updateAccountVisibility(walletId, accountId, true);
+    }
+
+    @EnsureActive
+    @SharedStorageAccess
+    public async unhideAccount(
+        walletId: string,
+        accountId: string,
+    ): Promise<Account> {
+        return this.updateAccountVisibility(walletId, accountId, false);
+    }
+
+    private async updateAccountVisibility(
+        walletId: string,
+        accountId: string,
+        hidden: boolean,
+    ): Promise<Account> {
+        const wallet: Wallet = this.getOpenWallet(walletId);
+
+        const account: Account = await this.lifecycleGuard.runAccountsUpdate(
+            wallet.getSigner().getId(),
+            async () => {
+                const updatedAccount: Account = hidden
+                    ? await this.walletManager.hideAccount(walletId, accountId)
+                    : await this.walletManager.unhideAccount(walletId, accountId);
+
+                if (
+                    this.walletManager.get(walletId) !== wallet ||
+                    !this.flags?.withInsensitiveCacheStorage
+                ) {
+                    return updatedAccount;
+                }
+
+                try {
+                    await this.updateAccountVisibilityCache(
+                        updatedAccount,
+                        hidden,
+                    );
+                } catch (error: unknown) {
+                    if (this.walletManager.get(walletId) === wallet) {
+                        this.emitAccountsChanged(walletId);
+                    }
+
+                    throw error;
+                }
+
+                return updatedAccount;
+            },
+        );
+
+        this.emitAccountsChanged(walletId);
+
+        return account;
+    }
+
+    private async updateAccountVisibilityCache(
+        account: Account,
+        hidden: boolean,
+    ): Promise<void> {
+        if (hidden) {
+            await InsensitiveCacheStorageManager.delete(account.getId());
+
+            return;
+        }
+
+        await InsensitiveCacheStorageManager.save(
+            InsensitiveCacheStorageSerializer.serialize(account),
+        );
+    }
+
+    @EnsureActive
+    @SharedStorageAccess
     public async renameAccount(
         walletId: string,
         accountId: string,
@@ -700,6 +850,7 @@ export default class Client extends ClosableDomain {
     }
 
     @EnsureActive
+    @SharedStorageAccess
     public async importWalletKeyfile(
         source: unknown,
         password: string,
@@ -725,12 +876,13 @@ export default class Client extends ClosableDomain {
         );
 
         this.emitWalletsChanged();
-        this.cacheInsensitiveAccountsData(wallet.getAccounts());
+        await this.cacheInsensitiveAccountsData(wallet.getAccounts());
 
         return wallet;
     }
 
     @EnsureActive
+    @SharedStorageAccess
     public async importKeyfileAccounts(
         source: unknown,
         password: string,
@@ -767,7 +919,9 @@ export default class Client extends ClosableDomain {
             this.emitWalletsChanged();
         }
 
-        this.cacheInsensitiveAccountsData(accounts);
+        await this.cacheInsensitiveAccountsData(
+            accounts.filter((account: Account) => !account.isHidden()),
+        );
 
         return {
             signerId,
@@ -822,11 +976,12 @@ export default class Client extends ClosableDomain {
     }
 
     @EnsureActive
-    public async getBalance(address: Address): Promise<bigint> {
+    public async getBalance(address: Address, options?: IReadOptions): Promise<bigint> {
         const balance =
             await ApiServiceRegistry.getInstance().assets.getBalance(
                 address,
                 getNativeAsset(this.getCurrentNetwork().config),
+                options,
             );
 
         return balance.amount;
@@ -836,6 +991,7 @@ export default class Client extends ClosableDomain {
     public async getAvailableBalance(
         walletId: string,
         accountId: string,
+        options?: IReadOptions,
     ): Promise<bigint> {
         const account: Account = this.getAccount(walletId, accountId);
 
@@ -848,7 +1004,7 @@ export default class Client extends ClosableDomain {
             );
         }
 
-        const balance = await reservationAdapter.getBalance(account);
+        const balance = await reservationAdapter.getBalance(account, options);
 
         return balance.amount;
     }
@@ -871,9 +1027,11 @@ export default class Client extends ClosableDomain {
 
     @EnsureActive
     @TrackOperation
+    @SharedStorageAccess
     public addTransactionReservation(
         request: TTransactionReservationRequest,
         password?: string,
+        { deferMonitoring = false }: { deferMonitoring?: boolean } = {},
     ): Promise<ITransactionReservation> {
         return ApiClientManager.getInstance().runNetworkOperation(
             async () => {
@@ -909,6 +1067,7 @@ export default class Client extends ClosableDomain {
                         wallet,
                         payload,
                         passwordProvider,
+                        deferMonitoring,
                     );
 
                 return reservation;
@@ -917,8 +1076,15 @@ export default class Client extends ClosableDomain {
         );
     }
 
+    /** Start observing an external reservation after its first submission attempt. */
+    @EnsureActive
+    public startReservationMonitoring(walletId: string, reservationId: string): void {
+        this.reservationAdapterManager.get(walletId)?.startMonitoring(reservationId);
+    }
+
     @EnsureActive
     @TrackOperation
+    @SharedStorageAccess
     public updateTransactionReservation(
         reservationId: ITransactionReservation["id"],
         request: TTransactionReservationRequest,
@@ -969,6 +1135,7 @@ export default class Client extends ClosableDomain {
 
     @EnsureActive
     @TrackOperation
+    @SharedStorageAccess
     public removeTransactionReservation(
         walletId: string,
         reservationId: ITransactionReservation["id"],
@@ -1047,6 +1214,7 @@ export default class Client extends ClosableDomain {
 
     @EnsureActive
     @TrackOperation
+    @SharedStorageAccess
     public transfer(
         { walletId, accountId, to, amount, shardId }: ITransferRequest,
         password?: string,
@@ -1089,6 +1257,7 @@ export default class Client extends ClosableDomain {
 
     @EnsureActive
     @TrackOperation
+    @SharedStorageAccess
     public deploy(
         {
             walletId,
@@ -1166,9 +1335,10 @@ export default class Client extends ClosableDomain {
     }
 
     @EnsureActive
-    public exploreDeploy(rholang: string): Promise<unknown> {
+    public exploreDeploy(rholang: string, options?: IReadOptions): Promise<unknown> {
         return ApiServiceRegistry.getInstance().deploy.exploreDeployData(
             rholang,
+            options,
         );
     }
 
@@ -1176,13 +1346,37 @@ export default class Client extends ClosableDomain {
     public watchDeploy(
         deployId: string,
         callbacks?: IDeployWatchCallbacks,
-        options?: IDeployWatchOptions,
+        options?: IClientDeployWatchOptions,
     ): IDeployWatchHandle {
-        return ApiServiceRegistry.getInstance().poller.watch(
+        const manager = ApiClientManager.getInstance();
+        const handle = manager.watchDeploy(
+            manager.createNetworkContext(options?.networkId),
             deployId,
             callbacks,
             options,
         );
+
+        if (!this.isActive()) {
+            handle.cancel();
+            return handle;
+        }
+
+        this.deployWatches.add(handle);
+        const detach = () => this.deployWatches.delete(handle);
+        void handle.done.then(detach, detach);
+
+        return {
+            done: handle.done,
+            cancel: () => {
+                detach();
+                handle.cancel();
+            },
+        };
+    }
+
+    @EnsureActive
+    public getReadRateLimiter(): ReadRateLimiter {
+        return ApiClientManager.getInstance().readRateLimiter;
     }
 
     public toDisplayAmount(atomicAmount: bigint): string {
@@ -1242,6 +1436,10 @@ export default class Client extends ClosableDomain {
         return this.getOpenWallet(walletId).getAccount(accountId);
     }
 
+    public getHiddenAccounts(walletId: Wallet["id"]): Account[] {
+        return this.getOpenWallet(walletId).getHiddenAccounts();
+    }
+
     public getNetworks(): INetworkRecord[] {
         return ApiClientManager.getInstance().getNetworks();
     }
@@ -1264,6 +1462,7 @@ export default class Client extends ClosableDomain {
     }
 
     @EnsureActive
+    @SharedStorageAccess
     public async addNetwork(
         name: NetworkName,
         config: INetworkConfig,
@@ -1285,6 +1484,7 @@ export default class Client extends ClosableDomain {
     }
 
     @EnsureActive
+    @SharedStorageAccess
     public async updateNetwork(
         id: NetworkId,
         update: INetworkUpdate,
@@ -1314,6 +1514,7 @@ export default class Client extends ClosableDomain {
     }
 
     @EnsureActive
+    @SharedStorageAccess
     public async removeNetwork(id: NetworkId): Promise<void> {
         return this.reservationAdapterManager.runExclusiveNetworkAction(
             id,

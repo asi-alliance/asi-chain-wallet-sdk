@@ -57,6 +57,18 @@ This document defines the intended security guarantees for `asi-chain-wallet-sdk
 7. Account keyfiles must contain no key material and must never be accepted as a
    wallet keyfile.
 
+### 1a-2. Persisted Storage Backup Invariants
+
+1. The backup password protects all exported data tables. Already encrypted
+   wallet secrets and reservation payloads remain encrypted throughout backup
+   and restore.
+2. Restore must validate the dump format, authenticated schema fields, and
+   decrypted table records before writing data. Only empty storage can receive
+   a restore.
+3. Export, restore, and clear must exclude concurrent SDK storage writes. A
+   failed restore rolls back its own writes. Startup must refuse storage with
+   an unfinished restore marker.
+
 ### 1b. Key Fingerprint Invariants
 
 1. A key fingerprint must be derived only from public material: `sha256` of the
@@ -157,6 +169,9 @@ This document defines the intended security guarantees for `asi-chain-wallet-sdk
 4. Removing an account must not disturb the other accounts of the wallet. There
    is no active-account state to reassign: each operation names its account
    explicitly, so a removal elsewhere in the list cannot redirect a signature.
+5. Hiding an HD account must preserve its identity and derivation index. The
+   root account, the last visible account, and busy accounts must stay visible.
+   A hidden account must be unhidden before it can be used for signing.
 
 ## 3. Deploy Integrity Invariants
 

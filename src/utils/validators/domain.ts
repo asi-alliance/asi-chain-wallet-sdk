@@ -23,7 +23,10 @@ import {
     isKeyfileWalletAccount,
     isNativeTokenDecimals,
     isNodeApiProfile,
+    isNonEmptyString,
+    isRecord,
     isUint256,
+    isValidNextDerivationIndex,
 } from "@utils/guards";
 import { ASI_CHAIN_PREFIX, MAX_CLASSIC_PHLO_PRICE } from "@utils/constants";
 import {
@@ -295,6 +298,16 @@ export const validateNetworkConfigUrls = (
         if (!isValid) {
             return { isValid: false, error: `Invalid ${field}: ${error}` };
         }
+    }
+
+    return { isValid: true };
+};
+
+export const validateNetworkName = (
+    name: NetworkName,
+): { isValid: boolean; error?: string } => {
+    if (!isNonEmptyString(name)) {
+        return { isValid: false, error: "Network name is required" };
     }
 
     return { isValid: true };
@@ -595,7 +608,7 @@ const validateKeyfileAccountIndex = (
 };
 
 const validateKeyfileAccount = (
-    { name, index }: IKeyfileWalletAccount,
+    { name, index, hidden }: IKeyfileWalletAccount,
     walletType: WalletTypes,
 ): { isValid: boolean; error?: string } => {
     if (!name.trim().length) {
@@ -607,6 +620,14 @@ const validateKeyfileAccount = (
             isValid: false,
             error: `Keyfile account name must be ${MAX_KEYFILE_ACCOUNT_NAME_LENGTH} characters or less`,
         };
+    }
+
+    if (
+        hidden !== undefined &&
+        (typeof hidden !== "boolean" ||
+            (hidden && walletType !== WalletTypes.HD))
+    ) {
+        return { isValid: false, error: "Invalid keyfile account visibility" };
     }
 
     return validateKeyfileAccountIndex(index, walletType);
@@ -656,6 +677,36 @@ export const validateWalletKeyfileAccounts = (
             isValid: false,
             error: "Keyfile contains duplicate accounts",
         };
+    }
+
+    return { isValid: true };
+};
+
+export const validateWalletKeyfileAccountsPayload = (
+    source: unknown,
+    walletType: WalletTypes,
+): { isValid: boolean; error?: string } => {
+    if (!isRecord(source)) {
+        return { isValid: false, error: "Keyfile has no valid accounts" };
+    }
+
+    const { accounts, nextDerivationIndex } = source;
+
+    const { isValid, error } = validateWalletKeyfileAccounts(
+        accounts,
+        walletType,
+    );
+
+    if (!isValid) {
+        return { isValid: false, error };
+    }
+
+    if (
+        nextDerivationIndex !== undefined &&
+        (walletType !== WalletTypes.HD ||
+            !isValidNextDerivationIndex(nextDerivationIndex))
+    ) {
+        return { isValid: false, error: "Invalid next derivation index" };
     }
 
     return { isValid: true };

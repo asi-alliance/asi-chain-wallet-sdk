@@ -13,6 +13,10 @@ export enum KeyfileTypes {
 export const CURRENT_STORAGE_VERSION: number = 1;
 export const BASELINE_STORAGE_VERSION: number = 1;
 
+export const PERSISTED_STORAGE_DUMP_TYPE: string = "asi-wallet-storage-dump";
+export const PERSISTED_STORAGE_DUMP_VERSION: number = 1;
+export const PERSISTED_STORAGE_LOCK_NAME: string = "asi-wallet-persisted-storage";
+
 export const ASI_WALLET_KEYFILE_VERSION: number = 1;
 export const MAX_KEYFILE_ACCOUNTS: number = 1000;
 export const MAX_KEYFILE_ACCOUNT_NAME_LENGTH: number = 128;
@@ -45,6 +49,12 @@ export const GasFee = {
 
 export const DEPLOY_STATUS_POLLING_TIMEOUT: number = 3 * 60 * 1000;
 export const RESERVATION_EXPIRATION_TIME: number = 5 * 60 * 1000;
+// A Rust node can hold an accepted deploy in its queue for longer than the
+// fixed watch timeout and reservation TTL. The queue drained for up to 27
+// minutes in the node's load tests, so a Rust reservation keeps its funds
+// until this deadline. Terminal verdicts and confirmation still release it
+// earlier, and the node's own validity window can close it sooner.
+export const DEPLOY_PENDING_EXPIRATION_TIME: number = 45 * 60 * 1000;
 export const DEFAULT_REQUEST_TIMEOUT: number = 30 * 1000;
 export const DEPLOY_VERDICT_REQUEST_TIMEOUT: number = 2 * 1000;
 

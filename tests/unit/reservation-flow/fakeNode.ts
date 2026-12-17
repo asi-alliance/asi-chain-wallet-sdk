@@ -6,7 +6,7 @@ import { INetworkConfig, NetworkName, TNetworksConfig } from "@domains/Network";
 import { NodeApiProfile } from "@domains/NodeApiProfile";
 import { SignedResult } from "@services/Signer";
 
-export const FAKE_NETWORK: NetworkName = "FakeTestNet";
+export const FAKE_NETWORK: NetworkName = "FakeTestnet";
 
 const LATEST_BLOCK_NUMBER: number = 100;
 
@@ -72,6 +72,7 @@ export interface IFakeNode {
     onBeforeSubmitResponse: (listener: () => Promise<void>) => void;
     holdSubmitResponse: () => IHeldStep;
     getSubmittedDeploys: () => SignedResult[];
+    getDeployStatusReadCount: () => number;
     close: () => Promise<void>;
 }
 
@@ -105,6 +106,7 @@ export const startFakeNode = async (): Promise<IFakeNode> => {
     let beforeSubmitResponse: (() => Promise<void>) | null = null;
 
     const submittedDeploys: SignedResult[] = [];
+    let deployStatusReads = 0;
 
     const respondToSubmit = async (
         request: http.IncomingMessage,
@@ -189,6 +191,7 @@ export const startFakeNode = async (): Promise<IFakeNode> => {
         }
 
         if (url.startsWith("/api/deploy-finalization-status/")) {
+            deployStatusReads++;
             sendJson(response, {
                 rejection_count: 0,
                 latest_block_hash: null,
@@ -199,8 +202,14 @@ export const startFakeNode = async (): Promise<IFakeNode> => {
         }
 
         if (url.startsWith("/api/deploy/")) {
-            response.writeHead(404, { "content-type": "text/plain" });
-            response.end("Not found");
+            deployStatusReads++;
+            response.writeHead(404, { "content-type": "application/json" });
+            response.end(
+                JSON.stringify({
+                    error: "deploy_not_found",
+                    message: "No deploy with this ID found in any finalized block",
+                }),
+            );
 
             return;
         }
@@ -280,6 +289,7 @@ export const startFakeNode = async (): Promise<IFakeNode> => {
             return step;
         },
         getSubmittedDeploys: () => submittedDeploys,
+        getDeployStatusReadCount: () => deployStatusReads,
         close: () =>
             new Promise<void>((resolve) => {
                 server.closeAllConnections();

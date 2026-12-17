@@ -1,8 +1,10 @@
+import { IReadOptions } from "@services/ReadRateLimiter";
 import Asset from "@domains/Asset";
 import { IDeployTermFactory } from "@domains/Deploy/factory";
 import NodeApiProvider from "@domains/NodeApiProvider";
 import { Address } from "@domains/Wallet";
 import {
+    ApiRequestError,
     BalanceUnavailableError,
     UnknownErrorReason,
 } from "@domains/CustomError";
@@ -52,6 +54,7 @@ export default class AssetsService {
     public async getBalance(
         address: Address,
         asset: Asset,
+        options?: IReadOptions,
     ): Promise<IBalanceData> {
         const validation = validateAddress(address);
 
@@ -67,11 +70,12 @@ export default class AssetsService {
 
         try {
             expr =
-                await this.deployService.exploreDeployData(checkBalanceDeploy);
+                await this.deployService.exploreDeployData(checkBalanceDeploy, options);
         } catch (error) {
             throw new BalanceUnavailableError(
                 address,
                 getErrorMessage(error, UnknownErrorReason.NODE_API),
+                error instanceof ApiRequestError ? error : undefined,
             );
         }
 

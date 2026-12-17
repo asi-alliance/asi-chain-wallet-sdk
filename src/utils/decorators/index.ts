@@ -2,12 +2,12 @@ import { ICreateClientFlags } from "@domains/Client";
 import { WalletTypes } from "@domains/Signer";
 import { ITableRecord, ITableService } from "@domains/TableService";
 import {
-    AccountBusyError,
     DomainClosedError,
     HDWalletOnlyOperationError,
 } from "@domains/CustomError";
 import LifecycleGuard from "@domains/LifecycleGuard";
-import ConcurrentOperationGuardService from "@services/ConcurrentOperationGuard";
+import type AccountOperationsGuardService from "@services/AccountOperationsGuard";
+import StorageAccessGuard from "@services/StorageAccessGuard";
 
 export function EnsureDatabaseInitialized<
     This extends ITableService<ITableRecord>,
@@ -95,7 +95,7 @@ export function OnlyHDWallet<
 
 interface IAccountOperationsContext {
     getId(): string;
-    accountOperationsGuard: ConcurrentOperationGuardService<string>;
+    accountOperationsGuard: AccountOperationsGuardService;
 }
 
 export function EnsureAccountIsIdle<
@@ -106,9 +106,22 @@ export function EnsureAccountIsIdle<
     return function (this: This, ...args: Args): Return {
         const [accountId] = args;
 
-        if (this.accountOperationsGuard.hasScopeHolders(accountId)) {
-            throw new AccountBusyError(this.getId(), accountId);
-        }
+        this.accountOperationsGuard.ensureAccountIsIdle(
+            this.getId(),
+            accountId,
+        );
+
+        return target.apply(this, args);
+    };
+}
+
+export function EnsureAccountVisibilityIsIdle<
+    This extends IAccountOperationsContext,
+    Args extends any[],
+    Return,
+>(target: (...args: Args) => Return, _context: ClassMethodDecoratorContext) {
+    return function (this: This, ...args: Args): Return {
+        this.accountOperationsGuard.ensureVisibilityIsIdle(this.getId());
 
         return target.apply(this, args);
     };
@@ -159,6 +172,15 @@ export function TrackOperation<
 ) {
     return function (this: This, ...args: Args): Promise<Return> {
         return this.lifecycleGuard.track(() => target.apply(this, args));
+    };
+}
+
+export function SharedStorageAccess<This, Args extends any[], Return>(
+    target: (this: This, ...args: Args) => Promise<Return>,
+    _context: ClassMethodDecoratorContext,
+) {
+    return function (this: This, ...args: Args): Promise<Return> {
+        return StorageAccessGuard.runShared(() => target.apply(this, args));
     };
 }
 

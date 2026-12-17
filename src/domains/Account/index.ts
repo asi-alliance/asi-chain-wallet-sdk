@@ -1,3 +1,4 @@
+import type { IReadOptions } from "@services/ReadRateLimiter";
 import { encodeBase16 } from "./../../utils/codec/index";
 import Asset, { Assets, DEFAULT_ASSET } from "@domains/Asset";
 import SecretsProvider, {
@@ -15,6 +16,7 @@ import { Pagination } from "@services/GraphqlParser/queryOptions";
 import { generateRandomId } from "@utils/index";
 import KeysManager from "@services/KeysManager";
 import KeyFingerprintService from "@services/KeyFingerprint";
+import { HiddenAccountUpdateError } from "@domains/CustomError";
 
 export interface IPortfolioOptions {
     assets?: Assets;
@@ -39,11 +41,16 @@ export type TCreateAccountPayload = Omit<
     index?: number;
 };
 
+export type TImportAccountPayload = TCreateAccountPayload & {
+    hidden?: boolean;
+};
+
 export interface IAccountRecord {
     id: string;
     signerId: string;
     name: string;
     index: number | null;
+    hidden?: boolean;
 }
 
 class Account {
@@ -53,6 +60,7 @@ class Account {
     private readonly publicKey: Uint8Array;
     private readonly fingerprint: string;
     private name: string;
+    private hidden: boolean = false;
     private assets: Assets;
     private primaryAsset: Asset;
 
@@ -86,6 +94,14 @@ class Account {
 
     public getIndex(): number | null {
         return this.index;
+    }
+
+    public isHidden(): boolean {
+        return this.hidden;
+    }
+
+    public setHidden(hidden: boolean): void {
+        this.hidden = hidden;
     }
 
     public listAssets(): Asset[] {
@@ -172,6 +188,10 @@ class Account {
     }
 
     public update(options: TEditableAccountOptions): void {
+        if (this.isHidden()) {
+            throw new HiddenAccountUpdateError(this.getId());
+        }
+
         if (!options.name) {
             return;
         }
@@ -179,10 +199,11 @@ class Account {
         this.name = options.name;
     }
 
-    public async getBalance() {
+    public async getBalance(options?: IReadOptions) {
         return ApiServiceRegistry.getInstance().assets.getBalance(
             this.address,
             this.primaryAsset,
+            options,
         );
     }
 
