@@ -215,7 +215,10 @@ export default class NetworkConfigProvider {
 
         if (update.config) {
             ensureValid(
-                validateNetworkConfigUrls(update.config, { allowEmpty: false }),
+                validateNetworkConfigUrls(update.config, {
+                    allowEmpty: false,
+                    rejectUndefinedRequiredUrls: true,
+                }),
                 { context: "NetworkConfigProvider.update" },
             );
             ensureValid(
