@@ -16,7 +16,7 @@ import DeployStatusPoller, {
 import {
     DeployStatusSource,
     createPolling,
-} from "@services/DeployStatusPoller/polling";
+} from "@services/DeployPollingScheduler";
 import {
     isDeployVerdictStatus,
     runProtected,

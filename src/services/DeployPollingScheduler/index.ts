@@ -18,9 +18,18 @@ const retryTime = (error: ReadRateLimitError, nextTick: number): number =>
 export const getPollingIntervals = (
     ageMs: number,
 ): [validatorMs: number, observerMs: number] => {
-    if (ageMs < 30_000) return [5_000, 15_000];
-    if (ageMs < 60_000) return [10_000, 30_000];
-    if (ageMs < 180_000) return [15_000, 30_000];
+    if (ageMs < 30_000) {
+        return [5_000, 15_000];
+    }
+
+    if (ageMs < 60_000) {
+        return [10_000, 30_000];
+    }
+
+    if (ageMs < 180_000) {
+        return [15_000, 30_000];
+    }
+
     return [30_000, 60_000];
 };
 
@@ -64,7 +73,10 @@ export const createPolling = (
         const [primary, observer] = getPollingIntervals(tick - started);
         const base = tick === firstTick ? initialIntervalMs ?? primary : primary;
         const regular = source === 1 && validator ? Math.max(base, observer) : base;
-        if (intervalMs === undefined) return regular;
+        if (intervalMs === undefined) {
+            return regular;
+        }
+
         return useDefaultIntervals ? Math.min(intervalMs, regular) : intervalMs;
     };
     let nextValidator = validator ? 0 : Infinity;
@@ -98,11 +110,16 @@ export const createPolling = (
     const reportDeferred = (): void => {
         const status = deferredStatus;
         deferredStatus = undefined;
-        if (status) report(status, "observer");
+        if (status) {
+            report(status, "observer");
+        }
     };
 
     const observe = async (): Promise<void> => {
-        if (observing || !active() || (observerRetryAt ?? 0) > Date.now()) return;
+        if (observing || !active() || (observerRetryAt ?? 0) > Date.now()) {
+            return;
+        }
+
         observerRetryAt = undefined;
         observerLimit = undefined;
         observing = true;
@@ -114,7 +131,10 @@ export const createPolling = (
                 observerRequest.signal,
                 observerOptions,
             );
-            if (!active()) return;
+            if (!active()) {
+                return;
+            }
+
             knownBlockHash = status.blockHash ?? knownBlockHash;
             // A paired queue verdict can supersede an intermediate status.
             // Terminal observer evidence always wins immediately.
@@ -130,8 +150,14 @@ export const createPolling = (
                 report(status, "observer");
             }
         } catch (error) {
-            if (!active()) return;
-            if (!(error instanceof ReadRateLimitError)) throw error;
+            if (!active()) {
+                return;
+            }
+
+            if (!(error instanceof ReadRateLimitError)) {
+                throw error;
+            }
+
             observerLimit = checkingHint ? undefined : error;
             observerResumeAt = error.resumeAtMs;
             observerRetryAt = checkingHint ? observerResumeAt : retryTime(error, nextObserver);
@@ -142,12 +168,17 @@ export const createPolling = (
                 observerLimit = undefined;
                 observerRetryAt = observerResumeAt;
             }
-            if (!probing || unavailable) reportDeferred();
+
+            if (!probing || unavailable) {
+                reportDeferred();
+            }
+
             schedule();
         } finally {
             observing = false;
             checkingHint = false;
         }
+
         if (followUp && active()) {
             followUp = false;
             await observe();
@@ -157,7 +188,10 @@ export const createPolling = (
     // Only an actual fallback read replaces a future regular tick. A due
     // tick still advances when the previous request is taking too long.
     const readObserver = (now: number, due = false): void => {
-        if (now < (observerRetryAt ?? 0)) return;
+        if (now < (observerRetryAt ?? 0)) {
+            return;
+        }
+
         if (
             !due && finalCheckAt !== Infinity && observerRetryAt === undefined &&
             now < nextObserver &&
@@ -165,13 +199,18 @@ export const createPolling = (
         ) {
             return;
         }
+
         const finalWindow = finalCheckAt === Infinity;
         if (now >= nextObserver || (!finalWindow &&
             !(nextObserver > finalCheckAt && nextObserver < finalCheckDeadline))) {
             lastObserverTick = now;
             nextObserver = now + delay(now, 1);
         }
-        if (observing && finalWindow) followUp = true;
+
+        if (observing && finalWindow) {
+            followUp = true;
+        }
+
         void observe().catch(fail);
     };
 
@@ -185,7 +224,9 @@ export const createPolling = (
                 validatorRequest.signal,
                 validatorOptions,
             );
-            if (!active()) return;
+            if (!active()) {
+                return;
+            }
 
             if (result?.verdict) {
                 deferredStatus = undefined;
@@ -197,7 +238,9 @@ export const createPolling = (
             if (!result) {
                 // An unavailable or incompatible validator leaves the
                 // observer responsible for every poll.
-                if (!observedDuringProbe) readObserver(Date.now());
+                if (!observedDuringProbe) {
+                    readObserver(Date.now());
+                }
             } else if ((intervalMs !== undefined && !useDefaultIntervals) || result.state === "Pending") {
                 lastHint = undefined;
             } else if (result.state !== lastHint) {
@@ -213,14 +256,26 @@ export const createPolling = (
                 if (deferredStatus?.status === DeployStatus.INCLUDED_IN_BLOCK || (observerRetryAt ?? 0) > Date.now()) {
                     reportDeferred();
                 }
-                if (observing) followUp = true;
-                else void observe().catch(fail);
+
+                if (observing) {
+                    followUp = true;
+                } else {
+                    void observe().catch(fail);
+                }
+
                 return;
             }
+
             reportDeferred();
         } catch (error) {
-            if (!active()) return;
-            if (!(error instanceof ReadRateLimitError)) throw error;
+            if (!active()) {
+                return;
+            }
+
+            if (!(error instanceof ReadRateLimitError)) {
+                throw error;
+            }
+
             validatorLimit = error;
             validatorRetryAt = retryTime(error, nextValidator);
             if (finalCheckDeadline < Infinity && finalCheckAt === Infinity && !validatorFinalRetryUsed &&
@@ -228,6 +283,7 @@ export const createPolling = (
                 validatorFinalRetryUsed = true;
                 validatorRetryAt = error.resumeAtMs;
             }
+
             unavailable = error.fromResponse || error.retryAtMs > Date.now();
             schedule();
             reportDeferred();
@@ -243,8 +299,13 @@ export const createPolling = (
     let cancel: TCancelTimer | undefined;
 
     const observerDueAt = (): number => {
-        if (observerRetryAt !== undefined) return observerRetryAt;
-        if (!validatorLimit || !unavailable) return nextObserver;
+        if (observerRetryAt !== undefined) {
+            return observerRetryAt;
+        }
+
+        if (!validatorLimit || !unavailable) {
+            return nextObserver;
+        }
         // A paused validator cannot drive fallback ticks. Keep the observer
         // on the faster cadence until the next probe, respecting its own pause.
         const tick = Math.max(lastFallbackTick, lastObserverTick);
@@ -266,7 +327,10 @@ export const createPolling = (
 
     const schedule = (): void => {
         cancel?.();
-        if (!active()) return;
+        if (!active()) {
+            return;
+        }
+
         const next = Math.max(wakeAt, nextReadAt());
         if (next < deadline) {
             cancel = setLongTimeout(tick, Math.max(1, next - Date.now()));
@@ -274,7 +338,9 @@ export const createPolling = (
     };
 
     const tick = (): void => {
-        if (!active()) return;
+        if (!active()) {
+            return;
+        }
 
         // Stagger the whole overdue round once, including final checks.
         // Reserve at least half the remaining time for the response.
@@ -288,6 +354,7 @@ export const createPolling = (
                 return;
             }
         }
+
         wakeAt = 0;
         const observerDue = now >= observerDueAt();
 
@@ -298,17 +365,25 @@ export const createPolling = (
                 validatorFinalRetryUsed = true;
                 validatorRetryAt = validatorLimit.resumeAtMs;
             }
+
             if (observerRetryAt !== undefined && !finalRetryUsed &&
                 observerResumeAt < finalCheckDeadline) {
                 observerLimit = undefined;
                 observerRetryAt = observerResumeAt;
             }
         }
+
         const validatorDue = now >= (validatorRetryAt ?? nextValidator);
         const fallback = validatorDue && (probing || unavailable);
         // Advance even when an in-flight observer prevents a new request.
-        if (observerDue) lastFallbackTick = now;
-        if (finalDue || (validatorDue && observerDue)) lastRoundAt = now;
+        if (observerDue) {
+            lastFallbackTick = now;
+        }
+
+        if (finalDue || (validatorDue && observerDue)) {
+            lastRoundAt = now;
+        }
+
         if (validatorDue) {
             validatorRetryAt = undefined;
             validatorLimit = undefined;
@@ -324,7 +399,10 @@ export const createPolling = (
                 void probe().catch(fail);
             }
         }
-        if (observerDue || fallback || finalDue) readObserver(now, observerDue || finalDue);
+
+        if (observerDue || fallback || finalDue) {
+            readObserver(now, observerDue || finalDue);
+        }
 
         schedule();
     };
@@ -344,15 +422,20 @@ export const createPolling = (
                 useDefaultIntervals = options.useDefaultIntervals;
                 started = start;
                 intervalMs = options.intervalMs;
-                if (validator) nextValidator = lastValidatorTick + delay(lastValidatorTick, 0);
+                if (validator) {
+                    nextValidator = lastValidatorTick + delay(lastValidatorTick, 0);
+                }
+
                 nextObserver = lastObserverTick + delay(lastObserverTick, 1);
                 if (validatorLimit && !validatorFinalRetryUsed) {
                     validatorRetryAt = retryTime(validatorLimit, nextValidator);
                 }
+
                 if (observerLimit) {
                     observerRetryAt = retryTime(observerLimit, nextObserver);
                 }
             }
+
             deadline = options.deadline;
             const nextCheck = options.finalCheckDeadline ?? deadline;
             if (finalCheckDeadline !== nextCheck) {
@@ -361,14 +444,17 @@ export const createPolling = (
                 if (wakeAt > now && wakeAt > now + (nextCheck - now) / 2) {
                     wakeAt = Math.min(wakeAt, staggerWake(now));
                 }
+
                 finalRetryUsed = false;
                 if (validatorFinalRetryUsed && validatorLimit) {
                     validatorRetryAt = retryTime(validatorLimit, nextValidator);
                 }
+
                 validatorFinalRetryUsed = false;
                 // A newly attached short watch can reuse a recent paired read.
                 finalCheckAt = Math.max(nextCheck - FINAL_CHECK_LEAD_MS, lastRoundAt + FALLBACK_COALESCE_MS);
             }
+
             schedule();
         },
     };

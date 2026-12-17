@@ -17,9 +17,9 @@ import {
     TCancelTimer,
 } from "@utils/index";
 import type { INetworkContextInput, NetworkId } from "@domains/Network";
-import { DeployStatusSource, createPolling, getPollingIntervals } from "./polling";
+import { DeployStatusSource, createPolling, getPollingIntervals } from "@services/DeployPollingScheduler";
 
-export type { DeployStatusSource } from "./polling";
+export type { DeployStatusSource } from "@services/DeployPollingScheduler";
 
 export interface IDeployConfirmedResult {
     deployId: string;
