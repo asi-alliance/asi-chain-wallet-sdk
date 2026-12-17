@@ -104,13 +104,16 @@ const addReservation = (
     return reservation;
 };
 
-test("three UI watches and a reservation share the 60 s and 180 s budgets", async (t) => {
+test("three adaptive UI watches and a reservation share the 60 s and 180 s budgets", async (t) => {
     const { client, calls, now, advance } = await setup(t);
     const manager = new TransactionReservationsManager([]);
     t.after(() => manager.close());
     addReservation(manager, now + 2_700_000);
-    for (let n = 0; n < 2; n++) client.watchDeploy("deploy");
-    ApiServiceRegistry.getInstance().poller.watch("deploy");
+    const adaptive = { initialIntervalMs: 5_000 };
+    for (let n = 0; n < 2; n++) {
+        client.watchDeploy("deploy", {}, adaptive);
+    }
+    ApiServiceRegistry.getInstance().poller.watch("deploy", {}, adaptive);
     for (let elapsed = 5_000; elapsed < 180_000; elapsed += 5_000) {
         await advance(5_000);
     }
@@ -364,7 +367,7 @@ for (const mode of ["local pause", "HTTP 429"]) {
         t.after(() => manager.close());
         addReservation(manager, now + 60_000, { age: 2_640_000 });
         const ui = mode === "HTTP 429"
-            ? client.watchDeploy("deploy", {}, { timeoutMs: 180_000 })
+            ? client.watchDeploy("deploy", {}, { timeoutMs: 180_000, initialIntervalMs: 30_000 })
             : undefined;
         const tick = async (ms: number) => {
             elapsed += ms;
@@ -934,7 +937,7 @@ for (const [hint, pause] of [["Finalized", 1], ["Failed", 35]] as const) {
         const manager = new TransactionReservationsManager([]);
         t.after(() => manager.close());
         addReservation(manager, now + 2_460_000, { age: 240_000 });
-        const ui = client.watchDeploy("deploy", {}, { timeoutMs: 45_000 });
+        const ui = client.watchDeploy("deploy", {}, { timeoutMs: 45_000, initialIntervalMs: 30_000 });
         await advance(30_000);
         if (pause > 30) {
             await advance(5_500);
@@ -1138,6 +1141,25 @@ test("a throttled validator leaves an independent observer on validator cadence"
     await advance(1_000);
     assert.equal(calls.length, 3);
     assert.equal((await ui.done).blockHash, "confirmed");
+});
+
+test("a default watch keeps its five-second interval alongside an old reservation", async (t) => {
+    const { client, calls, now, advance } = await setup(t);
+    const manager = new TransactionReservationsManager([]);
+    t.after(() => manager.close());
+    addReservation(manager, now + 2_400_000, { age: 300_000 });
+    await advance(0);
+    const ui = client.watchDeploy("deploy");
+    await advance(4_999);
+    assert.equal(calls.length, 2);
+    await advance(1);
+    await advance(5_000);
+    assert.deepEqual(calls.map(({ at }) => at - now), [0, 0, 5_000, 5_000, 10_000, 10_000]);
+    ui.cancel();
+    await advance(29_999);
+    assert.equal(calls.length, 6);
+    await advance(1);
+    assert.equal(calls.length, 7);
 });
 
 test("an explicit UI interval can accelerate an old reservation until cancellation", async (t) => {

@@ -232,7 +232,10 @@ class DeployMonitor {
         const cadence = owners.length ? owners : live;
         const intervalMs = live.reduce<number | undefined>((interval, watch) => {
             if (watch.intervalMs === undefined || Number.isNaN(watch.intervalMs)) {
-                if (owners.length || watch.initialIntervalMs !== undefined) return interval;
+                if (watch.initialIntervalMs !== undefined) {
+                    return interval;
+                }
+
                 return Math.min(interval ?? Infinity, 5_000);
             }
             return Math.min(interval ?? Infinity, watch.intervalMs);
