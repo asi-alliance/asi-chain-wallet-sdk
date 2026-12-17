@@ -1,7 +1,4 @@
-import {
-    DEFAULT_AUTO_LOCK_MS,
-    RequirePassword,
-} from "@config/index";
+import { DEFAULT_AUTO_LOCK_MS, RequirePassword } from "@config/index";
 import {
     INetworkConfig,
     INetworkRecord,
@@ -688,7 +685,10 @@ export default class Client extends ClosableDomain {
             async () => {
                 const updatedAccount: Account = hidden
                     ? await this.walletManager.hideAccount(walletId, accountId)
-                    : await this.walletManager.unhideAccount(walletId, accountId);
+                    : await this.walletManager.unhideAccount(
+                          walletId,
+                          accountId,
+                      );
 
                 if (
                     this.walletManager.get(walletId) !== wallet ||
@@ -1404,11 +1404,10 @@ export default class Client extends ClosableDomain {
         return this.reservationAdapterManager.runExclusiveNetworkAction(
             id,
             async () => {
-                const isConnectionChanged: boolean =
-                    isNetworkConnectionChanged(
-                        ApiClientManager.getInstance().getNetwork(id).config,
-                        update.config,
-                    );
+                const isConnectionChanged: boolean = isNetworkConnectionChanged(
+                    ApiClientManager.getInstance().getNetwork(id).config,
+                    update.config,
+                );
 
                 await NetworkManager.updateNetwork(id, update);
 
@@ -1425,21 +1424,38 @@ export default class Client extends ClosableDomain {
         );
     }
 
-    @EnsureActive
-    @SharedStorageAccess
-    public async removeNetwork(id: NetworkId): Promise<void> {
+    private removeNetworkInternal(id: NetworkId): Promise<INetworkRecord> {
         return this.reservationAdapterManager.runExclusiveNetworkAction(
             id,
             async () => {
-                await NetworkManager.removeNetwork(id);
+                const removed: INetworkRecord =
+                    await NetworkManager.removeNetwork(id);
 
                 this.emitNetworksChanged();
 
                 await this.reservationAdapterManager.removeNetworkReservations(
                     id,
                 );
+
+                return removed;
             },
         );
+    }
+
+    // TODO(next-major): Remove this wrapper and rename removeNetworkWithResult to removeNetwork.
+    /** @deprecated Use {@link Client.removeNetworkWithResult} instead. */
+    @EnsureActive
+    @SharedStorageAccess
+    public async removeNetwork(id: NetworkId): Promise<void> {
+        await this.removeNetworkInternal(id);
+    }
+
+    @EnsureActive
+    @SharedStorageAccess
+    public async removeNetworkWithResult(
+        id: NetworkId,
+    ): Promise<INetworkRecord> {
+        return this.removeNetworkInternal(id);
     }
 
     private createPasswordProvider(password: string): SecretsProvider {
