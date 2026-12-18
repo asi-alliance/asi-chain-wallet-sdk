@@ -21,9 +21,11 @@ import KeysManager from "@services/KeysManager";
 import Bip44Path from "@domains/Bip44Path";
 import AccountManager, { ICreatedAccountData } from "@services/AccountManager";
 import AccountOperationsGuardService from "@services/AccountOperationsGuard";
+import WalletOperationGuardService from "@services/WalletOperationGuard";
 import {
     EnsureAccountIsIdle,
     EnsureAccountVisibilityIsIdle,
+    EnsureWalletMutationAllowed,
     OnlyHDWallet,
 } from "@utils/decorators";
 import {
@@ -94,6 +96,8 @@ export default class Wallet {
     private readonly derivationStartIndex: number | null;
     private readonly accountOperationsGuard: AccountOperationsGuardService =
         AccountOperationsGuardService.getInstance();
+    private readonly walletOperationsGuard: WalletOperationGuardService =
+        WalletOperationGuardService.getInstance();
 
     private constructor({
         id,
@@ -191,12 +195,6 @@ export default class Wallet {
         return this.rootIndex;
     }
 
-    public getNextDerivationIndex(): number | null {
-        return this.rootIndex === null
-            ? null
-            : this.getDerivationIndex(this.rootIndex);
-    }
-
     private getDerivationIndex(initialAccountIndex: number): number {
         const indexes = this.accountManager
             .getAllAccounts()
@@ -223,27 +221,39 @@ export default class Wallet {
         return expectedIndex;
     }
 
+    public getNextDerivationIndex(): number | null {
+        return this.rootIndex === null
+            ? null
+            : this.getDerivationIndex(this.rootIndex);
+    }
+
     @OnlyHDWallet
     public async deriveAccount(
         payload: Omit<TCreateAccountPayload, "index">,
         passwordProvider: SecretsProvider,
     ): Promise<ICreatedAccountData> {
-        const secretData = (await CryptoService.decryptSignerData(
-            this.signer.getEncryptedSecret(),
-            passwordProvider,
-        )) as IHDSecret;
-        const secretProvider = new SecretsProvider(() => secretData);
+        return this.walletOperationsGuard.runWalletMutation(
+            this.signer.getId(),
+            async () => {
+                const secretData = (await CryptoService.decryptSignerData(
+                    this.signer.getEncryptedSecret(),
+                    passwordProvider,
+                )) as IHDSecret;
+                const secretProvider = new SecretsProvider(() => secretData);
 
-        const derivationIndex: number = this.getDerivationIndex(
-            this.rootIndex ?? secretData.rootHDPath.getIndex(),
-        );
+                const derivationIndex: number = this.getDerivationIndex(
+                    this.rootIndex ?? secretData.rootHDPath.getIndex(),
+                );
 
-        return this.accountManager.create(
-            { ...payload, index: derivationIndex },
-            secretProvider,
+                return this.accountManager.create(
+                    { ...payload, index: derivationIndex },
+                    secretProvider,
+                );
+            },
         );
     }
 
+    @EnsureWalletMutationAllowed
     public addAccounts(accounts: Account[]): void {
         this.accountManager.addAccounts(accounts);
     }
@@ -252,6 +262,7 @@ export default class Wallet {
     @OnlyHDWallet
     @EnsureAccountIsIdle
     @EnsureAccountVisibilityIsIdle
+    @EnsureWalletMutationAllowed
     public removeAccount(id: string): Account {
         const account: Account = this.getAccount(id);
 
@@ -297,6 +308,7 @@ export default class Wallet {
     @OnlyHDWallet
     @EnsureAccountIsIdle
     @EnsureAccountVisibilityIsIdle
+    @EnsureWalletMutationAllowed
     public hideAccount(id: string): Account {
         const account: Account = this.getAccountToHide(id);
 
@@ -307,6 +319,7 @@ export default class Wallet {
 
     @OnlyHDWallet
     @EnsureAccountVisibilityIsIdle
+    @EnsureWalletMutationAllowed
     public unhideAccount(id: string): Account {
         const account: Account = this.getAccountToUnhide(id);
 
@@ -325,6 +338,7 @@ export default class Wallet {
         return hidden ? this.getAccountToHide(id) : this.getAccountToUnhide(id);
     }
 
+    @EnsureWalletMutationAllowed
     public updateAccount(id: string, payload: TEditableAccountOptions): void {
         const account: Account | null = this.accountManager.get(id);
 

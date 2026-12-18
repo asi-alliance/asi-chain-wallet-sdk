@@ -1,4 +1,4 @@
-import Wallet from "@domains/Wallet";
+import type Wallet from "@domains/Wallet";
 import { SIGNER_KEY_PREFIX } from "@domains/Signer";
 import { ACCOUNT_KEY_PREFIX } from "@utils/constants";
 import {
@@ -7,7 +7,10 @@ import {
     WalletAction,
     WalletActionInProgressError,
 } from "@domains/CustomError";
-import ConcurrentOperationGuardService from "@services/ConcurrentOperationGuard";
+import ConcurrentOperationGuardService, {
+    IOperationScope,
+    OperationScopeMode,
+} from "@services/ConcurrentOperationGuard";
 
 export interface ISignerOperationOwner {
     signerId: string;
@@ -20,6 +23,11 @@ export interface IAccountOperationOwner extends ISignerOperationOwner {
 export type TWalletOperationOwner =
     | ISignerOperationOwner
     | IAccountOperationOwner;
+
+enum WalletOperationKeyPrefix {
+    SCOPE = "WALLET_SCOPE",
+    REMOVAL = "WALLET_REMOVAL",
+}
 
 export default class WalletOperationGuardService extends ConcurrentOperationGuardService<TWalletOperationOwner> {
     private static instance: WalletOperationGuardService;
@@ -43,6 +51,107 @@ export default class WalletOperationGuardService extends ConcurrentOperationGuar
 
     private getActionKey(action: WalletAction, signerId: string): string {
         return `${action}:${signerId}`;
+    }
+
+    private getWalletScopeKey(action: WalletAction, signerId: string): string {
+        return `${WalletOperationKeyPrefix.SCOPE}:${action}:${signerId}`;
+    }
+
+    private getWalletRemovalKey(walletId: string): string {
+        return `${WalletOperationKeyPrefix.REMOVAL}:${walletId}`;
+    }
+
+    private getWalletScope(
+        action: WalletAction,
+        signerId: string,
+    ): IOperationScope<TWalletOperationOwner> {
+        return {
+            key: this.getWalletScopeKey(action, signerId),
+            mode: OperationScopeMode.SHARED,
+            owner: { signerId },
+        };
+    }
+
+    private ensureWalletScopeIsIdle(
+        action: WalletAction,
+        signerId: string,
+    ): void {
+        if (this.hasScopeHolders(this.getWalletScopeKey(action, signerId))) {
+            throw new WalletActionInProgressError(action, signerId);
+        }
+    }
+
+    public ensureWalletMutationAllowed(signerId: string): void {
+        this.ensureWalletScopeIsIdle(WalletAction.EXPORT_KEYFILE, signerId);
+    }
+
+    public async runWalletMutation<T>(
+        signerId: string,
+        operation: () => Promise<T>,
+    ): Promise<T> {
+        this.ensureWalletMutationAllowed(signerId);
+
+        return this.run(
+            new Map(),
+            () =>
+                new WalletActionInProgressError(
+                    WalletAction.UPDATE_WALLET,
+                    signerId,
+                ),
+            operation,
+            this.getWalletScope(WalletAction.UPDATE_WALLET, signerId),
+        );
+    }
+
+    public async runWalletExport<T>(
+        signerId: string,
+        operation: () => Promise<T>,
+    ): Promise<T> {
+        this.ensureWalletScopeIsIdle(WalletAction.UPDATE_WALLET, signerId);
+
+        return this.run(
+            new Map(),
+            () =>
+                new WalletActionInProgressError(
+                    WalletAction.EXPORT_KEYFILE,
+                    signerId,
+                ),
+            operation,
+            this.getWalletScope(WalletAction.EXPORT_KEYFILE, signerId),
+        );
+    }
+
+    public ensureWalletNotBeingRemoved(walletId: string): void {
+        const owner: TWalletOperationOwner | null = this.get(
+            this.getWalletRemovalKey(walletId),
+        );
+
+        if (owner !== null) {
+            throw new WalletActionInProgressError(
+                WalletAction.UPDATE_WALLET,
+                owner.signerId,
+            );
+        }
+    }
+
+    public async runWalletRemoval<T>(
+        wallet: Wallet,
+        operation: () => Promise<T>,
+    ): Promise<T> {
+        const signerId: string = wallet.getSigner().getId();
+
+        this.ensureWalletMutationAllowed(signerId);
+
+        return this.run(
+            new Map([[this.getWalletRemovalKey(wallet.getId()), { signerId }]]),
+            () =>
+                new WalletActionInProgressError(
+                    WalletAction.UPDATE_WALLET,
+                    signerId,
+                ),
+            operation,
+            this.getWalletScope(WalletAction.UPDATE_WALLET, signerId),
+        );
     }
 
     private getFingerprintReservations(
@@ -96,10 +205,21 @@ export default class WalletOperationGuardService extends ConcurrentOperationGuar
         signerId: string,
         operation: () => Promise<T>,
     ): Promise<T> {
+        let scope: IOperationScope<TWalletOperationOwner> | undefined;
+
+        if (
+            action === WalletAction.DERIVE_ACCOUNT ||
+            action === WalletAction.SAVE_ACCOUNTS
+        ) {
+            this.ensureWalletMutationAllowed(signerId);
+            scope = this.getWalletScope(WalletAction.UPDATE_WALLET, signerId);
+        }
+
         return this.run(
             new Map([[this.getActionKey(action, signerId), { signerId }]]),
             () => new WalletActionInProgressError(action, signerId),
             operation,
+            scope,
         );
     }
 }
