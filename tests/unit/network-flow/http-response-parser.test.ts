@@ -46,14 +46,69 @@ test("a bare unsafe integer and unsafe integers in nested arrays are returned as
 
 test("safe integers and non-integer numbers stay numbers", () => {
     const response = parse(
-        `{"seqNum":18397,"max":${Number.MAX_SAFE_INTEGER},"faultTolerance":0.9999934,"huge":1.5e300}`,
+        `{"seqNum":18397,"max":${Number.MAX_SAFE_INTEGER},"faultTolerance":0.9999934,"finalFaultTolerance":1.0,"huge":1.5e300}`,
     );
 
     assert.deepEqual(response, {
         seqNum: 18397,
         max: Number.MAX_SAFE_INTEGER,
         faultTolerance: 0.9999934,
+        finalFaultTolerance: 1.0,
         huge: 1.5e300,
+    });
+});
+
+test("non-canonical integer tokens in expression data are returned as strings", () => {
+    const response = parse(
+        `{"expr":[{"ExprInt":{"data":1.0}},{"ExprBigInt":{"data":1.00000000000000001}},{"ExprInt":{"data":1e2}}]}`,
+    );
+
+    assert.deepEqual(response, {
+        expr: [
+            { ExprInt: { data: "1.0" } },
+            { ExprBigInt: { data: "1.00000000000000001" } },
+            { ExprInt: { data: "1e2" } },
+        ],
+    });
+});
+
+test("float expression data keeps its number type", () => {
+    const response = parse(
+        `{"expr":[{"ExprFloat":{"data":1.0}},{"ExprFloat":{"data":0.9999934}}]}`,
+    );
+
+    assert.deepEqual(response, {
+        expr: [
+            { ExprFloat: { data: 1.0 } },
+            { ExprFloat: { data: 0.9999934 } },
+        ],
+    });
+});
+
+test("expression data lookup works after another property", () => {
+    const response = parse(
+        `{"expr":[{"ExprBigInt":{"previous":0,"data":1e2}},{"ExprFloat":{"previous":0,"data":1.0}}]}`,
+    );
+
+    assert.deepEqual(response, {
+        expr: [
+            { ExprBigInt: { previous: 0, data: "1e2" } },
+            { ExprFloat: { previous: 0, data: 1.0 } },
+        ],
+    });
+});
+
+test("expression data lookup handles whitespace and escaped keys", () => {
+    const response = parse(
+        `{ "expr" : [ { "ExprInt" : { "data" : 1.0 } }, { "ExprBigInt" : { "da\\u0074a" : 1e2 } } ], "other" : 1.0 }`,
+    );
+
+    assert.deepEqual(response, {
+        expr: [
+            { ExprInt: { data: "1.0" } },
+            { ExprBigInt: { data: "1e2" } },
+        ],
+        other: 1,
     });
 });
 

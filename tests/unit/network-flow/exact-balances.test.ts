@@ -50,6 +50,13 @@ const INVALID_BALANCE_VALUES: unknown[] = [
     (MAX_UINT256 + 1n).toString(),
 ];
 
+const NON_CANONICAL_RAW_BALANCES: string[] = [
+    "1.0",
+    "100.0",
+    "1e2",
+    "1.00000000000000001",
+];
+
 const UNAVAILABLE_BALANCE_EXPRS: unknown[] = [
     [],
     undefined,
@@ -144,6 +151,27 @@ test("balances preserve old and new HTTP integer representations in base units",
 
         assert.equal(legacyBalance.amount, BigInt(FIRST_UNSAFE_INTEGER));
         assert.equal(numericBalance.amount, BigInt(SMALL_BALANCE));
+    }
+});
+
+test("non-canonical integer tokens in balance data are unavailable", async () => {
+    console.log("\n=== NON-CANONICAL BALANCE TOKENS ARE ERRORS ===");
+
+    const asset: Asset = createAsset();
+
+    for (const raw of NON_CANONICAL_RAW_BALANCES) {
+        for (const tag of INTEGER_EXPR_TAGS) {
+            console.log(`    Rejecting ${tag} data:`, raw);
+
+            const expr: unknown = parseExpr(
+                `{"expr":[{"${tag}":{"data":${raw}}}]}`,
+            );
+
+            await assert.rejects(
+                getBalance(expr, asset),
+                BalanceUnavailableError,
+            );
+        }
     }
 });
 
