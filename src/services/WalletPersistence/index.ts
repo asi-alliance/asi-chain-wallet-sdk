@@ -38,13 +38,22 @@ export default class WalletPersistenceService {
         accounts: TImportAccountPayload[],
         secretProvider: SecretsProvider,
     ): Promise<Account[]> {
-        const createdAccounts: Account[] = await AccountsService.createAccounts(
-            accounts,
-            secretProvider,
+        return WalletOperationGuardService.getInstance().runWalletMutation(
+            signerId,
+            async () => {
+                const createdAccounts: Account[] =
+                    await AccountsService.createAccounts(
+                        accounts,
+                        secretProvider,
+                    );
+
+                await WalletPersistenceService.saveAccounts(
+                    signerId,
+                    createdAccounts,
+                );
+
+                return createdAccounts;
+            },
         );
-
-        await WalletPersistenceService.saveAccounts(signerId, createdAccounts);
-
-        return createdAccounts;
     }
 }
