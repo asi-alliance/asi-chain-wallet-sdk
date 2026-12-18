@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { MAX_KEYFILE_ACCOUNT_NAME_LENGTH } from "@config/index";
 import SecretsProvider, {
     IHDSecret,
     IPrivateKeyCredentials,
@@ -109,6 +110,65 @@ const PAYLOAD =
 const accountPayload = {
     name: "Main account",
 };
+
+test("account and wallet creation, derivation and rename enforce keyfile name bounds", async () => {
+    const { provider } = createPkProvider(PASSWORD);
+    const accountSecretProvider = new SecretsProvider(
+        () => provider.getSecret().secret,
+    );
+    const maxName: string = "x".repeat(MAX_KEYFILE_ACCOUNT_NAME_LENGTH);
+    const invalidNames: string[] = ["", "   ", `${maxName}x`];
+
+    for (const name of invalidNames) {
+        await assert.rejects(
+            () => Account.create({ name }, accountSecretProvider),
+            /Account name/,
+        );
+        await assert.rejects(
+            () => Wallet.createPk({ name }, provider),
+            /Account name/,
+        );
+        await assert.rejects(
+            () =>
+                Wallet.createHD(
+                    { accountOptions: { name }, pathOptions: { index: 0 } },
+                    hdSecretProvider,
+                ),
+            /Account name/,
+        );
+    }
+
+    const pkWallet: Wallet = await Wallet.createPk({ name: maxName }, provider);
+    assert.equal(pkWallet.getAccounts()[0].getName(), maxName);
+
+    const wallet: Wallet = await Wallet.createHD(
+        { accountOptions: { name: maxName }, pathOptions: { index: 0 } },
+        hdSecretProvider,
+    );
+    const root: Account = wallet.getAccounts()[0];
+
+    for (const name of invalidNames) {
+        await assert.rejects(
+            () => wallet.deriveAccount({ name }, passwordProvider),
+            /Account name/,
+        );
+        assert.throws(
+            () => wallet.updateAccount(root.getId(), { name }),
+            /Account name/,
+        );
+    }
+
+    assert.equal(root.getName(), maxName);
+    assert.equal(wallet.getAccounts().length, 1);
+
+    const { account } = await wallet.deriveAccount(
+        { name: maxName },
+        passwordProvider,
+    );
+    assert.equal(account.getName(), maxName);
+    wallet.updateAccount(account.getId(), { name: "Savings: account" });
+    assert.equal(account.getName(), "Savings: account");
+});
 
 test("should create PK wallet", async () => {
     const { provider, privateKey } = createPkProvider(PASSWORD);
