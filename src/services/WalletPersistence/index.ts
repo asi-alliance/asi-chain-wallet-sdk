@@ -6,6 +6,11 @@ import AccountsService from "@services/Accounts";
 import StorageManager from "@services/StorageManager";
 import WalletOperationGuardService from "@services/WalletOperationGuard";
 import WalletUniquenessService from "@services/WalletUniqueness";
+import {
+    ensureValid,
+    validateAccountName,
+    validateWalletAccountCount,
+} from "@utils/validators";
 
 export default class WalletPersistenceService {
     public static async saveAccounts(
@@ -17,8 +22,22 @@ export default class WalletPersistenceService {
             signerId,
             async () => {
                 for (const account of accounts) {
+                    ensureValid(validateAccountName(account.getName()), {
+                        context: "WalletPersistenceService.saveAccounts",
+                    });
                     await WalletUniquenessService.assertAccountIsNotDuplicate(
                         account,
+                    );
+                }
+
+                if (accounts.length > 0) {
+                    const storedAccounts =
+                        await StorageManager.getAccountsBySignerId(signerId);
+                    ensureValid(
+                        validateWalletAccountCount(
+                            storedAccounts.length + accounts.length,
+                        ),
+                        { context: "WalletPersistenceService.saveAccounts" },
                     );
                 }
 

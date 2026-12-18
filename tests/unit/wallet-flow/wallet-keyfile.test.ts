@@ -21,6 +21,8 @@ import {
     InvalidKeyfileError,
     InvalidKeyfilePasswordError,
     KeyfileWalletNotFoundError,
+    WalletAction,
+    WalletActionInProgressError,
 } from "@domains/CustomError";
 import { SignersStorageRepository } from "@domains/SignersStorageRepository";
 import { AccountsStorageRepository } from "@domains/AccountsStorageRepository";
@@ -42,6 +44,7 @@ import WalletImportService, {
     KeyfileImportAccountStatus,
 } from "@services/WalletImport";
 import WalletManager from "@services/WalletManager";
+import WalletOperationGuardService from "@services/WalletOperationGuard";
 import WalletPersistenceService from "@services/WalletPersistence";
 import { encodeBase16 } from "@utils/codec";
 import { ASI_COIN_TYPE } from "@utils/constants";
@@ -1021,6 +1024,136 @@ test("keyfile accounts are imported into an open and into a closed wallet", asyn
     assert.deepEqual(accountIndexes(reopenedWallet.getAccounts()), [0, 1, 2]);
 
     client.lockWallet(reopenedWallet.getId());
+});
+
+test("derivation and keyfile imports enforce the stored account limit", async () => {
+    const client: Client = await createClient();
+    const wallet: Wallet = await client.createHDWallet(
+        { mnemonic: MNEMONIC, accountName: "Main" },
+        PASSWORD,
+    );
+    const signerId: string = wallet.getSigner().getId();
+    const keyfile: IWalletKeyfile = await client.exportWalletKeyfile(
+        wallet.getId(),
+        PASSWORD,
+    );
+    const source: IWalletKeyfile = {
+        ...keyfile,
+        encryptedAccounts: await encryptKeyfileAccounts([
+            { name: "Extra", index: 1 },
+            { name: "Too many", index: 2 },
+        ]),
+    };
+
+    const storedAccounts = Array.from(
+        { length: MAX_KEYFILE_ACCOUNTS - 1 },
+        (_, offset) => {
+            const index: number = offset + 3;
+            return {
+                id: `existing-${index}`,
+                signerId,
+                name: `Account ${index}`,
+                index,
+                fingerprint: index.toString(16).padStart(64, "0"),
+                createdAt: Date.now(),
+                hidden: true,
+            };
+        },
+    );
+    await AccountsStorageRepository.getInstance().saveAccounts(storedAccounts);
+
+    const limitError: RegExp = new RegExp(
+        `Wallet must contain ${MAX_KEYFILE_ACCOUNTS} accounts or less`,
+    );
+    await assert.rejects(
+        () => client.deriveAccount(wallet.getId(), "Extra", PASSWORD),
+        limitError,
+    );
+    assert.equal(wallet.getAccounts().length, 1);
+
+    await StorageManager.deleteAccount(
+        storedAccounts[storedAccounts.length - 1].id,
+    );
+    client.closeWallet(wallet.getId());
+
+    await WalletOperationGuardService.getInstance().runWalletAction(
+        WalletAction.DERIVE_ACCOUNT,
+        signerId,
+        async () => {
+            await assert.rejects(
+                () =>
+                    client.importKeyfileAccounts(source, PASSWORD, {
+                        accountIndexes: [1],
+                    }),
+                WalletActionInProgressError,
+            );
+        },
+    );
+
+    const imported: IKeyfileAccountsImportResult =
+        await client.importKeyfileAccounts(source, PASSWORD, {
+            accountIndexes: [1],
+        });
+    assert.equal(imported.importedAccountIds.length, 1);
+    assert.equal(
+        (await StorageManager.getAccountsBySignerId(signerId)).length,
+        MAX_KEYFILE_ACCOUNTS,
+    );
+
+    await assert.rejects(
+        () =>
+            client.importKeyfileAccounts(source, PASSWORD, { accountIndexes: [2] }),
+        limitError,
+    );
+    const remaining = await StorageManager.getAccountsBySignerId(signerId);
+    assert.equal(remaining.length, MAX_KEYFILE_ACCOUNTS);
+    assert.equal(remaining.some((account) => account.index === 2), false);
+});
+
+test("a legacy account with an overlong name can still be opened and exported", async () => {
+    const manager = new WalletManager();
+    const wallet: Wallet = await manager.createPrivateKey(
+        "Main",
+        createPkProvider(KeysManager.generateRandomKey()),
+    );
+    const accountId: string = wallet.getAccounts()[0].getId();
+    const legacyName: string = "x".repeat(MAX_KEYFILE_ACCOUNT_NAME_LENGTH + 1);
+    await StorageManager.updateAccount(accountId, { name: legacyName });
+
+    const restoredManager = new WalletManager();
+    const restored: Wallet = await restoredManager.open(
+        wallet.getSigner().getId(),
+        passwordProvider,
+    );
+    assert.equal(restored.getAccount(accountId).getName(), legacyName);
+
+    const keyfile: IWalletKeyfile = await exportKeyfile(restored);
+    const encryptedAccounts = await CryptoService.decryptWithPassword(
+        keyfile.encryptedAccounts,
+        PASSWORD,
+    );
+    assert.deepEqual(JSON.parse(encryptedAccounts), [
+        { name: legacyName, index: null },
+    ]);
+    await assert.rejects(() => readKeyfileAccounts(keyfile), InvalidKeyfileError);
+
+    await assert.rejects(
+        () => restoredManager.renameAccount(restored.getId(), accountId, " "),
+        /Account name is required/,
+    );
+    assert.equal((await StorageManager.getAccount(accountId)).name, legacyName);
+
+    const validName: string =
+        "x".repeat(MAX_KEYFILE_ACCOUNT_NAME_LENGTH - 1) + ":";
+    await restoredManager.renameAccount(restored.getId(), accountId, validName);
+    const correctedKeyfile: IWalletKeyfile = await exportKeyfile(restored);
+    assert.deepEqual(await readKeyfileAccounts(correctedKeyfile), [
+        { name: validName, index: null },
+    ]);
+
+    await restoredManager.delete(restored.getId());
+    const imported: Wallet = await importKeyfile(restoredManager, correctedKeyfile);
+    assert.equal(imported.getAccounts()[0].getName(), validName);
 });
 
 test("only selected accounts are imported for a wallet that is not stored yet", async () => {

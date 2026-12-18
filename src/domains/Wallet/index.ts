@@ -502,18 +502,10 @@ export default class Wallet {
                 );
             }
 
-            const account = await Account.create(
-                {
-                    id: record.id,
-                    name: record.name,
-                    index: record.index ?? undefined,
-                },
+            const account: Account = await Account.restore(
+                record,
                 secretProvider,
             );
-
-            if (record.hidden) {
-                account.setHidden(true);
-            }
 
             accountsMap.set(account.getId(), account);
         }
