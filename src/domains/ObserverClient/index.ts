@@ -60,3 +60,8 @@ export default class ObserverClient extends BaseHttpClient {
         return this.postRead("/api/data-at-name-by-block-hash", body, options);
     }
 }
+
+export interface IDataAtNameByBlockHashBody {
+    name: { UnforgDeploy: { data: string } };
+    blockHash: string;
+}
