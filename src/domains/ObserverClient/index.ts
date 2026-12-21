@@ -59,18 +59,6 @@ export default class ObserverClient extends BaseHttpClient {
     public getDataAtNameByBlockHash(body: unknown, options?: IReadOptions): Promise<unknown> {
         return this.postRead("/api/data-at-name-by-block-hash", body, options);
     }
-
-    public getDataAtNameByBlockHash(
-        deployId: string,
-        blockHash: string,
-    ): Promise<unknown> {
-        const body: IDataAtNameByBlockHashBody = {
-            name: { UnforgDeploy: { data: deployId } },
-            blockHash,
-        };
-
-        return this.post("/api/data-at-name-by-block-hash", body);
-    }
 }
 
 export interface IDataAtNameByBlockHashBody {
