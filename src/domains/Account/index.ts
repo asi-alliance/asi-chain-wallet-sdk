@@ -13,7 +13,11 @@ import type { Address } from "@domains/Wallet";
 import { Transaction } from "@domains/Transaction";
 import { NetworkId } from "@domains/Network";
 import { Pagination } from "@services/GraphqlParser/queryOptions";
-import { generateRandomId } from "@utils/index";
+import {
+    ensureValid,
+    generateRandomId,
+    validateAccountName,
+} from "@utils/index";
 import KeysManager from "@services/KeysManager";
 import KeyFingerprintService from "@services/KeyFingerprint";
 import { HiddenAccountUpdateError } from "@domains/CustomError";
@@ -140,7 +144,7 @@ class Account {
         this.primaryAsset = targetAsset;
     }
 
-    public static async create(
+    private static async fromSecret(
         accountOptions: TCreateAccountPayload,
         secretProvider: SecretsProvider,
     ): Promise<Account> {
@@ -187,15 +191,49 @@ class Account {
         });
     }
 
+    public static async create(
+        accountOptions: TCreateAccountPayload,
+        secretProvider: SecretsProvider,
+    ): Promise<Account> {
+        ensureValid(validateAccountName(accountOptions.name), {
+            context: "Account.create",
+        });
+
+        return Account.fromSecret(accountOptions, secretProvider);
+    }
+
+    public static async restore(
+        record: IAccountRecord,
+        secretProvider: SecretsProvider,
+    ): Promise<Account> {
+        const account: Account = await Account.fromSecret(
+            {
+                id: record.id,
+                name: record.name,
+                index: record.index ?? undefined,
+            },
+            secretProvider,
+        );
+
+        if (record.hidden) {
+            account.setHidden(true);
+        }
+
+        return account;
+    }
+
     public update(options: TEditableAccountOptions): void {
         if (this.isHidden()) {
             throw new HiddenAccountUpdateError(this.getId());
         }
 
-        if (!options.name) {
+        if (options.name === undefined) {
             return;
         }
 
+        ensureValid(validateAccountName(options.name), {
+            context: "Account.update",
+        });
         this.name = options.name;
     }
 

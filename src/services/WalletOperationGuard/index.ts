@@ -42,6 +42,10 @@ export default class WalletOperationGuardService extends ConcurrentOperationGuar
     }
 
     private getActionKey(action: WalletAction, signerId: string): string {
+        if (action === WalletAction.DERIVE_ACCOUNT) {
+            return `${WalletAction.SAVE_ACCOUNTS}:${signerId}`;
+        }
+
         return `${action}:${signerId}`;
     }
 
