@@ -1,3 +1,4 @@
+import { IReadOptions, ReadRateLimitError } from "@services/ReadRateLimiter";
 import { IBlockDto, IGetBlocksParams } from "@domains/ObserverClient";
 import { NodeApiProfile } from "@domains/NodeApiProfile";
 import {
@@ -21,7 +22,12 @@ import type { Pagination } from "@services/GraphqlParser/queryOptions";
 import type { SignedResult } from "@services/Signer";
 
 export interface IExploratoryDeployClient {
-    submitExploratoryDeploy(body: unknown): Promise<unknown>;
+    submitExploratoryDeploy(body: unknown, options?: IReadOptions): Promise<unknown>;
+}
+
+export interface IDeployReadOptions extends IReadOptions {
+    requireBlockHash?: boolean;
+    propagateRateLimit?: boolean;
 }
 
 export type ValidatorProbe =
@@ -65,14 +71,15 @@ export default abstract class NodeApiAdapter {
         return term;
     }
 
-    public exploreDeploy(term: string): Promise<unknown> {
+    public exploreDeploy(term: string, options?: IReadOptions): Promise<unknown> {
         return this.getExploreDeployClient().submitExploratoryDeploy(
             this.buildExploreDeployBody(term),
+            options,
         );
     }
 
-    public getDeploy(deployHash: string): Promise<unknown> {
-        return this.clients.observer.getDeploy(deployHash);
+    public getDeploy(deployHash: string, signal?: AbortSignal, options?: IReadOptions): Promise<unknown> {
+        return this.clients.observer.getDeploy(deployHash, signal, options);
     }
 
     public isDeployFinalized(deploy: IDeployInfo): boolean {
@@ -98,10 +105,14 @@ export default abstract class NodeApiAdapter {
 
     public getValidatorDeployStatus?(
         deployHash: string,
+        signal?: AbortSignal,
+        options?: IDeployReadOptions,
     ): Promise<ValidatorProbe | undefined>;
 
     public getObserverDeployStatus(
         deployHash: string,
+        signal?: AbortSignal,
+        options?: IDeployReadOptions,
     ): Promise<IDeployStatusResult> {
         return this.getDeployStatus(deployHash);
     }
@@ -109,17 +120,33 @@ export default abstract class NodeApiAdapter {
     public async getDeployStatus(
         deployHash: string,
     ): Promise<IDeployStatusResult> {
-        try {
-            const deploy = (await this.getDeploy(deployHash)) as IDeployInfo;
+        return this.readDeployStatus(deployHash);
+    }
 
-            if (!deploy?.blockHash) {
+    protected async readDeployStatus(
+        deployHash: string,
+        signal?: AbortSignal,
+        options?: IDeployReadOptions,
+    ): Promise<IDeployStatusResult & { blockHash?: string }> {
+        try {
+            const deploy = (await this.getDeploy(deployHash, signal, options)) as IDeployInfo;
+
+            const blockHash = deploy?.blockHash;
+            if (!blockHash || (options?.requireBlockHash && (typeof blockHash !== "string" || !blockHash.trim()))) {
                 return {
                     status: DeployStatus.DEPLOYING,
                 };
             }
 
-            return this.getIncludedDeployStatus(deploy);
+            const status = this.getIncludedDeployStatus(deploy);
+            return options?.requireBlockHash && typeof blockHash === "string"
+                ? { ...status, blockHash }
+                : status;
         } catch (error) {
+            if (options?.propagateRateLimit && error instanceof ReadRateLimitError) {
+                throw error;
+            }
+
             return this.getDeployStatusErrorResult(error);
         }
     }

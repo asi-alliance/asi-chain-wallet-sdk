@@ -1,4 +1,9 @@
-import { DEFAULT_AUTO_LOCK_MS, RequirePassword } from "@config/index";
+import type ReadRateLimiter from "@services/ReadRateLimiter";
+import type { IReadOptions, ReadRateLimitKey } from "@services/ReadRateLimiter";
+import {
+    DEFAULT_AUTO_LOCK_MS,
+    RequirePassword,
+} from "@config/index";
 import {
     INetworkConfig,
     INetworkRecord,
@@ -17,7 +22,7 @@ import ApiServiceRegistry from "@domains/ApiServiceRegistry";
 import {
     IDeployWatchCallbacks,
     IDeployWatchHandle,
-    IDeployWatchOptions,
+    IClientDeployWatchOptions,
 } from "@services/DeployStatusPoller";
 import Wallet, { Address } from "@domains/Wallet";
 import Account from "@domains/Account";
@@ -173,6 +178,7 @@ export interface ICreateClientFlags {
 
 export interface ICreateClientOptions {
     networksConfig: TNetworksConfig;
+    readRateLimitKey?: ReadRateLimitKey;
     defaultNetwork?: NetworkName;
     storageOptions?: IStorageFabricOptions;
     eventDispatcher?: IClientEventDispatcher;
@@ -191,6 +197,9 @@ interface IClientOptions {
 }
 
 export default class Client extends ClosableDomain {
+    private static closingRuntime?: Promise<void>;
+    private static runtimeUsers = 0;
+    private readonly deployWatches = new Set<IDeployWatchHandle>();
     private readonly walletManager: WalletManager;
     private readonly reservationAdapterManager: ReservationAdapterManager;
     private readonly eventBus: ClientEventBus;
@@ -233,10 +242,25 @@ export default class Client extends ClosableDomain {
         }
     }
 
+    public static async create(options: ICreateClientOptions): Promise<Client> {
+        while (Client.closingRuntime) {
+            await Client.closingRuntime;
+        }
+
+        Client.runtimeUsers++;
+        try {
+            return await Client.createWithStorage(options);
+        } catch (error) {
+            Client.releaseRuntime();
+            throw error;
+        }
+    }
+
     @SharedStorageAccess
-    public static async create({
+    private static async createWithStorage({
         networksConfig,
         defaultNetwork,
+        readRateLimitKey,
         storageOptions,
         eventDispatcher,
         onListenerError,
@@ -248,7 +272,7 @@ export default class Client extends ClosableDomain {
             withInsensitiveCacheStorage: flags?.withInsensitiveCacheStorage,
         });
 
-        await NetworkManager.initialize(networksConfig, defaultNetwork);
+        await NetworkManager.initialize(networksConfig, defaultNetwork, readRateLimitKey);
         ApiServiceRegistry.getInstance();
 
         return new Client({
@@ -317,15 +341,47 @@ export default class Client extends ClosableDomain {
         this.emitWalletsChanged();
     }
 
+    private static releaseRuntime(): void {
+        Client.runtimeUsers--;
+        const manager = ApiClientManager.getInstance();
+        if (Client.runtimeUsers || !manager.isReady()) {
+            return;
+        }
+
+        try {
+            StorageManager.close();
+            InsensitiveCacheStorageManager.close();
+            StorageBootstrap.close();
+        } finally {
+            manager.close();
+        }
+    }
+
     protected async onClose(): Promise<void> {
-        this.eventBus.clear();
-
-        await this.resetAndDrainRuntimeState();
-
-        StorageManager.close();
-        InsensitiveCacheStorageManager.close();
-        StorageBootstrap.close();
-        ApiClientManager.getInstance().close();
+        let signalClosed!: () => void;
+        const closing = new Promise<void>((resolve) => {
+            signalClosed = resolve;
+        });
+        const previous = Client.closingRuntime;
+        Client.closingRuntime = closing;
+        try {
+            this.eventBus.clear();
+            for (const watch of this.deployWatches) {
+                watch.cancel();
+            }
+            this.deployWatches.clear();
+            await this.resetAndDrainRuntimeState();
+        } finally {
+            await previous;
+            try {
+                Client.releaseRuntime();
+            } finally {
+                if (Client.closingRuntime === closing) {
+                    Client.closingRuntime = undefined;
+                }
+                signalClosed();
+            }
+        }
     }
 
     public generateMnemonic(
@@ -923,11 +979,12 @@ export default class Client extends ClosableDomain {
     }
 
     @EnsureActive
-    public async getBalance(address: Address): Promise<bigint> {
+    public async getBalance(address: Address, options?: IReadOptions): Promise<bigint> {
         const balance =
             await ApiServiceRegistry.getInstance().assets.getBalance(
                 address,
                 getNativeAsset(this.getCurrentNetwork().config),
+                options,
             );
 
         return balance.amount;
@@ -937,6 +994,7 @@ export default class Client extends ClosableDomain {
     public async getAvailableBalance(
         walletId: string,
         accountId: string,
+        options?: IReadOptions,
     ): Promise<bigint> {
         const account: Account = this.getAccount(walletId, accountId);
 
@@ -949,7 +1007,7 @@ export default class Client extends ClosableDomain {
             );
         }
 
-        const balance = await reservationAdapter.getBalance(account);
+        const balance = await reservationAdapter.getBalance(account, options);
 
         return balance.amount;
     }
@@ -976,6 +1034,7 @@ export default class Client extends ClosableDomain {
     public addTransactionReservation(
         request: TTransactionReservationRequest,
         password?: string,
+        { deferMonitoring = false }: { deferMonitoring?: boolean } = {},
     ): Promise<ITransactionReservation> {
         return ApiClientManager.getInstance().runNetworkOperation(
             async () => {
@@ -1011,12 +1070,19 @@ export default class Client extends ClosableDomain {
                         wallet,
                         payload,
                         passwordProvider,
+                        deferMonitoring,
                     );
 
                 return reservation;
             },
             { onBusyChanged: this.emitNetworkBusyChanged.bind(this) },
         );
+    }
+
+    /** Start observing an external reservation after its first submission attempt. */
+    @EnsureActive
+    public startReservationMonitoring(walletId: string, reservationId: string): void {
+        this.reservationAdapterManager.get(walletId)?.startMonitoring(reservationId);
     }
 
     @EnsureActive
@@ -1272,9 +1338,10 @@ export default class Client extends ClosableDomain {
     }
 
     @EnsureActive
-    public exploreDeploy(rholang: string): Promise<unknown> {
+    public exploreDeploy(rholang: string, options?: IReadOptions): Promise<unknown> {
         return ApiServiceRegistry.getInstance().deploy.exploreDeployData(
             rholang,
+            options,
         );
     }
 
@@ -1282,13 +1349,37 @@ export default class Client extends ClosableDomain {
     public watchDeploy(
         deployId: string,
         callbacks?: IDeployWatchCallbacks,
-        options?: IDeployWatchOptions,
+        options?: IClientDeployWatchOptions,
     ): IDeployWatchHandle {
-        return ApiServiceRegistry.getInstance().poller.watch(
+        const manager = ApiClientManager.getInstance();
+        const handle = manager.watchDeploy(
+            manager.createNetworkContext(options?.networkId),
             deployId,
             callbacks,
             options,
         );
+
+        if (!this.isActive()) {
+            handle.cancel();
+            return handle;
+        }
+
+        this.deployWatches.add(handle);
+        const detach = () => this.deployWatches.delete(handle);
+        void handle.done.then(detach, detach);
+
+        return {
+            done: handle.done,
+            cancel: () => {
+                detach();
+                handle.cancel();
+            },
+        };
+    }
+
+    @EnsureActive
+    public getReadRateLimiter(): ReadRateLimiter {
+        return ApiClientManager.getInstance().readRateLimiter;
     }
 
     public toDisplayAmount(atomicAmount: bigint): string {

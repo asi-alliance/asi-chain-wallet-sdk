@@ -1,4 +1,5 @@
-import NodeApiAdapter, { ValidatorProbe } from "@domains/NodeApiAdapter";
+import { ReadRateLimitError } from "@services/ReadRateLimiter";
+import NodeApiAdapter, { IDeployReadOptions, ValidatorProbe } from "@domains/NodeApiAdapter";
 import { IGetBlocksParams } from "@domains/ObserverClient";
 import { MAX_UINT256 } from "@utils/constants";
 import {
@@ -91,14 +92,22 @@ export default class RustNodeApiAdapter extends NodeApiAdapter {
 
     public async getValidatorDeployStatus(
         deployHash: string,
+        signal?: AbortSignal,
+        options?: IDeployReadOptions,
     ): Promise<ValidatorProbe | undefined> {
         let answer: unknown;
 
         try {
             answer = await this.clients.validator.getDeployFinalizationStatus(
                 deployHash,
+                signal,
+                options,
             );
-        } catch {
+        } catch (error) {
+            if (options?.propagateRateLimit && error instanceof ReadRateLimitError) {
+                throw error;
+            }
+
             return undefined;
         }
 
@@ -126,8 +135,10 @@ export default class RustNodeApiAdapter extends NodeApiAdapter {
 
     public getObserverDeployStatus(
         deployHash: string,
-    ): Promise<IDeployStatusResult> {
-        return super.getDeployStatus(deployHash);
+        signal?: AbortSignal,
+        options?: IDeployReadOptions,
+    ): Promise<IDeployStatusResult & { blockHash?: string }> {
+        return this.readDeployStatus(deployHash, signal, options);
     }
 
     protected getDeployStatusErrorResult(error: unknown): IDeployStatusResult {

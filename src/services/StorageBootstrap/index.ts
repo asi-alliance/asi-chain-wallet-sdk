@@ -90,6 +90,7 @@ class StorageBootstrap {
         storageOptions,
         withInsensitiveCacheStorage,
     }: IStorageBootstrapOptions = {}): Promise<void> {
+        persistedStorageFabric(StorageOperation.OPEN_DATABASE, storageOptions);
         const metadataRepository: StorageMetadataStorageRepository =
             StorageMetadataStorageRepository.getInstance(storageOptions);
 

@@ -1,3 +1,4 @@
+import type { ReadRateLimitKey } from "@services/ReadRateLimiter";
 import ApiClientManager from "@domains/ApiClientManager";
 import StorageManager from "@services/StorageManager";
 import {
@@ -22,6 +23,7 @@ class NetworkManager {
     public static async initialize(
         networksConfig: TNetworksConfig,
         defaultNetwork?: NetworkName,
+        readRateLimitKey?: ReadRateLimitKey,
     ): Promise<void> {
         const customNetworks: IPersistedNetworkRecord[] =
             await StorageManager.getCustomNetworks();
@@ -30,6 +32,7 @@ class NetworkManager {
             networksConfig,
             customNetworks,
             defaultNetwork,
+            readRateLimitKey,
         );
     }
 

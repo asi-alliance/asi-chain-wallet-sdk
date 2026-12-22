@@ -1,3 +1,4 @@
+import type { IReadOptions } from "@services/ReadRateLimiter";
 import BaseHttpClient from "@domains/BaseHttpClient";
 import { buildUrl } from "@utils/index";
 
@@ -22,8 +23,12 @@ export interface IGetBlocksParams {
 const BLOCKS_PATH: string = "api/blocks";
 
 export default class ObserverClient extends BaseHttpClient {
-    public getDeploy(deployHash: string) {
-        return this.get(`/api/deploy/${deployHash}`);
+    public getDeploy(deployHash: string, signal?: AbortSignal, options?: IReadOptions) {
+        return this.get(
+            `/api/deploy/${deployHash}`,
+            { signal },
+            options,
+        );
     }
 
     public getBlock(blockHash: string): Promise<IBlockDto> {
@@ -47,7 +52,11 @@ export default class ObserverClient extends BaseHttpClient {
         return this.get(path, view ? { params: { view } } : undefined);
     }
 
-    public submitExploratoryDeploy(body: unknown): Promise<any> {
-        return this.post("/api/explore-deploy", body);
+    public submitExploratoryDeploy(body: unknown, options?: IReadOptions): Promise<any> {
+        return this.postRead("/api/explore-deploy", body, options);
+    }
+
+    public getDataAtNameByBlockHash(body: unknown, options?: IReadOptions): Promise<unknown> {
+        return this.postRead("/api/data-at-name-by-block-hash", body, options);
     }
 }

@@ -393,7 +393,7 @@ loader.
 ## Routing (`playground/src/router`)
 
 - `paths.ts` — `PATHS` (`/wallets`, `/tx-history`, `/networks`, `/deploy`,
-  `/deploy-utils`, `/reservations`, default `/wallets`).
+  `/deploy-utils`, `/reservations`, `/storage`, default `/wallets`).
 - `routes.ts` — `PAGE_ROUTES` mapping each path to a label and page component.
 - `index.tsx` — `ApplicationNavigation` (NavLinks) and `PersistentPageRoutes`,
   which keep every page mounted and toggle visibility with `hidden` so page state
@@ -430,19 +430,18 @@ The page matches metadata to open wallets through a
 `walletsMetadata` is keyed by `signerId` while the in-memory wallets are keyed by
 `walletId`.
 
-Account removal is offered only when the SDK would actually allow it:
-`canRemoveAccount` requires an HD wallet with more than one account, and
-`AccountCard`'s `onRemove` prop is optional, so the delete control is not
-rendered at all otherwise. This mirrors the `@OnlyHDWallet` and
-`LastAccountRemovalError` guards rather than letting the user click into an
-error.
+The Hide action is available on visible non-root HD accounts when the wallet
+has more than one visible account. The separate hidden list offers Unhide for
+each entry. Closed wallets show the visible and hidden account counts from
+wallet metadata. The SDK still checks visibility and concurrent operations
+when a user clicks Hide or Unhide.
 
 `helpers.ts` builds `WalletPageHandlers`: `createPk`, `importPk`, `createHd`,
 `importHd`, `importKeyfile`, `openWallet`, `closeWallet`, `lockWallet`,
 `unlockWallet`, `deriveAccount`, `exportWalletKeyfile`, `removeWallet`,
-`renameAccount`, `removeAccount`. These open the relevant modals and call the
-matching `useSdk` methods through `withLoader`. Every failure path reports
-through `toErrorText`, so an alert carries the SDK error code, and
+`renameAccount`, `hideAccount`, `unhideAccount`. These open the relevant modals
+and call the matching `useSdk` methods through `withLoader`. Every failure path
+reports through `toErrorText`, so an alert carries the SDK error code, and
 `renameAccount` runs the prompted name through `toAccountNameError` before
 calling the SDK — the same `validateAccountName` rule, applied before a round
 trip.
@@ -460,9 +459,20 @@ The preview-then-select flow for wallet keyfile import, registered as
 The user picks a file and enters its password; the modal calls
 `previewWalletKeyfileImport` and renders the result: the wallet type, whether the
 secret already belongs to a stored wallet, and the per-account list with each
-entry marked `new` or `already-imported`. Only the new accounts are selectable,
+entry marked `new` or `already-imported`. Hidden accounts appear separately
+and retain their visibility when imported. Only the new accounts are selectable,
 so a selection cannot be built that the SDK would reject as a duplicate. It
 submits `IKeyfileImportPayload` with the chosen `accountIndexes`.
+
+### StoragePage (`pages/StoragePage/index.tsx`)
+
+The Storage route exports an encrypted JSON backup of the SDK's persisted tables
+and restores it into empty storage. It remains available when the SDK client
+fails to start. Export uses `ExportPersistedStorageService` with the backup
+password, and import takes the JSON file and that same password. While import is
+running, the rest of the playground is disabled. A successful import reloads the
+page so the client starts on restored data. The page also offers a separate
+clear action, with confirmation, through `StorageBootstrap.clear`.
 
 ### TxHistoryPage (`pages/TxHistoryPage/index.tsx`)
 
@@ -560,8 +570,9 @@ The deploy calls that sit outside the reserve-and-submit flow, in three panels:
   capped by the node maximum when one is available.
 - **Watch a deploy by id** — `sdk.watchDeploy` with a configurable interval and
   timeout, appending every `IDeployStatusResult` to a status log. It polls the
-  node of the current network and needs no wallet, so any deploy id works,
-  including one produced elsewhere.
+  network selected when the watch starts and needs no wallet. On Rust, it joins
+  any active monitor for the same deploy on that connection, including a
+  reservation watch.
 - **Exploratory deploy** — `sdk.exploreDeploy`, read-only, no unlock or password.
 
 Deploy ids are validated as signatures: hex only while typing
@@ -623,7 +634,7 @@ Represents one SDK `Account`. Shows name, address, available balance (via
 `TransferModal`, then runs `sdk.transfer` through `useSecureAction` — a confirm
 when a session is active, otherwise a `PasswordModal` — and shows
 `TransferCompletedModal`), Reload balance, Rename, Copy address, and Export
-(downloads the encrypted keyfile from `sdk.getExportedAccountData`).
+(downloads the public account descriptor from `sdk.getExportedAccountData`).
 
 The transfer itself runs inside `withLoader`, so the loader stays up until the
 reservation exists and the balance has been re-read, and the subscription to the
@@ -641,7 +652,7 @@ interface IAccountCardProps {
     walletId: string;
     account: Account;
     onRename: () => void;
-    onRemove: () => void;
+    onHide?: () => void;
 }
 ```
 
