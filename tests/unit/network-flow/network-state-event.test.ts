@@ -245,6 +245,52 @@ test("invalid service URLs are rejected without saving the network", async () =>
     await client.close();
 });
 
+test("partial network updates reject undefined required endpoints", async (t) => {
+    const { client, events }: INetworkStateContext = await createContext();
+    const custom: INetworkRecord = await client.addNetwork(
+        CUSTOM_NETWORK,
+        CUSTOM_NETWORK_CONFIG,
+    );
+    t.after(async () => {
+        await client.removeNetwork(custom.id);
+        await client.close();
+    });
+
+    const manager: ApiClientManager = ApiClientManager.getInstance();
+    const storedNetworks: IPersistedNetworkRecord[] =
+        await StorageManager.getCustomNetworks();
+    events.length = 0;
+
+    for (const config of [
+        { ValidatorURL: undefined },
+        { ReadOnlyURL: undefined },
+        { IndexerURL: undefined },
+    ]) {
+        const [field] = Object.keys(config);
+        const error: RegExp = new RegExp(`Invalid ${field}: URL is required`);
+
+        await assert.rejects(
+            () => client.updateNetwork(custom.id, { config }),
+            error,
+        );
+        assert.throws(() => manager.updateNetwork(custom.id, { config }), error);
+    }
+
+    assert.deepEqual(client.getNetwork(custom.id), custom);
+    assert.deepEqual(await StorageManager.getCustomNetworks(), storedNetworks);
+    assert.equal(events.length, 0);
+
+    const updatedIndexerUrl: string = "https://updated-indexer.example/graphql";
+    await client.updateNetwork(custom.id, {
+        config: { IndexerURL: updatedIndexerUrl },
+    });
+
+    assert.deepEqual(client.getNetwork(custom.id).config, {
+        ...custom.config,
+        IndexerURL: updatedIndexerUrl,
+    });
+});
+
 test("a failed storage write changes neither the state nor the listeners", async () => {
     console.log("\n=== FAILED STORAGE WRITE ===");
 

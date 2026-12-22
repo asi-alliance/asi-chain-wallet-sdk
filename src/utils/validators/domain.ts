@@ -266,10 +266,21 @@ export const validateBlockNumber = (
 
 export const validateNetworkConfigUrls = (
     config: Partial<INetworkConfig>,
-    { allowEmpty }: { allowEmpty: boolean },
+    {
+        allowEmpty,
+        rejectUndefinedRequiredUrls = false,
+    }: { allowEmpty: boolean; rejectUndefinedRequiredUrls?: boolean },
 ): { isValid: boolean; error?: string } => {
     for (const field of NETWORK_URL_FIELDS) {
         const url: string | undefined = config[field];
+
+        if (
+            url === undefined &&
+            rejectUndefinedRequiredUrls &&
+            Object.prototype.hasOwnProperty.call(config, field)
+        ) {
+            return { isValid: false, error: `Invalid ${field}: URL is required` };
+        }
 
         if (url === undefined) {
             continue;
