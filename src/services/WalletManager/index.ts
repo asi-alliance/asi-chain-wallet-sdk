@@ -10,6 +10,7 @@ import { WalletAction } from "@domains/CustomError";
 import WalletOperationGuardService from "@services/WalletOperationGuard";
 import WalletUniquenessService from "@services/WalletUniqueness";
 import LegacyFingerprintService from "@services/LegacyFingerprint";
+import { ensureValid, validateWalletAccountCount } from "@utils/index";
 
 export interface IAccountMetadata {
     id: string;
@@ -198,6 +199,13 @@ export default class WalletManager extends ItemManager<Wallet> {
             WalletAction.DERIVE_ACCOUNT,
             signerId,
             async () => {
+                const storedAccounts: IAccountRecord[] =
+                    await StorageManager.getAccountsBySignerId(signerId);
+                ensureValid(
+                    validateWalletAccountCount(storedAccounts.length + 1),
+                    { context: "WalletManager.deriveAccount" },
+                );
+
                 const { account, accountId } = await wallet.deriveAccount(
                     { name: accountName },
                     passwordProvider,
@@ -310,6 +318,12 @@ export default class WalletManager extends ItemManager<Wallet> {
         return WalletManager.operationsGuard.runWalletMutation(
             currentWallet.getSigner().getId(),
             async () => {
+                if (name === undefined) {
+                    throw new Error(
+                        "WalletManager.renameAccount: Account name is required",
+                    );
+                }
+
                 currentWallet.updateAccount(accountId, { name });
 
                 await StorageManager.updateAccount(accountId, { name });

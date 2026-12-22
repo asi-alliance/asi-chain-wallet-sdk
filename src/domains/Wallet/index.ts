@@ -253,6 +253,10 @@ export default class Wallet {
         );
     }
 
+    public ensureCanAddAccounts(accounts: Account[]): void {
+        this.accountManager.ensureCanAddAccounts(accounts);
+    }
+
     @EnsureWalletMutationAllowed
     public addAccounts(accounts: Account[]): void {
         this.accountManager.addAccounts(accounts);
@@ -516,18 +520,10 @@ export default class Wallet {
                 );
             }
 
-            const account = await Account.create(
-                {
-                    id: record.id,
-                    name: record.name,
-                    index: record.index ?? undefined,
-                },
+            const account: Account = await Account.restore(
+                record,
                 secretProvider,
             );
-
-            if (record.hidden) {
-                account.setHidden(true);
-            }
 
             accountsMap.set(account.getId(), account);
         }
