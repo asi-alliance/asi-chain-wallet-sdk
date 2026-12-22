@@ -3,6 +3,7 @@ import SecretsProvider from "@domains/SecretsProvider";
 import Wallet from "@domains/Wallet";
 import { WalletTypes } from "@domains/Signer";
 import CryptoService, { EncryptedData } from "@services/Crypto";
+import WalletOperationGuardService from "@services/WalletOperationGuard";
 
 export interface IKeyfileAccount {
     name: string;
@@ -50,26 +51,35 @@ export default class KeyfileSerializer {
         wallet: Wallet,
         passwordProvider: SecretsProvider,
     ): Promise<IKeyfileWallet> => {
-        const accounts: IKeyfileWalletAccount[] = [
-            ...wallet.getAccounts(),
-            ...wallet.getHiddenAccounts(),
-        ].map(KeyfileSerializer.serializeWalletAccount);
+        return WalletOperationGuardService.getInstance().runWalletExport(
+            wallet.getSigner().getId(),
+            async () => {
+                const accounts: IKeyfileWalletAccount[] = [
+                    ...wallet.getAccounts(),
+                    ...wallet.getHiddenAccounts(),
+                ].map(KeyfileSerializer.serializeWalletAccount);
 
-        const nextDerivationIndex: number | null =
-            wallet.getNextDerivationIndex();
+                const nextDerivationIndex: number | null =
+                    wallet.getNextDerivationIndex();
 
-        const payload: IKeyfileWalletAccount[] | IKeyfileWalletAccounts =
-            nextDerivationIndex === null
-                ? accounts
-                : { accounts, nextDerivationIndex };
+                const payload:
+                    | IKeyfileWalletAccount[]
+                    | IKeyfileWalletAccounts =
+                    nextDerivationIndex === null
+                        ? accounts
+                        : { accounts, nextDerivationIndex };
 
-        return {
-            walletType: wallet.getType(),
-            encryptedPrivateData: wallet.getSigner().getEncryptedSecret(),
-            encryptedAccounts: await CryptoService.encryptWithPassword(
-                JSON.stringify(payload),
-                passwordProvider.getSecret().password,
-            ),
-        };
+                return {
+                    walletType: wallet.getType(),
+                    encryptedPrivateData: wallet
+                        .getSigner()
+                        .getEncryptedSecret(),
+                    encryptedAccounts: await CryptoService.encryptWithPassword(
+                        JSON.stringify(payload),
+                        passwordProvider.getSecret().password,
+                    ),
+                };
+            },
+        );
     };
 }

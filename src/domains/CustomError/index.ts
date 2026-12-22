@@ -66,6 +66,8 @@ export enum WalletAction {
     DERIVE_ACCOUNT = "DERIVE_ACCOUNT",
     SAVE_ACCOUNTS = "SAVE_ACCOUNTS",
     SUBMIT_DEPLOY = "SUBMIT_DEPLOY",
+    EXPORT_KEYFILE = "EXPORT_KEYFILE",
+    UPDATE_WALLET = "UPDATE_WALLET",
 }
 
 export enum ReservationAction {

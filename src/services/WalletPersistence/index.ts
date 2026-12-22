@@ -83,17 +83,23 @@ export default class WalletPersistenceService {
         secretProvider: SecretsProvider,
         getOpenWallet?: () => Wallet | null,
     ): Promise<Account[]> {
-        const createdAccounts: Account[] = await AccountsService.createAccounts(
-            accounts,
-            secretProvider,
-        );
-
-        await WalletPersistenceService.persistAccounts(
+        return WalletOperationGuardService.getInstance().runWalletMutation(
             signerId,
-            createdAccounts,
-            getOpenWallet,
-        );
+            async () => {
+                const createdAccounts: Account[] =
+                    await AccountsService.createAccounts(
+                        accounts,
+                        secretProvider,
+                    );
 
-        return createdAccounts;
+                await WalletPersistenceService.persistAccounts(
+                    signerId,
+                    createdAccounts,
+                    getOpenWallet,
+                );
+
+                return createdAccounts;
+            },
+        );
     }
 }
