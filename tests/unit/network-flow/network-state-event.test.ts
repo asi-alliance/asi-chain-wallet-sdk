@@ -344,11 +344,11 @@ test("a failed storage write changes neither the state nor the listeners", async
     assert.equal(client.getNetwork(custom.id).id, custom.id);
     assert.equal(events.length, 1);
 
-    await client.removeNetwork(custom.id);
+    assert.equal(await client.removeNetwork(custom.id), undefined);
     await client.close();
 });
 
-test("removing the selected network reports the new list and the new selection", async () => {
+test("removing the selected network returns its record and reports the new selection", async () => {
     console.log("\n=== REMOVE OF THE SELECTED NETWORK ===");
 
     const { client, events }: INetworkStateContext = await createContext();
@@ -364,7 +364,11 @@ test("removing the selected network reports the new list and the new selection",
 
     events.length = 0;
 
-    await client.removeNetwork(custom.id);
+    const removed: INetworkRecord =
+        await client.removeNetworkWithResult(custom.id);
+
+    assert.deepEqual(removed, custom);
+    assert.equal(await countStoredByName(custom.name), 0);
 
     const [networksState]: INetworksState[] = events;
 
@@ -386,6 +390,13 @@ test("removing the selected network reports the new list and the new selection",
     const selectedId: NetworkId = networksState.selectedNetwork.id;
 
     assert.notEqual(selectedId, custom.id);
+    assert.equal(client.getCurrentNetworkId(), selectedId);
+
+    await assert.rejects(
+        () => client.removeNetworkWithResult(custom.id),
+        /Network config is not found/,
+    );
+    assert.equal(events.length, 1);
     assert.equal(client.getCurrentNetworkId(), selectedId);
 
     await client.close();
