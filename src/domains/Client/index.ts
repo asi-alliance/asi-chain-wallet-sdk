@@ -906,6 +906,7 @@ export default class Client extends ClosableDomain {
                     signerId,
                     payload.accounts,
                     secretProvider,
+                    () => this.walletManager.getBySignerId(signerId),
                 ),
         );
 
@@ -913,8 +914,6 @@ export default class Client extends ClosableDomain {
             this.walletManager.getBySignerId(signerId);
 
         if (wallet) {
-            wallet.addAccounts(accounts);
-
             this.emitAccountsChanged(wallet.getId());
             this.emitWalletsChanged();
         }

@@ -1,6 +1,7 @@
 import type Account from "@domains/Account";
 import type { TImportAccountPayload } from "@domains/Account";
 import type SecretsProvider from "@domains/SecretsProvider";
+import type Wallet from "@domains/Wallet";
 import { WalletAction } from "@domains/CustomError";
 import AccountsService from "@services/Accounts";
 import StorageManager from "@services/StorageManager";
@@ -13,9 +14,10 @@ import {
 } from "@utils/validators";
 
 export default class WalletPersistenceService {
-    public static async saveAccounts(
+    private static async persistAccounts(
         signerId: string,
         accounts: Account[],
+        getOpenWallet?: () => Wallet | null,
     ): Promise<void> {
         return WalletOperationGuardService.getInstance().runWalletAction(
             WalletAction.SAVE_ACCOUNTS,
@@ -41,6 +43,10 @@ export default class WalletPersistenceService {
                     );
                 }
 
+                const wallet: Wallet | null = getOpenWallet?.() ?? null;
+
+                wallet?.ensureCanAddAccounts(accounts);
+
                 await StorageManager.saveAccounts(
                     accounts.map((account: Account) => ({
                         id: account.getId(),
@@ -48,21 +54,45 @@ export default class WalletPersistenceService {
                         signerId,
                     })),
                 );
+
+                try {
+                    const currentWallet: Wallet | null = getOpenWallet?.() ?? null;
+
+                    currentWallet?.addAccounts(accounts);
+                } catch (error: unknown) {
+                    await StorageManager.deleteMultipleAccounts(
+                        accounts.map((account: Account) => account.getId()),
+                    );
+
+                    throw error;
+                }
             },
         );
+    }
+
+    public static async saveAccounts(
+        signerId: string,
+        accounts: Account[],
+    ): Promise<void> {
+        return WalletPersistenceService.persistAccounts(signerId, accounts);
     }
 
     public static async createAccounts(
         signerId: string,
         accounts: TImportAccountPayload[],
         secretProvider: SecretsProvider,
+        getOpenWallet?: () => Wallet | null,
     ): Promise<Account[]> {
         const createdAccounts: Account[] = await AccountsService.createAccounts(
             accounts,
             secretProvider,
         );
 
-        await WalletPersistenceService.saveAccounts(signerId, createdAccounts);
+        await WalletPersistenceService.persistAccounts(
+            signerId,
+            createdAccounts,
+            getOpenWallet,
+        );
 
         return createdAccounts;
     }

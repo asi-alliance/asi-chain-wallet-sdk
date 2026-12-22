@@ -244,6 +244,10 @@ export default class Wallet {
         );
     }
 
+    public ensureCanAddAccounts(accounts: Account[]): void {
+        this.accountManager.ensureCanAddAccounts(accounts);
+    }
+
     public addAccounts(accounts: Account[]): void {
         this.accountManager.addAccounts(accounts);
     }

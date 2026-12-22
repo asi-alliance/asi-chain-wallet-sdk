@@ -49,15 +49,21 @@ const { blake2bHex } = blakejs;
 
 export const validateAccountName = (
     name: string,
+    maxLength: number = MAX_KEYFILE_ACCOUNT_NAME_LENGTH,
 ): { isValid: boolean; error?: string } => {
     if (!isNonEmptyString(name)) {
         return { isValid: false, error: "Account name is required" };
     }
 
-    if (name.length > MAX_KEYFILE_ACCOUNT_NAME_LENGTH) {
+    const limit: number =
+        maxLength < MAX_KEYFILE_ACCOUNT_NAME_LENGTH
+            ? maxLength
+            : MAX_KEYFILE_ACCOUNT_NAME_LENGTH;
+
+    if (name.length > limit) {
         return {
             isValid: false,
-            error: `Account name must be ${MAX_KEYFILE_ACCOUNT_NAME_LENGTH} characters or less`,
+            error: `Account name must be ${limit} characters or less`,
         };
     }
 

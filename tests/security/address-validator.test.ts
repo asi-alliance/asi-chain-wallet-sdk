@@ -96,4 +96,15 @@ test("validateAccountName enforces the shared account name bounds", () => {
         "a".repeat(MAX_KEYFILE_ACCOUNT_NAME_LENGTH - 1) + "/";
     const valid = validateAccountName(maxLengthName);
     assert.equal(valid.isValid, true);
+
+    assert.equal(validateAccountName("a".repeat(30), 30).isValid, true);
+
+    const customLimit = validateAccountName("a".repeat(31), 30);
+    assert.equal(customLimit.isValid, false);
+    assert.equal(customLimit.error, "Account name must be 30 characters or less");
+
+    assert.deepEqual(
+        validateAccountName(tooLongName, MAX_KEYFILE_ACCOUNT_NAME_LENGTH + 1),
+        tooLong,
+    );
 });

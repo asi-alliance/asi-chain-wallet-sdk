@@ -258,6 +258,12 @@ export default class WalletManager extends ItemManager<Wallet> {
             throw new Error("WalletManager.renameAccount: unknown wallet id");
         }
 
+        if (name === undefined) {
+            throw new Error(
+                "WalletManager.renameAccount: Account name is required",
+            );
+        }
+
         currentWallet.updateAccount(accountId, { name });
 
         await StorageManager.updateAccount(accountId, { name });

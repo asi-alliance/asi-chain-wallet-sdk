@@ -1110,6 +1110,93 @@ test("derivation and keyfile imports enforce the stored account limit", async ()
     assert.equal(remaining.some((account) => account.index === 2), false);
 });
 
+test("keyfile imports preserve storage when an open wallet exceeds its account limit", async (t) => {
+    const client: Client = await createClient();
+    const wallet: Wallet = await client.createHDWallet(
+        { mnemonic: MNEMONIC, accountName: "Main" },
+        PASSWORD,
+    );
+    const signerId: string = wallet.getSigner().getId();
+    const keyfile: IWalletKeyfile = await client.exportWalletKeyfile(
+        wallet.getId(),
+        PASSWORD,
+    );
+    const source: IWalletKeyfile = {
+        ...keyfile,
+        encryptedAccounts: await encryptKeyfileAccounts([
+            { name: "Extra", index: 1 },
+        ]),
+    };
+    const root: Account = wallet.getAccounts()[0];
+    const existingAccounts: Account[] = Array.from(
+        { length: MAX_KEYFILE_ACCOUNTS - 1 },
+        (_, offset) => {
+            const index: number = offset + 2;
+            const account = new Account({
+                id: `memory-only-${index}`,
+                name: `Account ${index}`,
+                index,
+                address: root.getAddress(),
+                publicKey: root.getPublicKey(),
+            });
+            account.setHidden(true);
+
+            return account;
+        },
+    );
+    const lastAccount: Account = existingAccounts[existingAccounts.length - 1];
+
+    wallet.addAccounts(existingAccounts.slice(0, -1));
+
+    const saveAccounts = StorageManager.saveAccounts;
+    const write = t.mock.method(
+        StorageManager,
+        "saveAccounts",
+        async (...args: Parameters<typeof saveAccounts>) => {
+            await saveAccounts(...args);
+            wallet.addAccounts([lastAccount]);
+        },
+    );
+    const limitError: RegExp = new RegExp(
+        `Wallet must contain ${MAX_KEYFILE_ACCOUNTS} accounts or less`,
+    );
+
+    await assert.rejects(
+        () => client.importKeyfileAccounts(source, PASSWORD),
+        limitError,
+    );
+
+    assert.equal(write.mock.callCount(), 1);
+    assert.equal(wallet.getHiddenAccounts().length, MAX_KEYFILE_ACCOUNTS - 1);
+    assert.equal(
+        (await StorageManager.getAccountsBySignerId(signerId)).length,
+        1,
+    );
+
+    await assert.rejects(
+        () => client.importKeyfileAccounts(source, PASSWORD),
+        limitError,
+    );
+
+    assert.equal(write.mock.callCount(), 1);
+    assert.equal(
+        (await StorageManager.getAccountsBySignerId(signerId)).length,
+        1,
+    );
+
+    write.mock.restore();
+    client.closeWallet(wallet.getId());
+
+    const imported: IKeyfileAccountsImportResult =
+        await client.importKeyfileAccounts(source, PASSWORD);
+
+    assert.equal(imported.importedAccountIds.length, 1);
+    assert.equal(
+        (await StorageManager.getAccountsBySignerId(signerId)).length,
+        2,
+    );
+});
+
 test("a legacy account with an overlong name can still be opened and exported", async () => {
     const manager = new WalletManager();
     const wallet: Wallet = await manager.createPrivateKey(
@@ -1146,6 +1233,22 @@ test("a legacy account with an overlong name can still be opened and exported", 
     const validName: string =
         "x".repeat(MAX_KEYFILE_ACCOUNT_NAME_LENGTH - 1) + ":";
     await restoredManager.renameAccount(restored.getId(), accountId, validName);
+
+    await assert.rejects(
+        () =>
+            restoredManager.renameAccount(
+                restored.getId(),
+                accountId,
+                undefined as unknown as string,
+            ),
+        /Account name is required/,
+    );
+    restored.updateAccount(accountId, {});
+    restored.updateAccount(accountId, { name: undefined });
+
+    assert.equal(restored.getAccount(accountId).getName(), validName);
+    assert.equal((await StorageManager.getAccount(accountId)).name, validName);
+
     const correctedKeyfile: IWalletKeyfile = await exportKeyfile(restored);
     assert.deepEqual(await readKeyfileAccounts(correctedKeyfile), [
         { name: validName, index: null },

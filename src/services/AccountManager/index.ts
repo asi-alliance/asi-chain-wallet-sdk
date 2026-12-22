@@ -66,9 +66,11 @@ export default class AccountManager extends ItemManager<Account> {
         return { account, accountId };
     }
 
-    public addAccounts(accounts: Account[]): void {
+    public ensureCanAddAccounts(accounts: Account[]): void {
         const newIds: Set<string> = new Set(
-            accounts.map((account) => account.getId()).filter((id) => !this.has(id)),
+            accounts
+                .map((account: Account) => account.getId())
+                .filter((id: string) => !this.has(id)),
         );
 
         if (newIds.size > 0) {
@@ -85,6 +87,10 @@ export default class AccountManager extends ItemManager<Account> {
                 });
             }
         }
+    }
+
+    public addAccounts(accounts: Account[]): void {
+        this.ensureCanAddAccounts(accounts);
 
         const entries: [string, Account][] = accounts.map(
             (account: Account) => [account.getId(), account],
