@@ -976,11 +976,13 @@ export default class Client extends ClosableDomain {
     }
 
     @EnsureActive
-    public async getBalance(address: Address, options?: IReadOptions): Promise<bigint> {
+    public async getBalance(
+        address: Address,
+        options?: IReadOptions,
+    ): Promise<bigint> {
         const balance =
-            await ApiServiceRegistry.getInstance().assets.getBalance(
+            await ApiServiceRegistry.getInstance().assets.getNativeBalance(
                 address,
-                getNativeAsset(this.getCurrentNetwork().config),
                 options,
             );
 
