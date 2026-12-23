@@ -14,12 +14,15 @@ import {
     StorageOperationError,
 } from "@domains/CustomError";
 import { ITableRecord, ITableService } from "@domains/TableService";
-import { IStorageFabricOptions, persistedStorageFabric } from "@fabrics/storage";
+import {
+    IStorageFabricOptions,
+    persistedStorageFabric,
+    storageAccessFabric,
+} from "@fabrics/storage";
 import StorageManager from "@services/StorageManager";
 import InsensitiveCacheStorageManager from "@services/InsensitiveCacheStorageManager";
 import StorageMigrationRunner from "@services/StorageMigrationRunner";
 import StorageAccessGuard from "@services/StorageAccessGuard";
-import { SharedStorageAccess } from "@utils/decorators";
 import type { IPersistedStorageTableNames } from "@utils/validators";
 
 export const PERSISTED_STORAGE_TABLES: IPersistedStorageTableNames = {
@@ -85,12 +88,10 @@ class StorageBootstrap {
         });
     };
 
-    @SharedStorageAccess
-    public static async init({
+    private static async initialize({
         storageOptions,
         withInsensitiveCacheStorage,
-    }: IStorageBootstrapOptions = {}): Promise<void> {
-        persistedStorageFabric(StorageOperation.OPEN_DATABASE, storageOptions);
+    }: IStorageBootstrapOptions): Promise<void> {
         const metadataRepository: StorageMetadataStorageRepository =
             StorageMetadataStorageRepository.getInstance(storageOptions);
 
@@ -114,19 +115,37 @@ class StorageBootstrap {
         await runner.run();
     }
 
-    public static clear = (
+    public static async init(
+        options: IStorageBootstrapOptions = {},
+    ): Promise<void> {
+        const storage = persistedStorageFabric(
+            StorageOperation.OPEN_DATABASE,
+            options.storageOptions,
+        );
+
+        await StorageAccessGuard.runShared(
+            () => StorageBootstrap.initialize(options),
+            storageAccessFabric(storage),
+        );
+    }
+
+    public static clear = async (
         storageOptions?: IStorageFabricOptions,
-    ): Promise<void> =>
-        StorageAccessGuard.runExclusive(async () => {
-            const storage = persistedStorageFabric(
-                StorageOperation.CLEAR_DATABASE,
-                storageOptions,
-            );
+    ): Promise<void> => {
+        const storage = persistedStorageFabric(
+            StorageOperation.CLEAR_DATABASE,
+            storageOptions,
+        );
 
-            await storage.init();
+        await StorageAccessGuard.runExclusive(
+            async () => {
+                await storage.init();
 
-            await clearPersistedStorageTables(storage);
-        });
+                await clearPersistedStorageTables(storage);
+            },
+            storageAccessFabric(storage),
+        );
+    };
 
     public static close = (): void => {
         StorageMetadataStorageRepository.getInstance().close();

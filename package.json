@@ -52,6 +52,7 @@
         "blakejs": "^1.2.1",
         "bs58": "^6.0.0",
         "buffer": "^6.0.3",
+        "fs-native-extensions": "^1.5.3",
         "js-sha3": "^0.9.3",
         "node-persist": "^4.0.4"
     },

@@ -9,13 +9,27 @@ const WEB_LOCK_MODES: Record<OperationScopeMode, LockMode> = {
     [OperationScopeMode.EXCLUSIVE]: "exclusive",
 };
 
+export interface IStorageAccessScope {
+    getAccessScopeKey(): string;
+    runSharedAccess<T>(operation: () => Promise<T>, wait: boolean): Promise<T>;
+    runExclusiveAccess<T>(operation: () => Promise<T>, wait: boolean): Promise<T>;
+}
+
 export default class StorageAccessGuard {
     private static readonly processGuard: ConcurrentOperationGuardService =
         new ConcurrentOperationGuardService();
-    private static exclusiveFinished: Promise<void> | null = null;
+    private static readonly exclusiveFinished: Map<string, Promise<void>> =
+        new Map();
+    private static defaultScope: IStorageAccessScope | null = null;
+
+    public static setDefaultScope(scope: IStorageAccessScope | null): void {
+        StorageAccessGuard.defaultScope = scope;
+    }
 
     private static getLockManager(): LockManager | null {
-        return typeof navigator !== "undefined" && navigator.locks
+        return typeof window !== "undefined" &&
+            typeof navigator !== "undefined" &&
+            navigator.locks
             ? navigator.locks
             : null;
     }
@@ -40,22 +54,60 @@ export default class StorageAccessGuard {
     }
 
     private static runInProcess<T>(
+        key: string,
         mode: OperationScopeMode,
         operation: () => Promise<T>,
     ): Promise<T> {
+        const hasUnboundConflict: boolean =
+            mode === OperationScopeMode.EXCLUSIVE
+                ? StorageAccessGuard.processGuard.hasScopeHolders(
+                      PERSISTED_STORAGE_LOCK_NAME,
+                  )
+                : StorageAccessGuard.processGuard.hasExclusiveScope(
+                      PERSISTED_STORAGE_LOCK_NAME,
+                  );
+
+        if (key !== PERSISTED_STORAGE_LOCK_NAME && hasUnboundConflict) {
+            return Promise.reject(new StorageBusyError());
+        }
+
         return StorageAccessGuard.processGuard.run(
             new Map(),
             () => new StorageBusyError(),
             operation,
             {
-                key: PERSISTED_STORAGE_LOCK_NAME,
+                key,
                 mode,
-                owner: PERSISTED_STORAGE_LOCK_NAME,
+                owner: key,
             },
         );
     }
 
-    public static runShared<T>(operation: () => Promise<T>): Promise<T> {
+    private static getScopeKey(scope: IStorageAccessScope | null): string {
+        return scope
+            ? `${PERSISTED_STORAGE_LOCK_NAME}:${scope.getAccessScopeKey()}`
+            : PERSISTED_STORAGE_LOCK_NAME;
+    }
+
+    private static runWithScope<T>(
+        scope: IStorageAccessScope | null,
+        mode: OperationScopeMode,
+        operation: () => Promise<T>,
+        wait: boolean = false,
+    ): Promise<T> {
+        if (!scope) {
+            return operation();
+        }
+
+        return mode === OperationScopeMode.SHARED
+            ? scope.runSharedAccess(operation, wait)
+            : scope.runExclusiveAccess(operation, wait);
+    }
+
+    public static runShared<T>(
+        operation: () => Promise<T>,
+        scope: IStorageAccessScope | null = StorageAccessGuard.defaultScope,
+    ): Promise<T> {
         const lockManager: LockManager | null =
             StorageAccessGuard.getLockManager();
 
@@ -68,13 +120,27 @@ export default class StorageAccessGuard {
         }
 
         return StorageAccessGuard.runInProcess(
+            StorageAccessGuard.getScopeKey(scope),
             OperationScopeMode.SHARED,
-            operation,
+            () =>
+                StorageAccessGuard.runWithScope(
+                    scope,
+                    OperationScopeMode.SHARED,
+                    operation,
+                ),
+        );
+    }
+
+    private static getExclusiveFinished(key: string): Promise<void> | undefined {
+        return (
+            StorageAccessGuard.exclusiveFinished.get(key) ??
+            StorageAccessGuard.exclusiveFinished.get(PERSISTED_STORAGE_LOCK_NAME)
         );
     }
 
     public static async runSharedWhenAvailable<T>(
         operation: () => Promise<T>,
+        scope: IStorageAccessScope | null = StorageAccessGuard.defaultScope,
     ): Promise<T> {
         const lockManager: LockManager | null =
             StorageAccessGuard.getLockManager();
@@ -88,17 +154,32 @@ export default class StorageAccessGuard {
             );
         }
 
-        while (StorageAccessGuard.exclusiveFinished) {
-            await StorageAccessGuard.exclusiveFinished;
+        const key: string = StorageAccessGuard.getScopeKey(scope);
+        let finished: Promise<void> | undefined =
+            StorageAccessGuard.getExclusiveFinished(key);
+
+        while (finished) {
+            await finished;
+            finished = StorageAccessGuard.getExclusiveFinished(key);
         }
 
         return StorageAccessGuard.runInProcess(
+            key,
             OperationScopeMode.SHARED,
-            operation,
+            () =>
+                StorageAccessGuard.runWithScope(
+                    scope,
+                    OperationScopeMode.SHARED,
+                    operation,
+                    true,
+                ),
         );
     }
 
-    public static runExclusive<T>(operation: () => Promise<T>): Promise<T> {
+    public static runExclusive<T>(
+        operation: () => Promise<T>,
+        scope: IStorageAccessScope | null = StorageAccessGuard.defaultScope,
+    ): Promise<T> {
         const lockManager: LockManager | null =
             StorageAccessGuard.getLockManager();
 
@@ -110,13 +191,21 @@ export default class StorageAccessGuard {
             );
         }
 
+        const key: string = StorageAccessGuard.getScopeKey(scope);
         let acquired: boolean = false;
         const result: Promise<T> = StorageAccessGuard.runInProcess(
+            key,
             OperationScopeMode.EXCLUSIVE,
             () => {
                 acquired = true;
 
-                return Promise.resolve().then(operation);
+                return Promise.resolve().then(() =>
+                    StorageAccessGuard.runWithScope(
+                        scope,
+                        OperationScopeMode.EXCLUSIVE,
+                        operation,
+                    ),
+                );
             },
         );
 
@@ -129,11 +218,11 @@ export default class StorageAccessGuard {
             () => undefined,
         );
 
-        StorageAccessGuard.exclusiveFinished = finished;
+        StorageAccessGuard.exclusiveFinished.set(key, finished);
 
         void finished.then(() => {
-            if (StorageAccessGuard.exclusiveFinished === finished) {
-                StorageAccessGuard.exclusiveFinished = null;
+            if (StorageAccessGuard.exclusiveFinished.get(key) === finished) {
+                StorageAccessGuard.exclusiveFinished.delete(key);
             }
         });
 
