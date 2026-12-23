@@ -419,7 +419,7 @@ test("private key keyfile round trip restores the same address", async () => {
     assert.equal((await StorageManager.getAccounts()).length, 1);
 });
 
-test("legacy hd keyfile restores every account and keeps the index gap derivable", async () => {
+test("legacy hd keyfile restores every account and derives above the highest index", async () => {
     console.log("\n=== HD KEYFILE ROUND TRIP ===");
 
     const walletManager = new WalletManager();
@@ -450,7 +450,7 @@ test("legacy hd keyfile restores every account and keeps the index gap derivable
 
     const { account } = await walletManager.deriveAccount(
         imported.getId(),
-        "Filler",
+        "Next account",
         passwordProvider,
     );
 
@@ -459,7 +459,7 @@ test("legacy hd keyfile restores every account and keeps the index gap derivable
         address: account.getAddress(),
     });
 
-    assert.equal(account.getIndex(), 1);
+    assert.equal(account.getIndex(), 3);
 });
 
 test("hd keyfile restores hidden addresses and resumes derivation after reopening", async () => {

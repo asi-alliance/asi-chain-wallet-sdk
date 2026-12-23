@@ -27,6 +27,7 @@ export type TWalletOperationOwner =
 enum WalletOperationKeyPrefix {
     SCOPE = "WALLET_SCOPE",
     REMOVAL = "WALLET_REMOVAL",
+    DERIVATION = "WALLET_DERIVATION",
 }
 
 export default class WalletOperationGuardService extends ConcurrentOperationGuardService<TWalletOperationOwner> {
@@ -65,6 +66,10 @@ export default class WalletOperationGuardService extends ConcurrentOperationGuar
         return `${WalletOperationKeyPrefix.REMOVAL}:${walletId}`;
     }
 
+    private getWalletDerivationKey(signerId: string): string {
+        return `${WalletOperationKeyPrefix.DERIVATION}:${signerId}`;
+    }
+
     private getWalletScope(
         action: WalletAction,
         signerId: string,
@@ -100,6 +105,33 @@ export default class WalletOperationGuardService extends ConcurrentOperationGuar
             () =>
                 new WalletActionInProgressError(
                     WalletAction.UPDATE_WALLET,
+                    signerId,
+                ),
+            operation,
+            this.getWalletScope(WalletAction.UPDATE_WALLET, signerId),
+        );
+    }
+
+    public ensureWalletDerivationIsIdle(signerId: string): void {
+        if (this.has(this.getWalletDerivationKey(signerId))) {
+            throw new WalletActionInProgressError(
+                WalletAction.SAVE_ACCOUNTS,
+                signerId,
+            );
+        }
+    }
+
+    public async runWalletDerivation<T>(
+        signerId: string,
+        operation: () => Promise<T>,
+    ): Promise<T> {
+        this.ensureWalletMutationAllowed(signerId);
+
+        return this.run(
+            new Map([[this.getWalletDerivationKey(signerId), { signerId }]]),
+            () =>
+                new WalletActionInProgressError(
+                    WalletAction.SAVE_ACCOUNTS,
                     signerId,
                 ),
             operation,

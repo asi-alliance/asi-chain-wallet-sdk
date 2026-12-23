@@ -147,6 +147,19 @@ export function EnsureWalletMutationAllowed<
     };
 }
 
+export function EnsureWalletDerivationIsIdle<
+    This extends IWalletOperationsContext,
+    Args extends any[],
+    Return,
+>(target: (...args: Args) => Return, _context: ClassMethodDecoratorContext) {
+    return function (this: This, ...args: Args): Return {
+        this.walletOperationsGuard.ensureWalletDerivationIsIdle(
+            this.getSigner().getId(),
+        );
+        return target.apply(this, args);
+    };
+}
+
 export interface IClosableContext {
     isActive(): boolean;
 }
