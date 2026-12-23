@@ -6,7 +6,10 @@ import Wallet, { IImportKeyfileWalletPayload } from "@domains/Wallet";
 import SecretsProvider from "@domains/SecretsProvider";
 import StorageManager, { IWalletStorageData } from "@services/StorageManager";
 import { WalletTypes } from "@domains/Signer";
-import { WalletAction } from "@domains/CustomError";
+import {
+    WalletAction,
+    WalletOperationCancelledError,
+} from "@domains/CustomError";
 import WalletOperationGuardService from "@services/WalletOperationGuard";
 import WalletUniquenessService from "@services/WalletUniqueness";
 import LegacyFingerprintService from "@services/LegacyFingerprint";
@@ -39,6 +42,12 @@ export interface IDerivedAccount {
 export default class WalletManager extends ItemManager<Wallet> {
     private static readonly operationsGuard: WalletOperationGuardService =
         WalletOperationGuardService.getInstance();
+
+    private ensureWalletIsOpen(wallet: Wallet): void {
+        if (this.get(wallet.getId()) !== wallet) {
+            throw new WalletOperationCancelledError(wallet.getSigner().getId());
+        }
+    }
 
     private async persist(
         wallet: Wallet,
@@ -141,6 +150,18 @@ export default class WalletManager extends ItemManager<Wallet> {
         );
     }
 
+    public close(walletId: string): void {
+        const wallet: Wallet | null = this.get(walletId);
+
+        if (!wallet) {
+            throw new Error(`Wallet ${walletId} is not open`);
+        }
+
+        wallet.lock();
+
+        this.remove(walletId);
+    }
+
     public async deletePersisted(wallet: Wallet): Promise<void> {
         const signerId: string = wallet.getSigner().getId();
 
@@ -201,6 +222,8 @@ export default class WalletManager extends ItemManager<Wallet> {
             async () => {
                 const storedAccounts: IAccountRecord[] =
                     await StorageManager.getAccountsBySignerId(signerId);
+
+                this.ensureWalletIsOpen(wallet);
                 ensureValid(
                     validateWalletAccountCount(storedAccounts.length + 1),
                     { context: "WalletManager.deriveAccount" },
@@ -211,6 +234,7 @@ export default class WalletManager extends ItemManager<Wallet> {
                     passwordProvider,
                 );
 
+                this.ensureWalletIsOpen(wallet);
                 await StorageManager.saveAccount({
                     id: accountId,
                     account,

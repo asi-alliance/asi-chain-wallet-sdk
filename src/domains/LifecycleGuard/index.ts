@@ -73,18 +73,26 @@ export default class LifecycleGuard {
         }
     }
 
-    public async run<T>(
-        operation: () => Promise<T>,
+    protected async runWithGeneration<T>(
+        operation: (isCurrent: () => boolean) => Promise<T>,
         onInvalidated: (result: T) => Error,
     ): Promise<T> {
         const generation: number = this.generation;
+        const isCurrent = (): boolean => this.isCurrentGeneration(generation);
 
-        const result: T = await this.track(operation);
+        const result: T = await this.track(() => operation(isCurrent));
 
-        if (this.isCurrentGeneration(generation)) {
+        if (isCurrent()) {
             return result;
         }
 
         throw onInvalidated(result);
+    }
+
+    public run<T>(
+        operation: () => Promise<T>,
+        onInvalidated: (result: T) => Error,
+    ): Promise<T> {
+        return this.runWithGeneration(() => operation(), onInvalidated);
     }
 }
