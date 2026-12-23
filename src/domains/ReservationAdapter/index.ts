@@ -173,7 +173,8 @@ export default class ReservationAdapter {
 
         const totalReservedAmount: bigint =
             this.getReservedAmount(account.getId(), networkId) + amount;
-        const remoteBalance: bigint = (await account.getBalance()).amount;
+        const remoteBalance: bigint =
+            (await account.getNativeBalance()).amount;
 
         return remoteBalance - totalReservedAmount >= 0n;
     }
@@ -508,11 +509,14 @@ export default class ReservationAdapter {
         );
     }
 
-    public async getBalance(account: Account, options?: IReadOptions): Promise<IBalanceData> {
+    public async getBalance(
+        account: Account,
+        options?: IReadOptions,
+    ): Promise<IBalanceData> {
         const networkId: NetworkId =
             ApiClientManager.getInstance().getCurrentNetworkId();
 
-        const balance: IBalanceData = await account.getBalance(options);
+        const balance: IBalanceData = await account.getNativeBalance(options);
 
         const reserved: bigint = this.getReservedAmount(
             account.getId(),

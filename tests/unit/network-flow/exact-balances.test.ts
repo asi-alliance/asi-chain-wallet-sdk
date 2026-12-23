@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import Asset from "@domains/Asset";
+import Asset, { DEFAULT_ASSET } from "@domains/Asset";
 import { BalanceUnavailableError } from "@domains/CustomError";
+import { INetworkRecord } from "@domains/Network";
 import NodeApiProvider from "@domains/NodeApiProvider";
 import { NodeApiProfile } from "@domains/NodeApiProfile";
 import { Address } from "@domains/Wallet";
@@ -10,6 +11,7 @@ import AssetsService, { IBalanceData } from "@services/AssetsService";
 import DeployService from "@services/DeployService";
 import HttpResponseParser from "@services/HttpResponseParser";
 import KeysManager from "@services/KeysManager";
+import type { IReadOptions } from "@services/ReadRateLimiter";
 import WalletsService from "@services/Wallets";
 import { MAX_INT64, MAX_UINT256 } from "@utils/constants";
 
@@ -109,6 +111,78 @@ const parseExpr = (json: string): unknown => {
 
     return response.expr;
 };
+
+test("native balances use the precision and balance term of the injected network", async (t) => {
+    console.log("\n=== NATIVE BALANCES USE THE INJECTED NETWORK ===");
+
+    const cases = [
+        {
+            profile: NodeApiProfile.SCALA,
+            decimals: 8,
+            expr: [{ ExprInt: { data: SMALL_BALANCE } }],
+            amount: BigInt(SMALL_BALANCE),
+            registry: "rho:rchain:asiVault",
+        },
+        {
+            profile: NodeApiProfile.RUST,
+            decimals: 8,
+            expr: [{ ExprBigInt: { data: String(SMALL_BALANCE) } }],
+            amount: BigInt(SMALL_BALANCE),
+            registry: "rho:vault:system",
+        },
+        {
+            profile: NodeApiProfile.RUST,
+            decimals: 18,
+            expr: [{ ExprBigInt: { data: MAX_UINT256.toString() } }],
+            amount: MAX_UINT256,
+            registry: "rho:vault:system",
+        },
+    ];
+
+    for (const { profile, decimals, expr, amount, registry } of cases) {
+        const network: INetworkRecord = {
+            id: profile,
+            name: profile,
+            isDefault: true,
+            config: {
+                ValidatorURL: "http://validator.test",
+                ReadOnlyURL: "http://observer.test",
+                IndexerURL: "http://indexer.test",
+                nodeApiProfile: profile,
+                nativeTokenDecimals: decimals,
+            },
+        };
+        const provider: NodeApiProvider = {
+            getCurrentNetwork: () => network,
+            getApi: () => ({ getProfile: () => profile }),
+        } as unknown as NodeApiProvider;
+        const deployService: DeployService = new DeployService(provider);
+        const exploreDeploy = t.mock.method(
+            deployService,
+            "exploreDeployData",
+            async (_term: string, _options?: IReadOptions) => expr,
+        );
+        const assetsService: AssetsService = new AssetsService(
+            deployService,
+            provider,
+        );
+        const options: IReadOptions = { background: true };
+
+        const balance: IBalanceData = await assetsService.getNativeBalance(
+            address,
+            options,
+        );
+
+        assert.equal(balance.amount, amount);
+        assert.equal(balance.asset.getId(), DEFAULT_ASSET.getId());
+        assert.equal(balance.asset.getName(), DEFAULT_ASSET.getName());
+        assert.equal(balance.asset.getContractAddress(), null);
+        assert.equal(balance.asset.getDecimals(), decimals);
+        assert.equal(exploreDeploy.mock.callCount(), 1);
+        assert.ok(exploreDeploy.mock.calls[0].arguments[0].includes(registry));
+        assert.equal(exploreDeploy.mock.calls[0].arguments[1], options);
+    }
+});
 
 test("balances preserve old and new HTTP integer representations in base units", async () => {
     console.log("\n=== EXACT BALANCES ===");

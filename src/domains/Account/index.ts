@@ -1,4 +1,5 @@
 import type { IReadOptions } from "@services/ReadRateLimiter";
+import type { IBalanceData } from "@services/AssetsService";
 import { encodeBase16 } from "./../../utils/codec/index";
 import Asset, { Assets, DEFAULT_ASSET } from "@domains/Asset";
 import SecretsProvider, {
@@ -237,7 +238,25 @@ class Account {
         this.name = options.name;
     }
 
-    public async getBalance(options?: IReadOptions) {
+    public async getNativeBalance(
+        options?: IReadOptions,
+    ): Promise<IBalanceData> {
+        return ApiServiceRegistry.getInstance().assets.getNativeBalance(
+            this.address,
+            options,
+        );
+    }
+
+    // TODO(next-major): Remove this method and the legacy primary asset selection.
+    /** @deprecated Use {@link Account.getNativeBalance} instead. */
+    public async getBalance(options?: IReadOptions): Promise<IBalanceData> {
+        if (
+            this.primaryAsset.getId() === DEFAULT_ASSET.getId() &&
+            this.primaryAsset.getContractAddress() === null
+        ) {
+            return this.getNativeBalance(options);
+        }
+
         return ApiServiceRegistry.getInstance().assets.getBalance(
             this.address,
             this.primaryAsset,
