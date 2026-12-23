@@ -89,6 +89,12 @@ export interface IImportKeyfileWalletPayload {
     nextDerivationIndex?: number;
 }
 
+export interface IAccountDerivationPersistence {
+    nextDerivationIndex: number;
+    reserveNextDerivationIndex: (nextDerivationIndex: number) => Promise<void>;
+    saveAccount: (created: ICreatedAccountData) => Promise<void>;
+}
+
 export default class Wallet {
     private readonly id: string;
     private readonly type: WalletTypes;
@@ -223,6 +229,7 @@ export default class Wallet {
     public async deriveAccount(
         payload: Omit<TCreateAccountPayload, "index">,
         passwordProvider: SecretsProvider,
+        persistence?: IAccountDerivationPersistence,
     ): Promise<ICreatedAccountData> {
         return this.walletOperationsGuard.runWalletDerivation(
             this.signer.getId(),
@@ -233,18 +240,29 @@ export default class Wallet {
                 )) as IHDSecret;
                 const secretProvider = new SecretsProvider(() => secretData);
 
-                const derivationIndex: number =
-                    this.nextDerivationIndex ?? secretData.rootHDPath.getIndex();
+                const derivationIndex: number = Math.max(
+                    this.nextDerivationIndex ?? secretData.rootHDPath.getIndex(),
+                    persistence?.nextDerivationIndex ?? 0,
+                );
+                const nextDerivationIndex: number = derivationIndex + 1;
 
-                const created: ICreatedAccountData =
-                    await this.accountManager.create(
-                        { ...payload, index: derivationIndex },
-                        secretProvider,
-                    );
+                return this.accountManager.create(
+                    { ...payload, index: derivationIndex },
+                    secretProvider,
+                    async (created: ICreatedAccountData) => {
+                        if (persistence) {
+                            await persistence.reserveNextDerivationIndex(
+                                nextDerivationIndex,
+                            );
+                        }
 
-                this.nextDerivationIndex = derivationIndex + 1;
+                        this.nextDerivationIndex = nextDerivationIndex;
 
-                return created;
+                        if (persistence) {
+                            await persistence.saveAccount(created);
+                        }
+                    },
+                );
             },
         );
     }
@@ -267,19 +285,52 @@ export default class Wallet {
         this.nextDerivationIndex = nextDerivationIndex;
     }
 
-    /** @deprecated Use {@link Wallet.hideAccount} instead. */
-    @OnlyHDWallet
-    @EnsureAccountIsIdle
-    @EnsureAccountVisibilityIsIdle
-    @EnsureWalletMutationAllowed
-    public removeAccount(id: string): Account {
+    private getAccountToRemove(id: string): Account {
         const account: Account = this.getAccount(id);
 
         if (this.getAccounts().length === 1) {
             throw new LastAccountRemovalError(this.id, id);
         }
 
+        return account;
+    }
+
+    /** @deprecated Use {@link Wallet.hideAccount} instead. */
+    @OnlyHDWallet
+    @EnsureAccountIsIdle
+    @EnsureAccountVisibilityIsIdle
+    @EnsureWalletMutationAllowed
+    public removeAccount(id: string): Account {
+        const account: Account = this.getAccountToRemove(id);
+
         return this.accountManager.remove(account.getId());
+    }
+
+    // TODO(next-major): Remove together with Wallet.removeAccount.
+    /** @deprecated Use {@link Wallet.hideAccount} instead. */
+    public async removeAccountWithPersistence(
+        id: string,
+        persist: () => Promise<void>,
+    ): Promise<Account> {
+        if (this.type !== WalletTypes.HD) {
+            throw new HDWalletOnlyOperationError("removeAccount");
+        }
+
+        return this.walletOperationsGuard.runWalletMutation(
+            this.signer.getId(),
+            () =>
+                this.accountOperationsGuard.runAccountVisibilityOperation(
+                    this.id,
+                    id,
+                    async () => {
+                        const account: Account = this.getAccountToRemove(id);
+
+                        await persist();
+
+                        return this.accountManager.remove(account.getId());
+                    },
+                ),
+        );
     }
 
     private getAccountToHide(id: string): Account {
