@@ -2097,6 +2097,68 @@ test("keyfile export conflicts with imports into a closed wallet by signer id", 
     assert.deepEqual(accountIndexes(reopenedWallet.getAccounts()), [0, 1, 2]);
 });
 
+test("wallet opening waits for a standalone keyfile accounts import", async (t) => {
+    const walletManager = new WalletManager();
+    const { wallet, keyfile } =
+        await createHDWalletWithMissingAccount(walletManager);
+    const signerId: string = wallet.getSigner().getId();
+
+    walletManager.remove(wallet.getId());
+
+    const { payload, secretProvider }: IKeyfileAccountsImportPlan =
+        await WalletImportService.prepareKeyfileAccountsImport(
+            keyfile,
+            passwordProvider,
+            { accountIndexes: [1] },
+        );
+    const enteredStorage = createDeferred();
+    const releaseStorage = createDeferred();
+    const saveAccounts = StorageManager.saveAccounts;
+    t.mock.method(
+        StorageManager,
+        "saveAccounts",
+        async (...args: Parameters<typeof saveAccounts>) => {
+            enteredStorage.resolve();
+            await releaseStorage.promise;
+            await saveAccounts(...args);
+        },
+        { times: 1 },
+    );
+    const read = t.mock.method(StorageManager, "getWallet");
+
+    const importing = WalletPersistenceService.createAccounts(
+        signerId,
+        payload.accounts,
+        secretProvider,
+    );
+
+    try {
+        await Promise.race([
+            enteredStorage.promise,
+            importing.then(() =>
+                assert.fail("Import completed before the write"),
+            ),
+        ]);
+
+        const opening: Promise<Wallet> = walletManager.open(
+            signerId,
+            passwordProvider,
+        );
+        await new Promise<void>((resolve) => setImmediate(resolve));
+
+        const readsBeforeRelease: number = read.mock.callCount();
+
+        releaseStorage.resolve();
+        const [reopened] = await Promise.all([opening, importing]);
+
+        assert.equal(readsBeforeRelease, 0);
+        assert.deepEqual(accountIndexes(reopened.getAccounts()), [0, 1, 2]);
+    } finally {
+        releaseStorage.resolve();
+        await importing;
+    }
+});
+
 test("standalone wallet manager deletion and keyfile export exclude each other", async (t) => {
     const walletManager = new WalletManager();
     const wallet: Wallet = await walletManager.createHD(

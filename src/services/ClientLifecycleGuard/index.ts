@@ -1,6 +1,7 @@
 import Wallet from "@domains/Wallet";
 import LifecycleGuard from "@domains/LifecycleGuard";
 import { WalletOperationCancelledError } from "@domains/CustomError";
+import WalletOperationGuardService from "@services/WalletOperationGuard";
 
 export type TDiscardWallet = (wallet: Wallet) => void;
 
@@ -49,10 +50,14 @@ export default class ClientLifecycleGuard extends LifecycleGuard {
 
     public runAccountsUpdate<T>(
         signerId: string,
-        operation: () => Promise<T>,
+        operation: (isCurrent: () => boolean) => Promise<T>,
     ): Promise<T> {
-        return this.run(
-            operation,
+        return this.runWithGeneration(
+            (isCurrent) =>
+                WalletOperationGuardService.getInstance().runWalletMutation(
+                    signerId,
+                    () => operation(isCurrent),
+                ),
             () => new WalletOperationCancelledError(signerId),
         );
     }

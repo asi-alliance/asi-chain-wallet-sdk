@@ -111,7 +111,16 @@ export default class WalletOperationGuardService extends ConcurrentOperationGuar
         signerId: string,
         operation: () => Promise<T>,
     ): Promise<T> {
-        this.ensureWalletScopeIsIdle(WalletAction.UPDATE_WALLET, signerId);
+        if (
+            this.hasSharedScopeHolders(
+                this.getWalletScopeKey(WalletAction.UPDATE_WALLET, signerId),
+            )
+        ) {
+            throw new WalletActionInProgressError(
+                WalletAction.UPDATE_WALLET,
+                signerId,
+            );
+        }
 
         return this.run(
             new Map(),
@@ -209,6 +218,28 @@ export default class WalletOperationGuardService extends ConcurrentOperationGuar
         signerId: string,
         operation: () => Promise<T>,
     ): Promise<T> {
+        const reservations: Map<string, TWalletOperationOwner> = new Map([
+            [this.getActionKey(action, signerId), { signerId }],
+        ]);
+        const createConflictError = (): Error =>
+            new WalletActionInProgressError(action, signerId);
+
+        if (action === WalletAction.OPEN) {
+            return this.run(reservations, createConflictError, () =>
+                this.runWhenScopeAvailable(
+                    {
+                        ...this.getWalletScope(
+                            WalletAction.UPDATE_WALLET,
+                            signerId,
+                        ),
+                        mode: OperationScopeMode.EXCLUSIVE,
+                    },
+                    createConflictError,
+                    operation,
+                ),
+            );
+        }
+
         let scope: IOperationScope<TWalletOperationOwner> | undefined;
 
         if (
@@ -220,8 +251,8 @@ export default class WalletOperationGuardService extends ConcurrentOperationGuar
         }
 
         return this.run(
-            new Map([[this.getActionKey(action, signerId), { signerId }]]),
-            () => new WalletActionInProgressError(action, signerId),
+            reservations,
+            createConflictError,
             operation,
             scope,
         );
