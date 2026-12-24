@@ -120,7 +120,10 @@ importWalletKeyfile(source: unknown, password: string, options?): Promise<Wallet
 importKeyfileAccounts(source: unknown, password: string, options?): Promise<IKeyfileAccountsImportResult>
 
 deriveAccount(walletId: string, accountName: string, password: string): Promise<ICreatedAccountData>
-removeAccount(walletId: string, accountId: string): Promise<Account>
+getHiddenAccounts(walletId: string): Account[]
+hideAccount(walletId: string, accountId: string): Promise<Account>
+unhideAccount(walletId: string, accountId: string): Promise<Account>
+removeAccount(walletId: string, accountId: string): Promise<Account> // @deprecated, use hideAccount
 renameAccount(walletId: string, accountId: string, name: string): Promise<void>
 
 getWalletManager(): WalletManager
@@ -132,8 +135,8 @@ getInsensitiveAccountsData(): Promise<IInsensitiveCacheRecord[]> // requires wit
 There is no active-account state, and `Client.setActiveAccount` no longer exists.
 Every account-scoped call names its target explicitly as `walletId` +
 `accountId`, and the wallet resolves it per call through `Wallet.getAccount`,
-which throws `UnknownAccountError` (`404`) when the id does not belong to that
-wallet. Previously `transfer` and `deploy` mutated the wallet's active account as
+which throws `UnknownAccountError` (`404`) for a hidden or missing account.
+Previously `transfer` and `deploy` mutated the wallet's active account as
 a side effect of being called, so two concurrent operations on one wallet could
 sign for the wrong account; nothing is mutated now, so concurrent calls on
 different accounts of the same wallet stay independent.
@@ -313,8 +316,8 @@ Balances, reservations & transfers:
 
 ```ts
 getAccount(walletId: string, accountId: string): Account // open wallet + known account, or it throws
-getBalance(address: Address): Promise<bigint>
-getAvailableBalance(walletId: string, accountId: string): Promise<bigint> // total minus reserved
+getBalance(address: Address, options?: IReadOptions): Promise<bigint>
+getAvailableBalance(walletId: string, accountId: string, options?: IReadOptions): Promise<bigint>
 getReservations(walletId: string): Promise<ITransactionReservation[]>
 getTransactionsHistory(walletId: string, accountId: string, options?: ITransactionsHistoryOptions): Promise<Transaction[]>
 transfer(request: ITransferRequest, password?: string): Promise<IReservedOperationResult>
@@ -424,9 +427,18 @@ Deploys of arbitrary Rholang:
 ```ts
 deploy(request: IDeployRequest, password?: string): Promise<IReservedOperationResult> // same session rules as transfer
 signDeploy(request: ISignDeployRequest, password?: string): Promise<SignedResult>     // signs only, submits nothing
-exploreDeploy(rholang: string): Promise<unknown>                 // read-only, no unlock/password
-watchDeploy(deployId, callbacks?, options?): IDeployWatchHandle  // poll deploy status
+exploreDeploy(rholang: string, options?: IReadOptions): Promise<unknown>
+watchDeploy(deployId: string, callbacks?: IDeployWatchCallbacks, options?: IClientDeployWatchOptions): IDeployWatchHandle
+getReadRateLimiter(): ReadRateLimiter
 ```
+
+`watchDeploy` watches the selected network at the time of the call. Pass
+`options.networkId` to watch a specific configured network regardless of the
+current selection. On Rust it shares the active monitor with reservations and
+other watches for the same deploy, network, and connection. Cancelling a handle
+or closing its client detaches that client's subscription. See
+[DeployStatusPoller](SERVICES.md#deploystatuspoller-srcservicesdeploystatuspollerindexts)
+for callback, timeout, and polling options.
 
 `transfer` and `deploy` both go through the wallet's reservation adapter, so both
 lock funds (`phloLimit * phloPrice` for a deploy, computed in `bigint`) and both
@@ -683,6 +695,7 @@ interface IKeyfileImportAccountPreview {
     address: Address;
     status: KeyfileImportAccountStatus; // "new" | "already-imported"
     existingAccountId: string | null;
+    hidden?: boolean;
 }
 ```
 
@@ -690,6 +703,12 @@ interface IKeyfileImportAccountPreview {
 declares, and reports per account whether that key is already stored. Nothing is
 written. It is what lets a UI show "3 new accounts, 2 already imported" and offer
 a selection before committing.
+
+HD wallet keyfiles preserve hidden accounts and the next derivation index in
+the encrypted account payload. The preview marks hidden accounts, and importing
+selected hidden entries preserves their visibility. Older keyfiles without a
+visibility flag import those accounts as visible. A new HD wallet import must
+include a visible account.
 
 - **The secret is unknown** (`existingSignerId === null`): call
   `importWalletKeyfile`. It creates a new wallet from the keyfile secret with the
@@ -992,7 +1011,8 @@ getType(): WalletTypes
 getSigner(): Signer
 getAccounts(): Account[]
 getAccountsMap(): Map<string, Account>
-getAccount(id: string): Account // throws UnknownAccountError when the id is not in this wallet
+getHiddenAccounts(): Account[]
+getAccount(id: string): Account // throws UnknownAccountError for hidden or missing accounts
 runAccountOperation<TResult>(accountId: string, operation: (account: Account) => Promise<TResult>): Promise<TResult>
 ```
 
@@ -1000,13 +1020,24 @@ A wallet holds no active account. `getAccount` resolves the target per call and
 refuses an id from another wallet instead of silently falling back to a default,
 and `runAccountOperation` is the single entry point for anything that signs on
 behalf of one account: it resolves the account, registers it in the wallet's
-`accountOperationsGuard` (a `ConcurrentOperationGuardService` in
-`OperationScopeMode.SHARED`) for the duration, and hands it to the callback.
+account operation guard in shared mode for the duration, and hands it to the
+callback.
 Shared mode means several operations on the same account still run in parallel;
 what the scope provides is a truthful answer to "is this account busy right now",
-which `@EnsureAccountIsIdle` uses to keep `removeAccount` from deleting an
-account mid-signing. Nesting is therefore safe — `ReservationAdapter.transfer`
+which `@EnsureAccountIsIdle` uses to keep a busy account from being hidden or
+deleted mid-signing. Nesting is therefore safe — `ReservationAdapter.transfer`
 wraps `Wallet.transfer`, and both take the same shared scope.
+
+`getAccounts`, `getAccountsMap`, and ordinary account lookup expose visible
+accounts. `getHiddenAccounts` exposes hidden entries for a restore action.
+Hiding preserves the account ID, address, and derivation index. The root account
+and the last visible account of an HD wallet cannot be hidden
+(`AccountHideRejectedError`). A private-key wallet rejects both visibility
+operations with `HDWalletOnlyOperationError`.
+
+For an open wallet managed by `Client`, call `Client.hideAccount` or
+`Client.unhideAccount` to persist the change and publish account and wallet
+updates. The domain methods on a standalone `Wallet` change in-memory state.
 
 Session (delegated to the `Signer`):
 
@@ -1022,7 +1053,9 @@ Mutations:
 ```ts
 deriveAccount(payload: Omit<TCreateAccountPayload, "index">, passwordProvider: SecretsProvider): Promise<ICreatedAccountData> // HD only
 addAccounts(accounts: Account[]): void
-removeAccount(id: string): Account // HD only, never the last one
+hideAccount(id: string): Account
+unhideAccount(id: string): Account
+removeAccount(id: string): Account // @deprecated, use hideAccount
 updateAccount(id: string, payload: TEditableAccountOptions): void
 ```
 
@@ -2497,6 +2530,10 @@ and returns the observer status. The validator alone never confirms a deploy:
 until the observer reports it, so the observer decides on execution. A failed
 or malformed validator answer is ignored as well.
 
+Repeated Rust watches use the shared [DeployStatusPoller](SERVICES.md#deploystatuspoller-srcservicesdeploystatuspollerindexts)
+schedule. A terminal observer confirmation on that monitor requires a block
+hash. The `onSnapshot` callback exposes the hash when available.
+
 Before a deploy is included, the observer answers HTTP 404 with
 `{ "error": "deploy_not_found" }`. On the `rust` profile that response is the
 normal waiting state and reports `DEPLOYING`; any other observer request error
@@ -3208,14 +3245,15 @@ These repositories are orchestrated by `StorageManager` (and
 
 ### StorageMetadataStorageRepository (`src/domains/StorageMetadataStorageRepository/index.ts`)
 
-A single row (`id: "schema"`) recording what version the persisted data is on and
-whether a migration is in flight.
+A single row (`id: "schema"`) recording the persisted data version and whether
+a migration or a storage restore is in flight.
 
 ```ts
 interface IStorageMetadataRecord extends ITableRecord {
     version: number;
     pendingVersion?: number | null;
     rollbackFailure?: string | null;
+    importInProgress?: boolean | null;
     createdAt: number;
     updatedAt?: number;
 }

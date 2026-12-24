@@ -21,6 +21,8 @@ import {
     InvalidKeyfileError,
     InvalidKeyfilePasswordError,
     KeyfileWalletNotFoundError,
+    WalletAction,
+    WalletActionInProgressError,
 } from "@domains/CustomError";
 import { SignersStorageRepository } from "@domains/SignersStorageRepository";
 import { AccountsStorageRepository } from "@domains/AccountsStorageRepository";
@@ -31,7 +33,9 @@ import ExportKeyfileService, {
 import ImportKeyfileService, {
     IImportWalletKeyfileOptions,
 } from "@services/ImportKeyfileService";
-import { IKeyfileWalletAccount } from "@services/KeyfileSerializer";
+import KeyfileSerializer, {
+    IKeyfileWalletAccount,
+} from "@services/KeyfileSerializer";
 import KeyFingerprintService from "@services/KeyFingerprint";
 import KeysManager from "@services/KeysManager";
 import StorageManager from "@services/StorageManager";
@@ -42,6 +46,7 @@ import WalletImportService, {
     KeyfileImportAccountStatus,
 } from "@services/WalletImport";
 import WalletManager from "@services/WalletManager";
+import WalletOperationGuardService from "@services/WalletOperationGuard";
 import WalletPersistenceService from "@services/WalletPersistence";
 import { encodeBase16 } from "@utils/codec";
 import { ASI_COIN_TYPE } from "@utils/constants";
@@ -66,15 +71,19 @@ const NETWORKS_CONFIG: TNetworksConfig = {
     },
 };
 
-const createClient = (
+let testClient: Client | undefined;
+
+const createClient = async (
     eventDispatcher?: IClientEventDispatcher,
-): Promise<Client> =>
-    Client.create({
+): Promise<Client> => {
+    testClient = await Client.create({
         networksConfig: NETWORKS_CONFIG,
         defaultNetwork: NETWORK_NAME,
         storageOptions: STORAGE_OPTIONS,
         eventDispatcher,
     });
+    return testClient;
+};
 
 const createUpgradeTrackingClient = async (): Promise<{
     client: Client;
@@ -410,7 +419,7 @@ test("private key keyfile round trip restores the same address", async () => {
     assert.equal((await StorageManager.getAccounts()).length, 1);
 });
 
-test("hd keyfile round trip restores every account and keeps the index gap derivable", async () => {
+test("legacy hd keyfile restores every account and keeps the index gap derivable", async () => {
     console.log("\n=== HD KEYFILE ROUND TRIP ===");
 
     const walletManager = new WalletManager();
@@ -423,7 +432,14 @@ test("hd keyfile round trip restores every account and keeps the index gap deriv
 
     await walletManager.delete(wallet.getId());
 
-    const imported: Wallet = await importKeyfile(walletManager, keyfile);
+    const legacyKeyfile: IWalletKeyfile = {
+        ...keyfile,
+        encryptedAccounts: await encryptKeyfileAccounts(
+            await readKeyfileAccounts(keyfile),
+        ),
+    };
+
+    const imported: Wallet = await importKeyfile(walletManager, legacyKeyfile);
 
     console.log("    Original accounts:", originalAccounts);
     console.log("    Imported accounts:", snapshotAccounts(imported));
@@ -444,6 +460,62 @@ test("hd keyfile round trip restores every account and keeps the index gap deriv
     });
 
     assert.equal(account.getIndex(), 1);
+});
+
+test("hd keyfile restores hidden addresses and resumes derivation after reopening", async () => {
+    const walletManager = new WalletManager();
+
+    const wallet: Wallet = await walletManager.createHD(
+        { accountName: "Main" },
+        hdSecretProvider,
+    );
+
+    const { account: hiddenAccount, accountId } =
+        await walletManager.deriveAccount(
+            wallet.getId(),
+            "Hidden",
+            passwordProvider,
+        );
+
+    await walletManager.hideAccount(wallet.getId(), accountId);
+
+    const keyfile: IWalletKeyfile = await exportKeyfile(wallet);
+
+    await walletManager.delete(wallet.getId());
+
+    const imported: Wallet = await importKeyfile(walletManager, keyfile);
+    const signerId: string = imported.getSigner().getId();
+
+    assert.deepEqual(accountIndexes(imported.getAccounts()), [0]);
+    assert.deepEqual(accountIndexes(imported.getHiddenAccounts()), [1]);
+    assert.equal(
+        imported.getHiddenAccounts()[0].getAddress(),
+        hiddenAccount.getAddress(),
+    );
+    assert.equal(
+        (await StorageManager.getSigner(signerId)).nextDerivationIndex,
+        2,
+    );
+
+    const reopenedManager = new WalletManager();
+
+    const reopened: Wallet = await reopenedManager.open(
+        signerId,
+        passwordProvider,
+    );
+
+    const { account: newAccount } = await reopenedManager.deriveAccount(
+        reopened.getId(),
+        "New account",
+        passwordProvider,
+    );
+
+    assert.equal(newAccount.getIndex(), 2);
+    assert.notEqual(newAccount.getAddress(), hiddenAccount.getAddress());
+
+    const [reopenedHiddenAccount] = reopened.getHiddenAccounts();
+
+    assert.equal(reopenedHiddenAccount.getAddress(), hiddenAccount.getAddress());
 });
 
 test("keyfile exported as JSON can be imported back", async () => {
@@ -956,6 +1028,239 @@ test("keyfile accounts are imported into an open and into a closed wallet", asyn
     client.lockWallet(reopenedWallet.getId());
 });
 
+test("derivation and keyfile imports enforce the stored account limit", async () => {
+    const client: Client = await createClient();
+    const wallet: Wallet = await client.createHDWallet(
+        { mnemonic: MNEMONIC, accountName: "Main" },
+        PASSWORD,
+    );
+    const signerId: string = wallet.getSigner().getId();
+    const keyfile: IWalletKeyfile = await client.exportWalletKeyfile(
+        wallet.getId(),
+        PASSWORD,
+    );
+    const source: IWalletKeyfile = {
+        ...keyfile,
+        encryptedAccounts: await encryptKeyfileAccounts([
+            { name: "Extra", index: 1 },
+            { name: "Too many", index: 2 },
+        ]),
+    };
+
+    const storedAccounts = Array.from(
+        { length: MAX_KEYFILE_ACCOUNTS - 1 },
+        (_, offset) => {
+            const index: number = offset + 3;
+            return {
+                id: `existing-${index}`,
+                signerId,
+                name: `Account ${index}`,
+                index,
+                fingerprint: index.toString(16).padStart(64, "0"),
+                createdAt: Date.now(),
+                hidden: true,
+            };
+        },
+    );
+    await AccountsStorageRepository.getInstance().saveAccounts(storedAccounts);
+
+    const limitError: RegExp = new RegExp(
+        `Wallet must contain ${MAX_KEYFILE_ACCOUNTS} accounts or less`,
+    );
+    await assert.rejects(
+        () => client.deriveAccount(wallet.getId(), "Extra", PASSWORD),
+        limitError,
+    );
+    assert.equal(wallet.getAccounts().length, 1);
+
+    await StorageManager.deleteAccount(
+        storedAccounts[storedAccounts.length - 1].id,
+    );
+    client.closeWallet(wallet.getId());
+
+    await WalletOperationGuardService.getInstance().runWalletAction(
+        WalletAction.DERIVE_ACCOUNT,
+        signerId,
+        async () => {
+            await assert.rejects(
+                () =>
+                    client.importKeyfileAccounts(source, PASSWORD, {
+                        accountIndexes: [1],
+                    }),
+                WalletActionInProgressError,
+            );
+        },
+    );
+
+    const imported: IKeyfileAccountsImportResult =
+        await client.importKeyfileAccounts(source, PASSWORD, {
+            accountIndexes: [1],
+        });
+    assert.equal(imported.importedAccountIds.length, 1);
+    assert.equal(
+        (await StorageManager.getAccountsBySignerId(signerId)).length,
+        MAX_KEYFILE_ACCOUNTS,
+    );
+
+    await assert.rejects(
+        () =>
+            client.importKeyfileAccounts(source, PASSWORD, { accountIndexes: [2] }),
+        limitError,
+    );
+    const remaining = await StorageManager.getAccountsBySignerId(signerId);
+    assert.equal(remaining.length, MAX_KEYFILE_ACCOUNTS);
+    assert.equal(remaining.some((account) => account.index === 2), false);
+});
+
+test("keyfile imports preserve storage when an open wallet exceeds its account limit", async (t) => {
+    const client: Client = await createClient();
+    const wallet: Wallet = await client.createHDWallet(
+        { mnemonic: MNEMONIC, accountName: "Main" },
+        PASSWORD,
+    );
+    const signerId: string = wallet.getSigner().getId();
+    const keyfile: IWalletKeyfile = await client.exportWalletKeyfile(
+        wallet.getId(),
+        PASSWORD,
+    );
+    const source: IWalletKeyfile = {
+        ...keyfile,
+        encryptedAccounts: await encryptKeyfileAccounts([
+            { name: "Extra", index: 1 },
+        ]),
+    };
+    const root: Account = wallet.getAccounts()[0];
+    const existingAccounts: Account[] = Array.from(
+        { length: MAX_KEYFILE_ACCOUNTS - 1 },
+        (_, offset) => {
+            const index: number = offset + 2;
+            const account = new Account({
+                id: `memory-only-${index}`,
+                name: `Account ${index}`,
+                index,
+                address: root.getAddress(),
+                publicKey: root.getPublicKey(),
+            });
+            account.setHidden(true);
+
+            return account;
+        },
+    );
+    const lastAccount: Account = existingAccounts[existingAccounts.length - 1];
+
+    wallet.addAccounts(existingAccounts.slice(0, -1));
+
+    const saveAccounts = StorageManager.saveAccounts;
+    const write = t.mock.method(
+        StorageManager,
+        "saveAccounts",
+        async (...args: Parameters<typeof saveAccounts>) => {
+            await saveAccounts(...args);
+            wallet.addAccounts([lastAccount]);
+        },
+    );
+    const limitError: RegExp = new RegExp(
+        `Wallet must contain ${MAX_KEYFILE_ACCOUNTS} accounts or less`,
+    );
+
+    await assert.rejects(
+        () => client.importKeyfileAccounts(source, PASSWORD),
+        limitError,
+    );
+
+    assert.equal(write.mock.callCount(), 1);
+    assert.equal(wallet.getHiddenAccounts().length, MAX_KEYFILE_ACCOUNTS - 1);
+    assert.equal(
+        (await StorageManager.getAccountsBySignerId(signerId)).length,
+        1,
+    );
+
+    await assert.rejects(
+        () => client.importKeyfileAccounts(source, PASSWORD),
+        limitError,
+    );
+
+    assert.equal(write.mock.callCount(), 1);
+    assert.equal(
+        (await StorageManager.getAccountsBySignerId(signerId)).length,
+        1,
+    );
+
+    write.mock.restore();
+    client.closeWallet(wallet.getId());
+
+    const imported: IKeyfileAccountsImportResult =
+        await client.importKeyfileAccounts(source, PASSWORD);
+
+    assert.equal(imported.importedAccountIds.length, 1);
+    assert.equal(
+        (await StorageManager.getAccountsBySignerId(signerId)).length,
+        2,
+    );
+});
+
+test("a legacy account with an overlong name can still be opened and exported", async () => {
+    const manager = new WalletManager();
+    const wallet: Wallet = await manager.createPrivateKey(
+        "Main",
+        createPkProvider(KeysManager.generateRandomKey()),
+    );
+    const accountId: string = wallet.getAccounts()[0].getId();
+    const legacyName: string = "x".repeat(MAX_KEYFILE_ACCOUNT_NAME_LENGTH + 1);
+    await StorageManager.updateAccount(accountId, { name: legacyName });
+
+    const restoredManager = new WalletManager();
+    const restored: Wallet = await restoredManager.open(
+        wallet.getSigner().getId(),
+        passwordProvider,
+    );
+    assert.equal(restored.getAccount(accountId).getName(), legacyName);
+
+    const keyfile: IWalletKeyfile = await exportKeyfile(restored);
+    const encryptedAccounts = await CryptoService.decryptWithPassword(
+        keyfile.encryptedAccounts,
+        PASSWORD,
+    );
+    assert.deepEqual(JSON.parse(encryptedAccounts), [
+        { name: legacyName, index: null },
+    ]);
+    await assert.rejects(() => readKeyfileAccounts(keyfile), InvalidKeyfileError);
+
+    await assert.rejects(
+        () => restoredManager.renameAccount(restored.getId(), accountId, " "),
+        /Account name is required/,
+    );
+    assert.equal((await StorageManager.getAccount(accountId)).name, legacyName);
+
+    const validName: string =
+        "x".repeat(MAX_KEYFILE_ACCOUNT_NAME_LENGTH - 1) + ":";
+    await restoredManager.renameAccount(restored.getId(), accountId, validName);
+
+    await assert.rejects(
+        () =>
+            restoredManager.renameAccount(
+                restored.getId(),
+                accountId,
+                undefined as unknown as string,
+            ),
+        /Account name is required/,
+    );
+    restored.updateAccount(accountId, {});
+    restored.updateAccount(accountId, { name: undefined });
+
+    assert.equal(restored.getAccount(accountId).getName(), validName);
+    assert.equal((await StorageManager.getAccount(accountId)).name, validName);
+
+    const correctedKeyfile: IWalletKeyfile = await exportKeyfile(restored);
+    assert.deepEqual(await readKeyfileAccounts(correctedKeyfile), [
+        { name: validName, index: null },
+    ]);
+
+    await restoredManager.delete(restored.getId());
+    const imported: Wallet = await importKeyfile(restoredManager, correctedKeyfile);
+    assert.equal(imported.getAccounts()[0].getName(), validName);
+});
+
 test("only selected accounts are imported for a wallet that is not stored yet", async () => {
     console.log("\n=== SELECTED ACCOUNTS IMPORT ===");
 
@@ -1305,7 +1610,665 @@ test("opening a private key wallet through the client keeps its fingerprint and 
     client.closeWallet(opened.getId());
 });
 
+const createDeferred = (): { promise: Promise<void>; resolve: () => void } => {
+    let resolve!: () => void;
+
+    const promise: Promise<void> = new Promise<void>((complete) => {
+        resolve = complete;
+    });
+
+    return { promise, resolve };
+};
+
+const walletActionConflict = (
+    wallet: Wallet,
+    action: WalletAction,
+): ((error: unknown) => boolean) => {
+    return (error: unknown): boolean =>
+        error instanceof WalletActionInProgressError &&
+        error.action === action &&
+        error.signerId === wallet.getSigner().getId();
+};
+
+type TWalletChangeStorageMethod =
+    | "saveAccount"
+    | "updateAccount"
+    | "deleteAccount"
+    | "saveAccounts"
+    | "deleteSigner";
+
+interface IWalletChangeContext {
+    client: Client;
+    walletId: string;
+    accountId: string;
+    hiddenAccountId: string;
+    keyfile: IWalletKeyfile;
+}
+
+interface IWalletChangeTestCase {
+    name: string;
+    storageMethod: TWalletChangeStorageMethod;
+    change: (context: IWalletChangeContext) => Promise<unknown>;
+}
+
+const walletChanges: IWalletChangeTestCase[] = [
+    {
+        name: "account derivation",
+        storageMethod: "saveAccount",
+        change: ({ client, walletId }) =>
+            client.deriveAccount(walletId, "New account", PASSWORD),
+    },
+    {
+        name: "account rename",
+        storageMethod: "updateAccount",
+        change: ({ client, walletId, accountId }) =>
+            client.renameAccount(walletId, accountId, "Renamed"),
+    },
+    {
+        name: "account removal",
+        storageMethod: "deleteAccount",
+        change: ({ client, walletId, accountId }) =>
+            client.removeAccount(walletId, accountId),
+    },
+    {
+        name: "account hide",
+        storageMethod: "updateAccount",
+        change: ({ client, walletId, accountId }) =>
+            client.hideAccount(walletId, accountId),
+    },
+    {
+        name: "account unhide",
+        storageMethod: "updateAccount",
+        change: ({ client, walletId, hiddenAccountId }) =>
+            client.unhideAccount(walletId, hiddenAccountId),
+    },
+    {
+        name: "keyfile accounts import",
+        storageMethod: "saveAccounts",
+        change: ({ client, keyfile }) =>
+            client.importKeyfileAccounts(keyfile, PASSWORD, {
+                accountIndexes: [2],
+            }),
+    },
+    {
+        name: "wallet removal",
+        storageMethod: "deleteSigner",
+        change: ({ client, walletId }) => client.removeWallet(walletId),
+    },
+];
+
+for (const { name, storageMethod, change } of walletChanges) {
+    test(`wallet keyfile export and ${name} reject overlapping operations`, async (t) => {
+        const client: Client = await createClient();
+        const wallet: Wallet = await client.createHDWallet(
+            { mnemonic: MNEMONIC, accountName: "Main" },
+            PASSWORD,
+        );
+        const walletId: string = wallet.getId();
+        const { accountId } = await client.deriveAccount(
+            walletId,
+            "Second",
+            PASSWORD,
+        );
+        const { accountId: missingAccountId } = await client.deriveAccount(
+            walletId,
+            "Third",
+            PASSWORD,
+        );
+        const { accountId: hiddenAccountId } = await client.deriveAccount(
+            walletId,
+            "Fourth",
+            PASSWORD,
+        );
+        await client.hideAccount(walletId, hiddenAccountId);
+
+        const keyfile: IWalletKeyfile = await client.exportWalletKeyfile(
+            walletId,
+            PASSWORD,
+        );
+        await client.removeAccount(walletId, missingAccountId);
+
+        const context: IWalletChangeContext = {
+            client,
+            walletId,
+            accountId,
+            hiddenAccountId,
+            keyfile,
+        };
+        const passwordCheck = createDeferred();
+        const isPasswordValid = wallet.isPasswordValid.bind(wallet);
+
+        t.mock.method(
+            wallet,
+            "isPasswordValid",
+            async (provider: SecretsProvider) => {
+                await passwordCheck.promise;
+
+                return isPasswordValid(provider);
+            },
+            { times: 1 },
+        );
+
+        const exporting = client.exportWalletKeyfile(walletId, PASSWORD);
+
+        try {
+            await assert.rejects(
+                () => change(context),
+                walletActionConflict(wallet, WalletAction.EXPORT_KEYFILE),
+            );
+            assert.equal(client.getWalletManager().get(walletId), wallet);
+        } finally {
+            passwordCheck.resolve();
+            await exporting;
+        }
+
+        const enteredStorage = createDeferred();
+        const releaseStorage = createDeferred();
+        const storageOperation = StorageManager[storageMethod];
+
+        t.mock.method(
+            StorageManager,
+            storageMethod,
+            async (...args: unknown[]) => {
+                enteredStorage.resolve();
+                await releaseStorage.promise;
+
+                return Reflect.apply(storageOperation, StorageManager, args);
+            },
+            { times: 1 },
+        );
+
+        const changing = change(context);
+
+        try {
+            await Promise.race([
+                enteredStorage.promise,
+                changing.then(() =>
+                    assert.fail(
+                        "Wallet change completed before entering storage",
+                    ),
+                ),
+            ]);
+            await assert.rejects(
+                () => client.exportWalletKeyfile(walletId, PASSWORD),
+                walletActionConflict(wallet, WalletAction.UPDATE_WALLET),
+            );
+            await assert.rejects(
+                () => exportKeyfile(wallet),
+                walletActionConflict(wallet, WalletAction.UPDATE_WALLET),
+            );
+        } finally {
+            releaseStorage.resolve();
+            await changing;
+        }
+
+        if (storageMethod === "deleteSigner") {
+            assert.equal(client.isWalletOpen(walletId), false);
+            await assert.rejects(
+                () => client.exportWalletKeyfile(walletId, PASSWORD),
+                { message: "Client.exportWalletKeyfile: unknown wallet id" },
+            );
+            await exportKeyfile(wallet);
+        } else {
+            await client.exportWalletKeyfile(walletId, PASSWORD);
+        }
+    });
+}
+
+test("parallel wallet keyfile exports keep other wallets independent", async (t) => {
+    const client: Client = await createClient();
+    const wallet: Wallet = await client.createHDWallet(
+        { mnemonic: MNEMONIC, accountName: "Main" },
+        PASSWORD,
+    );
+    const otherWallet: Wallet = await client.createHDWallet(
+        { mnemonic: MnemonicService.generateMnemonic(), accountName: "Other" },
+        PASSWORD,
+    );
+    const walletId: string = wallet.getId();
+    const accountId: string = wallet.getAccounts()[0].getId();
+    const firstCheck = createDeferred();
+    const secondCheck = createDeferred();
+    const isPasswordValid = wallet.isPasswordValid.bind(wallet);
+    let checks: number = 0;
+
+    t.mock.method(
+        wallet,
+        "isPasswordValid",
+        async (provider: SecretsProvider) => {
+            const check = checks++ === 0 ? firstCheck : secondCheck;
+            await check.promise;
+
+            return isPasswordValid(provider);
+        },
+        { times: 2 },
+    );
+
+    const firstExport = client.exportWalletKeyfile(walletId, PASSWORD);
+    const secondExport = client.exportWalletKeyfile(walletId, PASSWORD);
+
+    try {
+        assert.equal(checks, 2);
+
+        const removing = client.removeWallet(walletId);
+        const deriving = client.deriveAccount(
+            otherWallet.getId(),
+            "Other 2",
+            PASSWORD,
+        );
+
+        await Promise.all([
+            assert.rejects(
+                removing,
+                walletActionConflict(wallet, WalletAction.EXPORT_KEYFILE),
+            ),
+            deriving,
+        ]);
+        await client.exportWalletKeyfile(otherWallet.getId(), PASSWORD);
+
+        firstCheck.resolve();
+        await firstExport;
+
+        await assert.rejects(
+            () => client.renameAccount(walletId, accountId, "Renamed"),
+            walletActionConflict(wallet, WalletAction.EXPORT_KEYFILE),
+        );
+    } finally {
+        firstCheck.resolve();
+        secondCheck.resolve();
+        await Promise.allSettled([firstExport, secondExport]);
+    }
+
+    await secondExport;
+    await client.renameAccount(walletId, accountId, "Renamed");
+    assert.equal(wallet.getAccount(accountId).getName(), "Renamed");
+});
+
+test("keyfile accounts import holds the wallet scope until publishing accounts", async (t) => {
+    const client: Client = await createClient();
+    const wallet: Wallet = await client.createHDWallet(
+        { mnemonic: MNEMONIC, accountName: "Main" },
+        PASSWORD,
+    );
+    const walletId: string = wallet.getId();
+    const { accountId } = await client.deriveAccount(
+        walletId,
+        "Second",
+        PASSWORD,
+    );
+    const keyfile: IWalletKeyfile = await client.exportWalletKeyfile(
+        walletId,
+        PASSWORD,
+    );
+    await client.removeAccount(walletId, accountId);
+
+    const persisted = createDeferred();
+    const releaseImport = createDeferred();
+    const saveAccounts = StorageManager.saveAccounts;
+
+    t.mock.method(
+        StorageManager,
+        "saveAccounts",
+        async (...args: Parameters<typeof saveAccounts>) => {
+            await saveAccounts(...args);
+            persisted.resolve();
+            await releaseImport.promise;
+        },
+        { times: 1 },
+    );
+
+    const importing = client.importKeyfileAccounts(keyfile, PASSWORD, {
+        accountIndexes: [1],
+    });
+
+    try {
+        await Promise.race([
+            persisted.promise,
+            importing.then(() =>
+                assert.fail("Import completed before publication"),
+            ),
+        ]);
+        assert.deepEqual(accountIndexes(wallet.getAccounts()), [0]);
+        await assert.rejects(
+            () => client.exportWalletKeyfile(walletId, PASSWORD),
+            walletActionConflict(wallet, WalletAction.UPDATE_WALLET),
+        );
+    } finally {
+        releaseImport.resolve();
+        await importing;
+    }
+
+    const exported: IWalletKeyfile = await client.exportWalletKeyfile(
+        walletId,
+        PASSWORD,
+    );
+    const accounts: IKeyfileWalletAccount[] = await readKeyfileAccounts(exported);
+    assert.deepEqual(accounts.map((account) => account.index), [0, 1]);
+});
+
+test("keyfile export guards standalone wallet mutations and serialization", async (t) => {
+    const wallet: Wallet = await Wallet.createHD(
+        {
+            pathOptions: { index: 0 },
+            accountOptions: { name: "Main" },
+        },
+        hdSecretProvider,
+    );
+    const { accountId, account } = await wallet.deriveAccount(
+        { name: "Second" },
+        passwordProvider,
+    );
+    const { accountId: hiddenAccountId } = await wallet.deriveAccount(
+        { name: "Third" },
+        passwordProvider,
+    );
+    wallet.hideAccount(hiddenAccountId);
+
+    const releaseEncryption = createDeferred();
+    const encryptWithPassword =
+        CryptoService.encryptWithPassword.bind(CryptoService);
+
+    t.mock.method(
+        CryptoService,
+        "encryptWithPassword",
+        async (...args: Parameters<typeof CryptoService.encryptWithPassword>) => {
+            await releaseEncryption.promise;
+
+            return encryptWithPassword(...args);
+        },
+        { times: 1 },
+    );
+
+    const serializing = KeyfileSerializer.serializeWallet(
+        wallet,
+        passwordProvider,
+    );
+    const conflict = walletActionConflict(wallet, WalletAction.EXPORT_KEYFILE);
+
+    try {
+        await assert.rejects(
+            () => wallet.deriveAccount({ name: "Fourth" }, passwordProvider),
+            conflict,
+        );
+        assert.throws(() => wallet.addAccounts([account]), conflict);
+        assert.throws(
+            () => wallet.updateAccount(accountId, { name: "New" }),
+            conflict,
+        );
+        assert.throws(() => wallet.removeAccount(accountId), conflict);
+        assert.throws(() => wallet.hideAccount(accountId), conflict);
+        assert.throws(() => wallet.unhideAccount(hiddenAccountId), conflict);
+    } finally {
+        releaseEncryption.resolve();
+        await serializing;
+    }
+
+    wallet.updateAccount(accountId, { name: "New" });
+    assert.equal(wallet.getAccount(accountId).getName(), "New");
+
+    const deriving = wallet.deriveAccount(
+        { name: "Fourth" },
+        passwordProvider,
+    );
+
+    try {
+        await assert.rejects(
+            () => exportKeyfile(wallet),
+            walletActionConflict(wallet, WalletAction.UPDATE_WALLET),
+        );
+    } finally {
+        await deriving;
+    }
+
+    await exportKeyfile(wallet);
+});
+
+test("keyfile export conflicts with imports into a closed wallet by signer id", async (t) => {
+    const walletManager = new WalletManager();
+    const { wallet, keyfile } =
+        await createHDWalletWithMissingAccount(walletManager);
+    const signerId: string = wallet.getSigner().getId();
+
+    walletManager.remove(wallet.getId());
+
+    const restoredWallet: Wallet = await walletManager.open(
+        signerId,
+        passwordProvider,
+    );
+    assert.notEqual(restoredWallet.getId(), wallet.getId());
+    walletManager.remove(restoredWallet.getId());
+
+    const { payload, secretProvider }: IKeyfileAccountsImportPlan =
+        await WalletImportService.prepareKeyfileAccountsImport(
+            keyfile,
+            passwordProvider,
+            { accountIndexes: [1] },
+        );
+    const releasePasswordCheck = createDeferred();
+    const isPasswordValid = restoredWallet.isPasswordValid.bind(restoredWallet);
+
+    t.mock.method(
+        restoredWallet,
+        "isPasswordValid",
+        async (provider: SecretsProvider) => {
+            await releasePasswordCheck.promise;
+
+            return isPasswordValid(provider);
+        },
+        { times: 1 },
+    );
+
+    const exporting = exportKeyfile(restoredWallet);
+
+    try {
+        await assert.rejects(
+            () =>
+                WalletPersistenceService.createAccounts(
+                    signerId,
+                    payload.accounts,
+                    secretProvider,
+                ),
+            walletActionConflict(wallet, WalletAction.EXPORT_KEYFILE),
+        );
+    } finally {
+        releasePasswordCheck.resolve();
+        await exporting;
+    }
+
+    const importing = WalletPersistenceService.createAccounts(
+        signerId,
+        payload.accounts,
+        secretProvider,
+    );
+
+    try {
+        await assert.rejects(
+            () => exportKeyfile(wallet),
+            walletActionConflict(wallet, WalletAction.UPDATE_WALLET),
+        );
+    } finally {
+        await importing;
+    }
+
+    const reopenedWallet: Wallet = await walletManager.open(
+        signerId,
+        passwordProvider,
+    );
+    assert.deepEqual(accountIndexes(reopenedWallet.getAccounts()), [0, 1, 2]);
+});
+
+test("wallet opening waits for a standalone keyfile accounts import", async (t) => {
+    const walletManager = new WalletManager();
+    const { wallet, keyfile } =
+        await createHDWalletWithMissingAccount(walletManager);
+    const signerId: string = wallet.getSigner().getId();
+
+    walletManager.remove(wallet.getId());
+
+    const { payload, secretProvider }: IKeyfileAccountsImportPlan =
+        await WalletImportService.prepareKeyfileAccountsImport(
+            keyfile,
+            passwordProvider,
+            { accountIndexes: [1] },
+        );
+    const enteredStorage = createDeferred();
+    const releaseStorage = createDeferred();
+    const saveAccounts = StorageManager.saveAccounts;
+    t.mock.method(
+        StorageManager,
+        "saveAccounts",
+        async (...args: Parameters<typeof saveAccounts>) => {
+            enteredStorage.resolve();
+            await releaseStorage.promise;
+            await saveAccounts(...args);
+        },
+        { times: 1 },
+    );
+    const read = t.mock.method(StorageManager, "getWallet");
+
+    const importing = WalletPersistenceService.createAccounts(
+        signerId,
+        payload.accounts,
+        secretProvider,
+    );
+
+    try {
+        await Promise.race([
+            enteredStorage.promise,
+            importing.then(() =>
+                assert.fail("Import completed before the write"),
+            ),
+        ]);
+
+        const opening: Promise<Wallet> = walletManager.open(
+            signerId,
+            passwordProvider,
+        );
+        await new Promise<void>((resolve) => setImmediate(resolve));
+
+        const readsBeforeRelease: number = read.mock.callCount();
+
+        releaseStorage.resolve();
+        const [reopened] = await Promise.all([opening, importing]);
+
+        assert.equal(readsBeforeRelease, 0);
+        assert.deepEqual(accountIndexes(reopened.getAccounts()), [0, 1, 2]);
+    } finally {
+        releaseStorage.resolve();
+        await importing;
+    }
+});
+
+test("standalone wallet manager deletion and keyfile export exclude each other", async (t) => {
+    const walletManager = new WalletManager();
+    const wallet: Wallet = await walletManager.createHD(
+        { accountName: "Main" },
+        hdSecretProvider,
+    );
+    const walletId: string = wallet.getId();
+    const releasePasswordCheck = createDeferred();
+    const isPasswordValid = wallet.isPasswordValid.bind(wallet);
+
+    t.mock.method(
+        wallet,
+        "isPasswordValid",
+        async (provider: SecretsProvider) => {
+            await releasePasswordCheck.promise;
+
+            return isPasswordValid(provider);
+        },
+        { times: 1 },
+    );
+
+    const exporting = exportKeyfile(wallet);
+    const conflict = walletActionConflict(wallet, WalletAction.EXPORT_KEYFILE);
+
+    try {
+        await assert.rejects(() => walletManager.delete(walletId), conflict);
+        await assert.rejects(
+            () => walletManager.deletePersisted(wallet),
+            conflict,
+        );
+        assert.equal(walletManager.get(walletId), wallet);
+        assert.equal((await StorageManager.getSigners()).length, 1);
+    } finally {
+        releasePasswordCheck.resolve();
+        await exporting;
+    }
+
+    const deleting = walletManager.delete(walletId);
+
+    try {
+        await assert.rejects(
+            () => exportKeyfile(wallet),
+            walletActionConflict(wallet, WalletAction.UPDATE_WALLET),
+        );
+    } finally {
+        await deleting;
+    }
+
+    assert.equal(walletManager.get(walletId), null);
+    assert.equal((await StorageManager.getSigners()).length, 0);
+});
+
+test("failed keyfile exports and wallet changes release their scopes", async (t) => {
+    const walletManager = new WalletManager();
+    const wallet: Wallet = await walletManager.createHD(
+        { accountName: "Main" },
+        hdSecretProvider,
+    );
+    const walletId: string = wallet.getId();
+    const accountId: string = wallet.getAccounts()[0].getId();
+    const wrongPasswordProvider = new SecretsProvider(() => ({
+        password: WRONG_PASSWORD,
+    }));
+
+    await assert.rejects(
+        () =>
+            ExportKeyfileService.exportWalletKeyfile(
+                wallet,
+                wrongPasswordProvider,
+            ),
+        InvalidKeyfilePasswordError,
+    );
+    await walletManager.renameAccount(walletId, accountId, "Renamed");
+
+    t.mock.method(
+        CryptoService,
+        "encryptWithPassword",
+        async () => {
+            throw new Error("Encryption rejected");
+        },
+        { times: 1 },
+    );
+
+    await assert.rejects(() => exportKeyfile(wallet), InvalidKeyfileError);
+    await walletManager.renameAccount(walletId, accountId, "Renamed again");
+
+    const writeError = new Error("Account storage write rejected");
+
+    t.mock.method(
+        StorageManager,
+        "updateAccount",
+        async () => {
+            throw writeError;
+        },
+        { times: 1 },
+    );
+
+    await assert.rejects(
+        () => walletManager.renameAccount(walletId, accountId, "New"),
+        (error: unknown) => error === writeError,
+    );
+    await exportKeyfile(wallet);
+});
+
 test.afterEach(async () => {
-    await SignersStorageRepository.getInstance().clearAllData();
-    await AccountsStorageRepository.getInstance().clearAllData();
+    try {
+        await SignersStorageRepository.getInstance().clearAllData();
+        await AccountsStorageRepository.getInstance().clearAllData();
+    } finally {
+        await testClient?.close();
+        testClient = undefined;
+    }
 });

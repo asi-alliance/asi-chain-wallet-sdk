@@ -47,6 +47,7 @@ ASI Chain Wallet SDK is a modular TypeScript library designed to simplify wallet
 - **Event Subscriptions** - Typed, isolated listeners attachable at any time through `client.getEventBus()`, including a single `networksChanged` event that carries the whole network list and selection, via [ClientEventBus](docs/SERVICES.md)
 - **Duplicate Protection** - Wallets and accounts are matched on non-reversible key fingerprints, so re-importing the same secret is refused even while everything is locked; an HD wallet is identified by its mnemonic together with its root HD path, via [KeyFingerprintService](docs/SERVICES.md)
 - **Encrypted Wallet Keyfiles** - Password-protected export and import of a whole wallet, with a preview that reports which accounts are new before anything is written, via [Client](docs/DOMAINS.md#keyfile-export--import)
+- **Encrypted Storage Backups** - Export the SDK's persisted tables and restore them into empty storage without a running client. See [Back Up and Restore SDK Storage](#back-up-and-restore-sdk-storage).
 - **Versioned Storage with Migrations** - Persisted data carries a schema version; incompatible or interrupted state is refused up front instead of being silently rewritten, via [StorageMigrationRunner](docs/SERVICES.md)
 - **Secure Key Handling** - PBKDF2 + AES-GCM encryption with key zeroization and a no-raw-export signing boundary via [CryptoService](docs/SERVICES.md) and [Signer](docs/DOMAINS.md)
 - **Cross-Environment Storage** - IndexedDB (browser) and node-persist (Node.js) behind a shared table abstraction via [storage layer](docs/DOMAINS.md)
@@ -286,6 +287,53 @@ renamed, so keep account names within them if the wallet is meant to be exported
 Note that `getExportedAccountData` is a different thing: a public, passwordless
 descriptor of one account (name, address, index). It carries no key material and
 cannot restore anything. See [keyfile export & import](docs/DOMAINS.md#keyfile-export--import).
+
+### Hide or Restore an HD Account
+
+Use `client.hideAccount(walletId, accountId)` to remove an account from the
+visible list while keeping its address and derivation index. List hidden
+accounts with `client.getHiddenAccounts(walletId)` and restore one with
+`client.unhideAccount(walletId, accountId)`. These calls use the ID of an open
+HD wallet. The root account, the last visible account, and accounts with an
+operation in progress cannot be hidden. Unhide an account before using it for
+transfers or signing. `removeAccount` still deletes an account and is deprecated.
+
+### Back Up and Restore SDK Storage
+
+Use a storage dump to back up all wallets and accounts, custom networks,
+transaction reservations, and any persisted cache. Keep the backup password
+and the original wallet passwords. The backup password protects the dump, and
+the wallet passwords still unlock their respective wallets after restore.
+
+```ts
+import {
+    ExportPersistedStorageService,
+    SecretsProvider,
+} from "@asichain/asi-wallet-sdk";
+
+const backupPasswordProvider = new SecretsProvider(() => ({ password: backupPassword }));
+const dump = await ExportPersistedStorageService.exportPersistedStorage(backupPasswordProvider);
+const backupJson = JSON.stringify(dump);
+```
+
+Load the saved `backupJson` at the destination and restore into empty storage
+before creating the client.
+
+```ts
+import {
+    ImportPersistedStorageService,
+    SecretsProvider,
+} from "@asichain/asi-wallet-sdk";
+
+const backupPasswordProvider = new SecretsProvider(() => ({ password: backupPassword }));
+await ImportPersistedStorageService.importPersistedStorage(backupJson, backupPasswordProvider);
+```
+
+Both services work without a running `Client`. The example uses the default
+storage location in each environment. Pass `{ nodeStorageDir }` as the storage
+options in Node.js when using a custom directory. Import rejects a destination
+that already contains records. For the dump format, validation, and recovery
+behavior, see [Persisted storage backups](docs/SERVICES.md#persisted-storage-backups).
 
 ### Subscribe to Events
 
@@ -788,12 +836,18 @@ Rules:
 - `@deprecated` is for an old API kept next to its replacement;
   `TODO(next-major)` is for behavior inside an API that stays.
 
-Open marker groups as of 2.1.0:
+The following markers are open as of `v2.4.0`.
 
 | Group | Where | Major release change |
 | --- | --- | --- |
 | Legacy HD fingerprints | `LegacyFingerprintService`, `KeyFingerprintService.fromMnemonic`, `WalletUniquenessService`, `WalletManager.persist`, `Wallet.restore`, `Client.openWallet`, `ClientEvent.WALLET_FINGERPRINT_UPGRADED`, `onWalletFingerprintUpgraded` | remove the legacy lookup, the upgrade on open, and the transitional event |
 | Non-positive `autoLockMs` | `Client` constructor, `SigningSession.hold` | validate the policy and throw instead of silently disabling the session; both must change together |
+| Native token precision | `INetworkConfig`, `INetworkRecordInput`, `INetworkContextInput`, `ITransactionReservationInput`, `TransactionReservationFabric` | require `nativeTokenDecimals`, migrate custom networks that lack it, and remove the compatibility input types and fallback |
+| Unknown deploy submission outcome | `DeploySubmissionUnknownError` | use `DEPLOY_SUBMISSION_UNKNOWN` and identify the unknown outcome in the reason |
+| Block response types | `ObserverClient.getBlocks`, `RustNodeApiAdapter.getLatestBlockNumber` | type the response for both profiles and read the Rust DTO through its guard |
+| Rust finalization threshold | `RUST_FAULT_TOLERANCE_THRESHOLD` | remove the deprecated threshold now that the Rust API reports `finalizationState` |
+| Signed deploy data | `SignedResult.data` | replace `any` with `DeployData` |
+| Hidden account metadata | `IWalletMetadata.hiddenAccounts` | make the hidden account list required |
 
 ### Before a Major Release
 

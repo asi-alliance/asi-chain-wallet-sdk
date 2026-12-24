@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { MAX_KEYFILE_ACCOUNTS } from "@config/index";
 
 import Wallet from "@domains/Wallet";
 import Account from "@domains/Account";
@@ -88,6 +89,44 @@ test("PK wallet should not derive accounts", async () => {
     });
 
     console.log("PK derive correctly rejected");
+});
+
+test("HD derivation counts hidden accounts toward the keyfile account limit", async () => {
+    const wallet: Wallet = await Wallet.createHD(
+        { accountOptions: accountPayload, pathOptions: { index: 0 } },
+        hdSecretProvider,
+    );
+    const root: Account = wallet.getAccounts()[0];
+    const existing: Account[] = Array.from(
+        { length: MAX_KEYFILE_ACCOUNTS - 2 },
+        (_, offset) => {
+            const index: number = offset + 1;
+            const account = new Account({
+                id: `existing-${index}`,
+                name: `Account ${index}`,
+                index,
+                address: root.getAddress(),
+                publicKey: root.getPublicKey(),
+            });
+            account.setHidden(true);
+
+            return account;
+        },
+    );
+    wallet.addAccounts(existing);
+
+    await wallet.deriveAccount({ name: "Last account" }, passwordProvider);
+    assert.equal(wallet.getAccounts().length, 2);
+    assert.equal(wallet.getHiddenAccounts().length, MAX_KEYFILE_ACCOUNTS - 2);
+
+    await assert.rejects(
+        () => wallet.deriveAccount({ name: "One too many" }, passwordProvider),
+        new RegExp(`Wallet must contain ${MAX_KEYFILE_ACCOUNTS} accounts or less`),
+    );
+    assert.equal(
+        wallet.getAccounts().length + wallet.getHiddenAccounts().length,
+        MAX_KEYFILE_ACCOUNTS,
+    );
 });
 
 test("HD wallet should derive accounts with incremental indexes from zero", async () => {

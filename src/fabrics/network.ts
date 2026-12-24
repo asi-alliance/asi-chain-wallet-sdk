@@ -12,6 +12,7 @@ import {
     validateNativeTokenDecimals,
     validateNetworkShardId,
     validateNetworkConfigUrls,
+    validateNetworkName,
     validateNetworkUniqueness,
     validateNodeApiProfile,
 } from "@utils/index";
@@ -56,6 +57,9 @@ export const createNetworkRecord = ({
     config,
     networks,
 }: ICreateNetworkRecordPayload): INetworkRecord => {
+    ensureValid(validateNetworkName(name), {
+        context: "createNetworkRecord",
+    });
     ensureValid(validateNetworkConfigUrls(config, { allowEmpty: false }), {
         context: "createNetworkRecord",
     });
@@ -89,9 +93,18 @@ export const createUpdatedNetworkRecord = ({
         throw new Error("Network config is not default");
     }
 
+    if (update.name !== undefined) {
+        ensureValid(validateNetworkName(update.name), {
+            context: "createUpdatedNetworkRecord",
+        });
+    }
+
     if (update.config) {
         ensureValid(
-            validateNetworkConfigUrls(update.config, { allowEmpty: false }),
+            validateNetworkConfigUrls(update.config, {
+                allowEmpty: false,
+                rejectUndefinedRequiredUrls: true,
+            }),
             { context: "createUpdatedNetworkRecord" },
         );
         ensureValid(

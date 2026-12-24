@@ -1,4 +1,6 @@
+import type { IReadOptions } from "@services/ReadRateLimiter";
 import StorageManager from "@services/StorageManager";
+import StorageAccessGuard from "@services/StorageAccessGuard";
 import TransactionReservationsManager, {
     ITransactionReservationsManagerOptions,
 } from "@services/TransactionReservationsManager";
@@ -112,6 +114,7 @@ export default class ReservationAdapter {
                         () => options.onReleased?.(reservation, verdict),
                     ),
             },
+            StorageAccessGuard.runSharedWhenAvailable,
         );
     }
 
@@ -170,7 +173,8 @@ export default class ReservationAdapter {
 
         const totalReservedAmount: bigint =
             this.getReservedAmount(account.getId(), networkId) + amount;
-        const remoteBalance: bigint = (await account.getBalance()).amount;
+        const remoteBalance: bigint =
+            (await account.getNativeBalance()).amount;
 
         return remoteBalance - totalReservedAmount >= 0n;
     }
@@ -237,6 +241,7 @@ export default class ReservationAdapter {
         wallet: Wallet,
         payload: TCreateTransactionReservationPayload,
         passwordProvider?: SecretsProvider,
+        deferMonitoring = false,
     ): Promise<ITransactionReservation> {
         ensureValid(validateReservationPayload(payload), {
             context: "ReservationAdapter.add",
@@ -278,12 +283,16 @@ export default class ReservationAdapter {
                         passwordProvider,
                     );
 
-                    this.reservationsManager.add(reservation.id, reservation);
+                    this.reservationsManager.add(reservation.id, reservation, deferMonitoring);
 
                     return reservation;
                 },
             ),
         );
+    }
+
+    public startMonitoring(id: string): void {
+        this.reservationsManager.startMonitoring(id);
     }
 
     public async update(
@@ -393,7 +402,7 @@ export default class ReservationAdapter {
     public getReservation(
         id: ITransactionReservation["id"],
     ): ITransactionReservation {
-        return this.reservationsManager.getKnown(id);
+        return TransactionReservationFabric.copy(this.reservationsManager.getKnown(id));
     }
 
     private static async readPrivateData(
@@ -500,11 +509,14 @@ export default class ReservationAdapter {
         );
     }
 
-    public async getBalance(account: Account): Promise<IBalanceData> {
+    public async getBalance(
+        account: Account,
+        options?: IReadOptions,
+    ): Promise<IBalanceData> {
         const networkId: NetworkId =
             ApiClientManager.getInstance().getCurrentNetworkId();
 
-        const balance: IBalanceData = await account.getBalance();
+        const balance: IBalanceData = await account.getNativeBalance(options);
 
         const reserved: bigint = this.getReservedAmount(
             account.getId(),
@@ -522,7 +534,7 @@ export default class ReservationAdapter {
     public getReservations(): ITransactionReservation[] {
         return this.reservationsManager.getByNetworkId(
             ApiClientManager.getInstance().getCurrentNetworkId(),
-        );
+        ).map(TransactionReservationFabric.copy);
     }
 
     public getOutgoingPendingTransactions(account: Account): Transaction[] {
@@ -669,7 +681,7 @@ export default class ReservationAdapter {
         return {
             deployId: reservation.details.deployId,
             subscribe: (callbacks: IDeployWatchCallbacks) =>
-                this.reservationsManager.subscribe(reservation.id, callbacks),
+                this.reservationsManager.subscribe(reservation.id, callbacks, reservation),
         };
     }
 
