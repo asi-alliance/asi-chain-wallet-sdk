@@ -161,6 +161,20 @@ const pendingInBlock = async (): Promise<unknown> => ({
 
 const notInBlock = async (): Promise<unknown> => ({});
 
+const createObserverError = (status: number, data: unknown): Error =>
+    Object.assign(new Error(`HTTP ${status}`), {
+        isAxiosError: true,
+        response: { status, data },
+    });
+
+const readObserverErrorStatus = (
+    profile: NodeApiProfile,
+    error: Error,
+): Promise<IDeployStatusResult> =>
+    createAdapter(profile, async () => ({ state: "Pending" }), async () => {
+        throw error;
+    }).getDeployStatus(DEPLOY_ID);
+
 const observedInBlock = (state: DeployFinalizationState): unknown => ({
     blockHash: "b1",
     faultTolerance: 0,
@@ -213,7 +227,7 @@ const createPoller = (
 
     const networkContext: INetworkContextInput = {
         networkId: "rust-test",
-        name: "RustTestNet",
+        name: "RustTestnet",
         config: NETWORK_CONFIG,
         clients,
         api: createNodeApiAdapter(NodeApiProfile.RUST, clients),
@@ -265,6 +279,71 @@ for (const { name, finalization } of OBSERVER_FALLBACK_CASES) {
         assert.deepEqual(calls.observer, [DEPLOY_ID]);
     });
 }
+
+test("a Rust observer deploy_not_found means the deploy is waiting for a block", async () => {
+    console.log("\n=== RUST OBSERVER DEPLOY NOT FOUND ===");
+
+    const result: IDeployStatusResult = await readObserverErrorStatus(
+        NodeApiProfile.RUST,
+        createObserverError(404, {
+            error: "deploy_not_found",
+            message: "No deploy with this ID found in any finalized block",
+        }),
+    );
+
+    console.log("    Status:", result);
+
+    assert.deepEqual(result, { status: DeployStatus.DEPLOYING });
+});
+
+test("a Rust observer request error other than deploy_not_found stays a check error", async () => {
+    console.log("\n=== RUST OBSERVER CHECK ERRORS ===");
+
+    const errors: Array<{ name: string; error: Error }> = [
+        {
+            name: "404 with another error code",
+            error: createObserverError(404, { error: "endpoint_not_found" }),
+        },
+        {
+            name: "404 without an error code",
+            error: createObserverError(404, "Not found"),
+        },
+        {
+            name: "500 with deploy_not_found",
+            error: createObserverError(500, { error: "deploy_not_found" }),
+        },
+        {
+            name: "an unreachable observer",
+            error: new Error("ECONNREFUSED"),
+        },
+    ];
+
+    for (const { name, error } of errors) {
+        const result: IDeployStatusResult =
+            await readObserverErrorStatus(NodeApiProfile.RUST, error);
+
+        console.log(`    ${name}:`, result.status);
+
+        assert.equal(result.status, DeployStatus.CHECK_ERROR);
+
+        if (result.status === DeployStatus.CHECK_ERROR) {
+            assert.ok(result.errorMessage.trim());
+        }
+    }
+});
+
+test("the Scala profile still reports an observer deploy_not_found as a check error", async () => {
+    console.log("\n=== SCALA OBSERVER DEPLOY NOT FOUND ===");
+
+    const result: IDeployStatusResult = await readObserverErrorStatus(
+        NodeApiProfile.SCALA,
+        createObserverError(404, { error: "deploy_not_found" }),
+    );
+
+    console.log("    Status:", result.status);
+
+    assert.equal(result.status, DeployStatus.CHECK_ERROR);
+});
 
 for (const { configured, expected } of VALIDATOR_TIMEOUT_CASES) {
     test(`a validator probe with the client timeout ${configured} waits ${expected} ms and keeps the observer status`, async () => {

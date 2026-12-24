@@ -3,6 +3,7 @@ import SecretsProvider from "@domains/SecretsProvider";
 import Wallet from "@domains/Wallet";
 import { WalletTypes } from "@domains/Signer";
 import CryptoService, { EncryptedData } from "@services/Crypto";
+import WalletOperationGuardService from "@services/WalletOperationGuard";
 
 export interface IKeyfileAccount {
     name: string;
@@ -13,6 +14,12 @@ export interface IKeyfileAccount {
 export interface IKeyfileWalletAccount {
     name: string;
     index: number | null;
+    hidden?: boolean;
+}
+
+export interface IKeyfileWalletAccounts {
+    accounts: IKeyfileWalletAccount[];
+    nextDerivationIndex?: number;
 }
 
 export interface IKeyfileWallet {
@@ -36,6 +43,7 @@ export default class KeyfileSerializer {
         return {
             name: account.getName(),
             index: account.getIndex(),
+            ...(account.isHidden() ? { hidden: true } : {}),
         };
     };
 
@@ -43,17 +51,35 @@ export default class KeyfileSerializer {
         wallet: Wallet,
         passwordProvider: SecretsProvider,
     ): Promise<IKeyfileWallet> => {
-        const accounts: IKeyfileWalletAccount[] = wallet
-            .getAccounts()
-            .map(KeyfileSerializer.serializeWalletAccount);
+        return WalletOperationGuardService.getInstance().runWalletExport(
+            wallet.getSigner().getId(),
+            async () => {
+                const accounts: IKeyfileWalletAccount[] = [
+                    ...wallet.getAccounts(),
+                    ...wallet.getHiddenAccounts(),
+                ].map(KeyfileSerializer.serializeWalletAccount);
 
-        return {
-            walletType: wallet.getType(),
-            encryptedPrivateData: wallet.getSigner().getEncryptedSecret(),
-            encryptedAccounts: await CryptoService.encryptWithPassword(
-                JSON.stringify(accounts),
-                passwordProvider.getSecret().password,
-            ),
-        };
+                const nextDerivationIndex: number | null =
+                    wallet.getNextDerivationIndex();
+
+                const payload:
+                    | IKeyfileWalletAccount[]
+                    | IKeyfileWalletAccounts =
+                    nextDerivationIndex === null
+                        ? accounts
+                        : { accounts, nextDerivationIndex };
+
+                return {
+                    walletType: wallet.getType(),
+                    encryptedPrivateData: wallet
+                        .getSigner()
+                        .getEncryptedSecret(),
+                    encryptedAccounts: await CryptoService.encryptWithPassword(
+                        JSON.stringify(payload),
+                        passwordProvider.getSecret().password,
+                    ),
+                };
+            },
+        );
     };
 }

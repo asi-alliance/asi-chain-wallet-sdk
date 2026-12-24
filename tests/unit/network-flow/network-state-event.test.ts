@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 
 import Client, { ISignDeployRequest } from "@domains/Client";
 import ApiClientManager from "@domains/ApiClientManager";
+import { NATIVE_TOKEN_DECIMALS_AMOUNT } from "@config/index";
+import { CustomNetworksStorageRepository } from "@domains/CustomNetworksStorageRepository";
 import StorageManager from "@services/StorageManager";
 import {
     NetworkBusyError,
@@ -221,6 +223,82 @@ test("service URLs follow the selected network and survive storage restoration",
     await reopened.close();
 });
 
+test("startup skips malformed stored networks and restores valid legacy records", async (t) => {
+    const legacy: IPersistedNetworkRecord = {
+        id: "legacy-custom-network",
+        name: CUSTOM_NETWORK,
+        config: CUSTOM_NETWORK_CONFIG,
+    };
+    const legacyWithBlankName: IPersistedNetworkRecord = {
+        id: "legacy-blank-network-name",
+        name: " ",
+        config: OTHER_NETWORK_CONFIG,
+    };
+    const malformedValue = { toString: null };
+    const invalidRecords: unknown[] = [
+        null,
+        { ...legacy, id: 12 },
+        { ...legacy, id: "invalid-name", name: malformedValue },
+        { ...legacy, id: "missing-config", config: null },
+        {
+            ...legacy,
+            id: "invalid-profile",
+            config: { ...legacy.config, nodeApiProfile: malformedValue },
+        },
+        {
+            ...legacy,
+            id: "missing-endpoint",
+            config: { ...legacy.config, ReadOnlyURL: undefined },
+        },
+        {
+            ...legacy,
+            id: "invalid-endpoint",
+            config: { ...legacy.config, ValidatorURL: "/validator" },
+        },
+        {
+            ...legacy,
+            id: "invalid-service-url",
+            config: { ...legacy.config, ExplorerURL: "/explorer" },
+        },
+    ];
+    t.mock.method(
+        CustomNetworksStorageRepository.prototype,
+        "getAllCustomNetworks",
+        async () => [...invalidRecords, legacy, legacyWithBlankName],
+    );
+    const warn = t.mock.method(console, "warn", () => {});
+
+    const { client }: INetworkStateContext = await createContext();
+    t.after(() => client.close());
+
+    assert.deepEqual(client.getNetworks().map(({ id }) => id), [
+        SCALA_NETWORK,
+        RUST_NETWORK,
+        legacy.id,
+        legacyWithBlankName.id,
+    ]);
+    assert.deepEqual(client.getNetwork(legacy.id), {
+        ...legacy,
+        config: {
+            ...legacy.config,
+            nativeTokenDecimals: NATIVE_TOKEN_DECIMALS_AMOUNT,
+        },
+        isDefault: false,
+    });
+    assert.equal(
+        client.getNetwork(legacyWithBlankName.id).name,
+        legacyWithBlankName.name,
+    );
+    assert.equal(warn.mock.callCount(), invalidRecords.length);
+
+    warn.mock.resetCalls();
+    assert.deepEqual(await StorageManager.getCustomNetworks(), [
+        legacy,
+        legacyWithBlankName,
+    ]);
+    assert.equal(warn.mock.callCount(), invalidRecords.length);
+});
+
 test("invalid service URLs are rejected without saving the network", async () => {
     const { client }: INetworkStateContext = await createContext();
 
@@ -243,6 +321,52 @@ test("invalid service URLs are rejected without saving the network", async () =>
     assert.equal(client.getNetworks().length, 2);
 
     await client.close();
+});
+
+test("partial network updates reject undefined required endpoints", async (t) => {
+    const { client, events }: INetworkStateContext = await createContext();
+    const custom: INetworkRecord = await client.addNetwork(
+        CUSTOM_NETWORK,
+        CUSTOM_NETWORK_CONFIG,
+    );
+    t.after(async () => {
+        await client.removeNetwork(custom.id);
+        await client.close();
+    });
+
+    const manager: ApiClientManager = ApiClientManager.getInstance();
+    const storedNetworks: IPersistedNetworkRecord[] =
+        await StorageManager.getCustomNetworks();
+    events.length = 0;
+
+    for (const config of [
+        { ValidatorURL: undefined },
+        { ReadOnlyURL: undefined },
+        { IndexerURL: undefined },
+    ]) {
+        const [field] = Object.keys(config);
+        const error: RegExp = new RegExp(`Invalid ${field}: URL is required`);
+
+        await assert.rejects(
+            () => client.updateNetwork(custom.id, { config }),
+            error,
+        );
+        assert.throws(() => manager.updateNetwork(custom.id, { config }), error);
+    }
+
+    assert.deepEqual(client.getNetwork(custom.id), custom);
+    assert.deepEqual(await StorageManager.getCustomNetworks(), storedNetworks);
+    assert.equal(events.length, 0);
+
+    const updatedIndexerUrl: string = "https://updated-indexer.example/graphql";
+    await client.updateNetwork(custom.id, {
+        config: { IndexerURL: updatedIndexerUrl },
+    });
+
+    assert.deepEqual(client.getNetwork(custom.id).config, {
+        ...custom.config,
+        IndexerURL: updatedIndexerUrl,
+    });
 });
 
 test("a failed storage write changes neither the state nor the listeners", async () => {
@@ -298,11 +422,11 @@ test("a failed storage write changes neither the state nor the listeners", async
     assert.equal(client.getNetwork(custom.id).id, custom.id);
     assert.equal(events.length, 1);
 
-    await client.removeNetwork(custom.id);
+    assert.equal(await client.removeNetwork(custom.id), undefined);
     await client.close();
 });
 
-test("removing the selected network reports the new list and the new selection", async () => {
+test("removing the selected network returns its record and reports the new selection", async () => {
     console.log("\n=== REMOVE OF THE SELECTED NETWORK ===");
 
     const { client, events }: INetworkStateContext = await createContext();
@@ -318,7 +442,11 @@ test("removing the selected network reports the new list and the new selection",
 
     events.length = 0;
 
-    await client.removeNetwork(custom.id);
+    const removed: INetworkRecord =
+        await client.removeNetworkWithResult(custom.id);
+
+    assert.deepEqual(removed, custom);
+    assert.equal(await countStoredByName(custom.name), 0);
 
     const [networksState]: INetworksState[] = events;
 
@@ -340,6 +468,13 @@ test("removing the selected network reports the new list and the new selection",
     const selectedId: NetworkId = networksState.selectedNetwork.id;
 
     assert.notEqual(selectedId, custom.id);
+    assert.equal(client.getCurrentNetworkId(), selectedId);
+
+    await assert.rejects(
+        () => client.removeNetworkWithResult(custom.id),
+        /Network config is not found/,
+    );
+    assert.equal(events.length, 1);
     assert.equal(client.getCurrentNetworkId(), selectedId);
 
     await client.close();

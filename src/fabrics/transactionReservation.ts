@@ -30,6 +30,7 @@ interface IReservationPayload {
     pendingAmount: bigint;
     kind: TransactionReservationKind;
     gasCost?: bigint;
+    expirationTime?: number;
 }
 
 export interface ICreateTransferReservationPayload extends IReservationPayload {
@@ -87,7 +88,9 @@ export default class TransactionReservationFabric {
             networkId,
             accountId: account.getId(),
             pendingAmount: pendingAmount.toString(),
-            expirationTime: Date.now() + RESERVATION_EXPIRATION_TIME,
+            expirationTime:
+                payload.expirationTime ??
+                Date.now() + RESERVATION_EXPIRATION_TIME,
             kind,
             details,
         };
@@ -191,6 +194,14 @@ export default class TransactionReservationFabric {
             : TransactionReservationFabric.createDeploy(payload, id);
     }
 
+    public static copy(reservation: ITransactionReservation): ITransactionReservation {
+        const { details } = reservation;
+        return {
+            ...reservation,
+            details: { ...details, timestamp: new Date(details.timestamp.getTime()) },
+        };
+    }
+
     public static toPendingTransaction(
         {
             networkId,
@@ -204,7 +215,7 @@ export default class TransactionReservationFabric {
             id: details.deployId,
             nativeTokenDecimals,
             deployId: details.deployId,
-            timestamp: details.timestamp,
+            timestamp: new Date(details.timestamp.getTime()),
             type:
                 kind === "deploy"
                     ? "deploy"

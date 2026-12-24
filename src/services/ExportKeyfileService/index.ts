@@ -17,6 +17,7 @@ import KeyfileSerializer, {
     IKeyfileAccount,
     IKeyfileWallet,
 } from "@services/KeyfileSerializer";
+import WalletOperationGuardService from "@services/WalletOperationGuard";
 import { getErrorMessage } from "@utils/index";
 
 export interface IKeyfileEnvelope {
@@ -60,32 +61,39 @@ export default class ExportKeyfileService {
         wallet: Wallet,
         passwordProvider: SecretsProvider,
     ): Promise<IWalletKeyfile> {
-        if (!(await wallet.isPasswordValid(passwordProvider))) {
-            throw new InvalidKeyfilePasswordError(
-                "Wallet keyfile cannot be exported with the provided password",
-            );
-        }
+        return WalletOperationGuardService.getInstance().runWalletExport(
+            wallet.getSigner().getId(),
+            async () => {
+                if (!(await wallet.isPasswordValid(passwordProvider))) {
+                    throw new InvalidKeyfilePasswordError(
+                        "Wallet keyfile cannot be exported with the provided password",
+                    );
+                }
 
-        let serializedWallet: IKeyfileWallet;
+                let serializedWallet: IKeyfileWallet;
 
-        try {
-            serializedWallet = await KeyfileSerializer.serializeWallet(
-                wallet,
-                passwordProvider,
-            );
-        } catch (error: unknown) {
-            throw new InvalidKeyfileError(
-                `Wallet keyfile cannot be created: ${getErrorMessage(
-                    error,
-                    UnknownErrorReason.CRYPTO,
-                )}`,
-            );
-        }
+                try {
+                    serializedWallet = await KeyfileSerializer.serializeWallet(
+                        wallet,
+                        passwordProvider,
+                    );
+                } catch (error: unknown) {
+                    throw new InvalidKeyfileError(
+                        `Wallet keyfile cannot be created: ${getErrorMessage(
+                            error,
+                            UnknownErrorReason.CRYPTO,
+                        )}`,
+                    );
+                }
 
-        return {
-            ...ExportKeyfileService.createKeyfileEnvelope(KeyfileTypes.WALLET),
-            ...serializedWallet,
-        };
+                return {
+                    ...ExportKeyfileService.createKeyfileEnvelope(
+                        KeyfileTypes.WALLET,
+                    ),
+                    ...serializedWallet,
+                };
+            },
+        );
     }
 
     private static escapeCsvValue(value: string): string {

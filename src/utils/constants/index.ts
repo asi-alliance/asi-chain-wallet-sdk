@@ -37,6 +37,7 @@ export const INVALID_BLOCK_NUMBER = -1;
 export const HTTP_CLIENT_ERROR_MIN_STATUS: number = 400;
 export const HTTP_CLIENT_ERROR_MAX_STATUS: number = 499;
 export const HTTP_CONFLICT_STATUS: number = 409;
+export const HTTP_NOT_FOUND_STATUS: number = 404;
 export const HTTP_SERVICE_UNAVAILABLE_STATUS: number = 503;
 
 export const MILLISECONDS_IN_SECOND: number = 1000;
