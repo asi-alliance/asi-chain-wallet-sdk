@@ -10,6 +10,7 @@ export interface DeployData {
 }
 
 export interface IDeployInfo {
+    deployId?: string;
     blockHash?: string;
     faultTolerance?: number;
 }
@@ -80,10 +81,12 @@ export const DUPLICATE_DEPLOY_CODE: string = "duplicate_deploy";
 
 export type IDeployStatusResult =
     | {
-          status:
-              | DeployStatus.DEPLOYING
-              | DeployStatus.INCLUDED_IN_BLOCK
-              | DeployStatus.FINALIZED;
+          status: DeployStatus.DEPLOYING | DeployStatus.INCLUDED_IN_BLOCK;
+      }
+    | {
+          status: DeployStatus.FINALIZED;
+          executionFailed?: true;
+          executionUnavailable?: true;
       }
     | {
           status: DeployStatus.CHECK_ERROR;

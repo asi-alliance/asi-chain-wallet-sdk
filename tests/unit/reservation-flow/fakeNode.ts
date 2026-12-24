@@ -99,7 +99,13 @@ export const sendJson = (
     response.end(JSON.stringify(payload));
 };
 
-export const startFakeNode = async (): Promise<IFakeNode> => {
+interface IFakeNodeOptions {
+    status?: unknown;
+    getDeploy?: (deployId: string) => unknown;
+    onDataAtName?: (body: unknown, response: http.ServerResponse) => void | Promise<void>;
+}
+
+export const startFakeNode = async (options: IFakeNodeOptions = {}): Promise<IFakeNode> => {
     let balance: bigint = 0n;
     let submitOutcome: TSubmitOutcome = { kind: "accepted" };
     let finalizationStatus: IFinalizationStatus = { state: "Pending" };
@@ -186,7 +192,7 @@ export const startFakeNode = async (): Promise<IFakeNode> => {
     ): Promise<void> => {
         const url: string = request.url ?? "";
         if (url === "/api/status") {
-            sendJson(response, { shardId: "root", minPhloPrice: 1 });
+            sendJson(response, options.status ?? { shardId: "root", minPhloPrice: 1 });
             return;
         }
 
@@ -203,6 +209,10 @@ export const startFakeNode = async (): Promise<IFakeNode> => {
 
         if (url.startsWith("/api/deploy/")) {
             deployStatusReads++;
+            if (options.getDeploy) {
+                sendJson(response, await options.getDeploy(url.slice("/api/deploy/".length)));
+                return;
+            }
             response.writeHead(404, { "content-type": "application/json" });
             response.end(
                 JSON.stringify({
@@ -226,9 +236,16 @@ export const startFakeNode = async (): Promise<IFakeNode> => {
             await readBody(request);
 
             sendJson(response, {
-                expr: [{ ExprInt: { data: Number(balance) } }],
+                expr: [balance > BigInt(Number.MAX_SAFE_INTEGER)
+                    ? { ExprBigInt: { data: balance.toString() } }
+                    : { ExprInt: { data: Number(balance) } }],
             });
 
+            return;
+        }
+
+        if (url === "/api/data-at-name-by-block-hash" && options.onDataAtName) {
+            await options.onDataAtName(JSON.parse(await readBody(request)), response);
             return;
         }
 

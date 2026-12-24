@@ -542,6 +542,78 @@ int64 field. A deploy signed for one profile does not verify on the other, and a
 `rust` deploy signed by an earlier SDK version (price in the int64 field) is
 refused by a Rust node with the #881 API; sign it again.
 
+### Validator operations
+
+```ts
+type IWithdrawValidatorRequest = Omit<IDeployRequest, "term">;
+interface IBondValidatorRequest extends IWithdrawValidatorRequest {
+    stake: bigint;
+}
+type TPosResult =
+    | { readonly success: true }
+    | { readonly success: false; readonly reason?: string };
+interface IValidatorOperationResult extends IReservedOperationResult {
+    getPosResult(): Promise<TPosResult>;
+}
+
+bondValidator(request: IBondValidatorRequest, password?: string): Promise<IValidatorOperationResult>
+withdrawValidator(request: IWithdrawValidatorRequest, password?: string): Promise<IValidatorOperationResult>
+```
+
+These methods require `NodeApiProfile.RUST`. The selected account signs the
+deploy and identifies the validator through `deployerId`. The SDK builds the
+term internally. Withdrawal takes no amount. Supply the bond stake in atomic
+units as a positive uint256 `bigint`. The contract enforces network stake bounds.
+Both calls accept the same `shardId`, `phloPrice` and explicit `phloLimit` as
+`deploy`. An omitted limit uses `DEFAULT_POS_PHLO_LIMIT` (10,000,000) or the
+node maximum if lower. This is a budget. Actual consumption can vary.
+
+| Operation | Pending amount in atomic units | Fee shown in pending history |
+| --- | --- | --- |
+| `bondValidator` | stake + maximum phlo charge | maximum phlo charge in display units |
+| `withdrawValidator` | maximum phlo charge | maximum phlo charge in display units |
+| `deploy` | maximum phlo charge | maximum phlo charge in display units |
+
+The maximum charge is the signed `phloLimit * phloPrice`. The sum must fit
+uint256 and the account's available balance. The package also exports
+`createRustBondDeploy(stake)` and `createRustWithdrawDeploy()` for building
+Rholang strings. **Passing a bond term to ordinary `client.deploy` reserves only
+the fee budget.** Use `bondValidator` to reserve the stake as well.
+
+The signing network stays busy from the start of the call until submission
+settles, including while the SDK waits for storage access. The submission
+outcomes above apply to both calls.
+
+Use the returned operation's `subscribe` to follow deploy progress.
+`onConfirmed` reports observer finalization and triggers the usual release,
+even if execution or the PoS read fails.
+`getPosResult()` waits on the same monitor, including when called after
+confirmation or without a subscriber. It reads the deploy channel at the
+finalized block's post-state on the original observer, even after a network
+switch. Concurrent calls share one read and completed verdicts are cached.
+
+Deploy finalization can precede finalization of the reported block. The SDK
+requires the channel response to include the requested `block.blockHash`.
+If either response marks the block as unfinalized, the hash is missing or
+different, or execution metadata is malformed, `getPosResult()` rejects with
+`PosResultUnavailableError`. The next call checks the deploy again on the
+original observer before reading the channel.
+
+| Outcome | `getPosResult()` |
+| --- | --- |
+| Node reports rejected, expired or failed | Rejects with `DeployVerdictError` |
+| Observation times out | Rejects with `DeployTimeoutError`. The reservation keeps its normal expiry |
+| Finalized deploy reports `errored` or a nonempty `systemDeployError` | Rejects with `DeployExecutionError` |
+| PoS accepted | Resolves to `{ success: true }`. Activation or withdrawal payout may still be pending |
+| PoS refused | Resolves to `{ success: false, reason? }` with the contract's message when present |
+| Missing, conflicting or unreadable result | Rejects with `PosResultUnavailableError` carrying `deployId`. Retry only the read, respecting `retryAtMs` on HTTP 429 |
+
+Unsubscribing a callback leaves the promise active. Removing a pending
+reservation cancels its wait. Closing the wallet or client ends pending waits
+and aborts active result reads. Reopening the wallet restores encrypted pending
+reservations and resumes monitoring. The operation object and cached verdict
+exist only in memory. The SDK never automatically resubmits a deploy.
+
 ### External reservations
 
 `transfer` and `deploy` create a reservation as a side effect of submitting their
@@ -1539,6 +1611,9 @@ Runtime and network errors:
 | `NetworkBusyError` | `NETWORK_BUSY` | `409` | `networkId` |
 | `StorageOperationError` | `STORAGE_OPERATION_FAILED` | `500` | `operation`, `target`, `reason` |
 | `DeployTimeoutError` | `DEPLOY_TIMEOUT` | `408` | `deployId`, `timeoutMs` |
+| `UnsupportedValidatorOperationError` | `UNSUPPORTED_VALIDATOR_OPERATION` | `400` | Rust profile required |
+| `DeployExecutionError` | `DEPLOY_EXECUTION_FAILED` | `422` | `deployId` |
+| `PosResultUnavailableError` | `POS_RESULT_UNAVAILABLE` | `502` or `429` | `deployId`, optional `retryAtMs`, `resumeAtMs` |
 | `ApiRequestError` | `API_REQUEST_FAILED` | `502` | `source`, `operation`, `reason` |
 | `DeploySubmissionRejectedError` | `DEPLOY_SUBMISSION_REJECTED` | `400` | `source`, `operation`, `reason` (extends `ApiRequestError`) |
 | `DeployRefusalError` | set by the subclass | set by the subclass | `deployId`, `retryable`, `retryAfterMs` (extends `DeploySubmissionRejectedError`) |
@@ -2691,7 +2766,12 @@ getDeploy(deployHash): Promise<any>         // GET /api/deploy/:hash
 getBlock(blockHash): Promise<IBlockDto>     // GET /api/block/:hash
 getBlocks(params?: IGetBlocksParams): Promise<IBlockDto[]> // GET /api/blocks, or /api/blocks/{depth}
 submitExploratoryDeploy(body: unknown): Promise<any> // POST /api/explore-deploy
+getDataAtNameByBlockHash(body: unknown, options?: IReadOptions & { signal?: AbortSignal }): Promise<unknown>
 ```
+
+`getDataAtNameByBlockHash` uses the shared read limiter for Rust
+`POST /api/data-at-name-by-block-hash`. For validator operations,
+`IDataAtNameByBlockHashBody` is `{ name: { UnforgDeploy: { data: deployId } }, blockHash }`.
 
 ```ts
 interface IGetBlocksParams {
@@ -2884,6 +2964,7 @@ remove(id: string): Promise<ITransactionReservation>
 // deploys submitted by the SDK
 transfer(wallet: Wallet, accountId: string, details: ITransferDetails, passwordProvider?: SecretsProvider): Promise<IReservedOperationResult>
 deploy(wallet: Wallet, accountId: string, details: TDeployDetails, passwordProvider?: SecretsProvider): Promise<IReservedOperationResult>
+deployValidator(wallet: Wallet, accountId: string, details: TValidatorDeployDetails, passwordProvider?: SecretsProvider): Promise<IValidatorOperationResult>
 dispose(): void
 
 // the transfer gas reserve of the current network
@@ -2901,16 +2982,17 @@ Invalid phlo settings throw with the prefix
 `ReservationAdapter.getTransferGasReserve`. `Client.getTransferGasReserve()`
 calls it with the defaults, which is what `Client.transfer` signs with.
 
-`transfer` and `deploy` take the target `accountId` next to the wallet instead of
-reading the wallet's active account, and `add` and `update` read it from
-`payload.account`. All four run their body inside `wallet.runAccountOperation`,
+`transfer`, `deploy` and `deployValidator` take the target `accountId` next to
+the wallet. `add` and `update` read it from `payload.account`.
+All five run their body inside `wallet.runAccountOperation`,
 so the account is marked busy for the whole reservation action, not just for the
 signing step inside it.
 
 `pendingAmount` already carries the whole locked cost — `amount` plus the
 transfer gas reserve of the network for a transfer (`GasFee.MAX` on `scala`,
-`phloLimit * phloPrice` on `rust`), `phloLimit * phloPrice` for a deploy — so the
-reserved balance is a plain sum with nothing added on top of it. `transfer` and
+`phloLimit * phloPrice` on `rust`), the signed budget for an ordinary deploy or
+withdrawal, and the stake plus that budget for a [validator bond](#validator-operations).
+The available balance subtracts each reservation once. `transfer` and
 `deploy` copy `details` when the operation starts. `TransactionService` resolves
 the shard and fee bounds through `NetworkSession.getSigningParameters()` and
 calculates the maximum charge from the values it will sign. The reservation
@@ -2951,7 +3033,7 @@ rest through `TransactionReservationFabric.fromStorage`. A record that fails to
 decrypt, or that decrypts into something that is not a reservation, rejects the
 whole `create` call with `CorruptedDataError` rather than being skipped — a vault
 that cannot be read in full is not a vault with fewer reservations in it.
-Reserved amounts are keyed by `accountId` and network id. `transfer` and `deploy`
+Reserved amounts are keyed by `accountId` and network id. `transfer`, `deploy` and `deployValidator`
 run in this order:
 
 1. validate the balance;
@@ -2976,7 +3058,7 @@ still land. A failed delete is only logged, so the original error is rethrown
 either way. The adapter does not resend a refused deploy. See the submission
 table under [Client](#client-srcdomainsclientindexts).
 
-Both return an `IReservedOperationResult`: the `deployId` plus a `subscribe` that
+Each result includes the `deployId` plus a `subscribe` that
 attaches deploy-watch callbacks to that reservation's poller. Apart from a refused
 or cancelled submission, only confirmation, a verdict (`Rejected`, `Expired`,
 `Failed`) and expiry delete the stored record — a watch timeout or a polling
@@ -3064,9 +3146,11 @@ DEPLOY_QUEUE_CAUSES        // "validator", "validator_idle", "shard", "storage",
 DUPLICATE_DEPLOY_CODE      // "duplicate_deploy"
 ```
 
-`IDeployStatusResult` has a third variant, `{ status: DeployVerdictStatus;
-detail?: string }`, next to the plain statuses and
-`{ status: CHECK_ERROR; errorMessage }`. The codes are the `error` values of the
+`IDeployStatusResult` reports `{ status: DeployVerdictStatus; detail?: string }`
+for terminal failures and `{ status: CHECK_ERROR; errorMessage }` for read errors.
+A Rust `FINALIZED` status can include `executionFailed: true` when the observer
+reports an execution error, or `executionUnavailable: true` when the block
+or execution metadata cannot establish an outcome. The codes are the `error` values of the
 node's response body; `DeployService` maps them to the error classes described
 under [CustomError](#customerror-srcdomainscustomerrorindexts), and the guards
 `isDeployAdmissionCode`, `isDeployRejectionCode`, `isDeployQueueRefusalCode`,
@@ -3094,6 +3178,11 @@ createTransferDeploy(fromAddress: Address, toAddress: Address, amount: bigint): 
 `MAX_UINT256` ("Transfer amount exceeds uint256" above it) and writes an amount
 above `MAX_INT64` as a Rholang BigInt literal (`123n`), which the Rust node
 needs for values outside int64.
+
+The package exports the Rust-only `createRustBondDeploy(stake: bigint)` and
+`createRustWithdrawDeploy()` separately from `IDeployTermFactory`. Both write
+the contract response to the deploy's own channel. See
+[validator operations](#validator-operations) for the reservation rules.
 
 `createDeployTermFactory(profile)`
 (`src/fabrics/deployTermFactory.ts`) selects between the two sets. It

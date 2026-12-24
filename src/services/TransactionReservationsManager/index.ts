@@ -4,11 +4,18 @@ import { DEPLOY_STATUS_POLLING_TIMEOUT } from "@config/index";
 import ApiClientManager from "@domains/ApiClientManager";
 import { NetworkId } from "@domains/Network";
 import { NodeApiProfile } from "@domains/NodeApiProfile";
-import { IDeployStatusResult } from "@domains/Deploy";
+import { DeployStatus, IDeployStatusResult } from "@domains/Deploy";
 import TransactionReservationFabric from "@fabrics/transactionReservation";
-import { DeployVerdictError, DomainClosedError } from "@domains/CustomError";
+import {
+    DeployExecutionError,
+    DeployTimeoutError,
+    DeployVerdictError,
+    DomainClosedError,
+    PosResultUnavailableError,
+} from "@domains/CustomError";
 import { ITransactionReservation } from "@domains/Transaction";
 import DeployStatusPoller, {
+    DeployWatchCancelledError,
     IDeployConfirmedResult,
     IDeployMonitorSnapshot,
     IDeployWatchCallbacks,
@@ -37,6 +44,7 @@ export interface ITransactionReservationsManagerOptions {
 
 interface Subscription {
     callbacks: IDeployWatchCallbacks;
+    cancel?: () => void;
 }
 
 interface ReservationObservation {
@@ -145,7 +153,7 @@ export default class TransactionReservationsManager
         const sameOperation = previous.networkId === reservation.networkId &&
             previous.details.deployId === reservation.details.deployId;
         const operation = this.observations.get(previous)!;
-        if (!sameOperation) operation.subscribers.clear();
+        if (!sameOperation) this.detachSubscribers(operation);
         this.store(reservation, sameOperation ? operation : undefined);
         this.onReplaced?.(TransactionReservationFabric.copy(reservation));
     }
@@ -235,6 +243,50 @@ export default class TransactionReservationsManager
         callbacks: IDeployWatchCallbacks,
         tracked?: ITransactionReservation,
     ): () => void {
+        return this.attach(reservationId, { callbacks }, tracked);
+    }
+
+    public waitForExecution(tracked: ITransactionReservation): Promise<IDeployConfirmedResult> {
+        return new Promise((resolve, reject) => {
+            let finalized: Extract<IDeployStatusResult, { status: DeployStatus.FINALIZED }> | undefined;
+            this.attach(tracked.id, {
+                callbacks: {
+                    onSnapshot: ({ result }) => {
+                        finalized = result.status === DeployStatus.FINALIZED ? result : undefined;
+                    },
+                    onConfirmed: (result) => {
+                        if (finalized?.executionUnavailable) {
+                            reject(new PosResultUnavailableError(result.deployId));
+                        } else if (finalized?.executionFailed) {
+                            reject(new DeployExecutionError(result.deployId));
+                        } else {
+                            resolve(result);
+                        }
+                    },
+                    onError: reject,
+                },
+                cancel: () => {
+                    if (!this.active) {
+                        reject(new DomainClosedError(this.constructor.name));
+                    } else if (Date.now() >= tracked.expirationTime) {
+                        reject(new DeployTimeoutError(
+                            tracked.details.deployId,
+                            tracked.expirationTime - tracked.details.timestamp.getTime(),
+                        ));
+                    } else {
+                        reject(new DeployWatchCancelledError());
+                    }
+                },
+            }, tracked);
+        });
+    }
+
+    private attach(
+        reservationId: string,
+        subscription: Subscription,
+        tracked?: ITransactionReservation,
+    ): () => void {
+        const { callbacks } = subscription;
         if (!this.active) {
             TransactionReservationsManager.runCallback(() =>
                 callbacks.onError?.(new DomainClosedError(this.constructor.name)),
@@ -245,13 +297,18 @@ export default class TransactionReservationsManager
         const current = this.get(reservationId);
         const target = tracked ?? current;
         const operation = target && this.observations.get(target);
-        if (!operation) return () => {};
+        if (!operation) {
+            subscription.cancel?.();
+            return () => {};
+        }
 
         const { subscribers, snapshot, status, confirmed, error, deployId } = operation;
         const terminal = confirmed || error;
         const attached = current && this.observations.get(current) === operation;
-        if (!attached && !terminal) return () => {};
-        const subscription = { callbacks };
+        if (!attached && !terminal) {
+            subscription.cancel?.();
+            return () => {};
+        }
         if (attached && !terminal) subscribers.add(subscription);
         const replay = (callback: () => void): void => {
             if (this.active && (terminal || subscribers.has(subscription))) {
@@ -299,7 +356,7 @@ export default class TransactionReservationsManager
         }
 
         for (const reservation of this.items.values()) {
-            this.observations.get(reservation)?.subscribers.clear();
+            this.detachSubscribers(this.observations.get(reservation)!);
         }
         this.clear();
     }
@@ -455,7 +512,7 @@ export default class TransactionReservationsManager
             this.notify(observed, (callbacks) =>
                 callbacks.onError?.(TransactionReservationsManager.copyVerdict(result)),
             );
-            observed.subscribers.clear();
+            this.detachSubscribers(observed);
         } else {
             if (!observed.confirmed) {
                 observed.confirmed = { ...result };
@@ -560,7 +617,14 @@ export default class TransactionReservationsManager
     private stopWatch(id: string): void {
         this.cancelWatch(id);
         const reservation = this.get(id);
-        if (reservation) this.observations.get(reservation)?.subscribers.clear();
+        if (reservation) this.detachSubscribers(this.observations.get(reservation)!);
+    }
+
+    private detachSubscribers(observed: ReservationObservation): void {
+        if (!this.active || (!observed.confirmed && !observed.error)) {
+            for (const subscription of observed.subscribers) subscription.cancel?.();
+        }
+        observed.subscribers.clear();
     }
 
     private clearExpiration(id: string): void {

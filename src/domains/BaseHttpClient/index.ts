@@ -57,9 +57,13 @@ export default abstract class BaseHttpClient {
     protected async postRead<T>(
         url: string,
         body: unknown,
-        options: IReadOptions = {},
+        options: IReadOptions & { signal?: AbortSignal } = {},
     ): Promise<T> {
-        const response = await this.request(url, () => this.client.post<T>(url, body), options);
+        const response = await this.request(
+            url,
+            () => this.client.post<T>(url, body, { signal: options.signal }),
+            options,
+        );
         return response.data;
     }
 

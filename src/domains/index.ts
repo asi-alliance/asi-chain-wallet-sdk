@@ -27,6 +27,8 @@ export { default as ClosableDomain } from "./ClosableDomain";
 export * from "./CustomError";
 export { default as Client } from "./Client";
 export * from "./Deploy";
+export { createRustBondDeploy, createRustWithdrawDeploy } from "./Deploy/factory/rust";
+export type { TPosResult } from "./Deploy/posResult";
 export * from "./IndexerClient";
 export { default as IndexerClient } from "./IndexerClient";
 export * from "./LifecycleGuard";

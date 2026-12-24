@@ -1248,7 +1248,8 @@ enum DeployStatus {
     FAILED,
 }
 type IDeployStatusResult =
-    | { status: DEPLOYING | INCLUDED_IN_BLOCK | FINALIZED }
+    | { status: DEPLOYING | INCLUDED_IN_BLOCK }
+    | { status: FINALIZED; executionFailed?: true; executionUnavailable?: true }
     | { status: CHECK_ERROR; errorMessage: string }
     | { status: REJECTED | EXPIRED | FAILED; detail?: string };
 ```
@@ -1410,6 +1411,11 @@ assemble the `DeployData` with the price in the adapter's format
 `phloLimit` from config (or to the node maximum when it is lower), `phloPrice`
 to the node minimum and `shardId` to the resolved shard, and sets
 `validAfterBlockNumber` to the chain head minus one.
+
+For [validator operations](DOMAINS.md#validator-operations), the reservation
+adapter passes `DEFAULT_POS_PHLO_LIMIT` as the default limit through
+`Wallet.signDeploy`. The signing service caps the default using the same
+network status that supplies the price and validates any explicit limit.
 
 The adapter is resolved once per call, so the bound, the price format and the
 signed bytes always belong to one profile. `TransactionService` itself does not
