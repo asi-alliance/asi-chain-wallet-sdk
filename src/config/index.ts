@@ -2,6 +2,7 @@ export const NATIVE_TOKEN_DECIMALS_AMOUNT: number = 8;
 export const MAX_NATIVE_TOKEN_DECIMALS: number = 18;
 
 export const DEFAULT_PHLO_LIMIT: number = 500000;
+export const DEFAULT_POS_PHLO_LIMIT: number = 10_000_000;
 export const DEFAULT_PHLO_PRICE: number = 1;
 
 export const DEFAULT_NODE_STORAGE_DIR: string = "./storage";

@@ -218,11 +218,15 @@ This document defines the intended security guarantees for `asi-chain-wallet-sdk
     come from one node API adapter, resolved once per signature, and the default
     and lower bound of the price and the upper bound of the limit come from one
     status read of the `NetworkSession` of the same network. The gas a
-    reservation locks comes from the adapter of the same network: a deploy
+    reservation locks comes from the adapter of the same network: an ordinary deploy
     reserves exactly its signed budget (`phloLimit * phloPrice`), and so does a
     transfer on `rust`, both computed from the same snapshot of phlo values that
     is signed. A transfer on `scala` reserves the fixed `GasFee.MAX` estimate
     instead of its signed budget.
+11. Validator calls require Rust. The signing account determines the validator.
+    Only the SDK's fixed bond and withdrawal terms may be signed by these
+    methods. The bond literal and reserve use the same positive uint256
+    `bigint` stake. Withdrawal has no amount.
 
 ### 3a. Reservation Invariants
 
@@ -270,6 +274,17 @@ rather than merely displaying the wrong number.
 14. A failing consumer callback must not block a release: watch and
     reservation callbacks are isolated, and a release is reported as successful
     only after the stored record was deleted.
+15. A validator bond must reserve the stake plus its signed maximum phlo
+    charge in one encrypted record before submission. Check the uint256 sum
+    and available balance before signing. Withdrawal reserves just the charge.
+    Only the charge counts as gas cost for either operation.
+16. Finalization and the PoS decision are independent. Read the signed deploy's
+    channel only at the observer-confirmed block on the original network.
+    Require a matching block hash in the channel response. An explicitly
+    unfinalized block or malformed execution flags invalidate that inclusion.
+    Execution errors and missing or ambiguous replies must never count as
+    acceptance. Reading or retrying the decision must never submit a deploy,
+    delay release, or recreate a released reservation.
 
 ## 4. Recovery Invariants
 

@@ -54,6 +54,7 @@ ASI Chain Wallet SDK is a modular TypeScript library designed to simplify wallet
 - **Pending-Transaction Reservations** - Persistent, reservation-aware available balance with deploy-status polling; a reservation is stored before its deploy is sent and is released on failure only when the node explicitly refused the deploy, via [ReservationAdapter](docs/DOMAINS.md)
 - **External Reservation Management** - Deploys submitted outside the SDK can lock funds too: reservations can be added, updated, and removed directly, with validation and concurrency guards, via [Client](docs/DOMAINS.md#external-reservations)
 - **Detached Deploy Signing** - `signDeploy` builds and signs a deploy and returns the signed envelope for callers that submit it themselves, via [Client](docs/DOMAINS.md)
+- **Validator operations** - [Bond or request withdrawal](#validator-bonding-and-withdrawal) with an existing account over Rust HTTP and read the PoS contract's decision.
 - **Explicit Account Targeting** - No active-account state: every call names its wallet and account, so concurrent operations on one wallet cannot sign for the wrong account, via [Client](docs/DOMAINS.md#no-active-account)
 - **Typed Failures** - Decryption, storage, and node errors carry a machine-readable code and structured fields instead of an assembled message string, via [CustomError](docs/DOMAINS.md#customerror-srcdomainscustomerrorindexts)
 - **Multi-Network Access** - Runtime network switching over validator, read-only, and GraphQL indexer clients via [ApiClientManager](docs/DOMAINS.md)
@@ -479,6 +480,51 @@ client.getMaxPhloLimit()` returns the maximum, or `null` when the node does not
 report one (Scala nodes, older Rust nodes); then no limit is checked, as before.
 
 See [Client](docs/DOMAINS.md) for the full API reference. For amount conversions, see [functions utilities](docs/UTILS.md#amount-conversion).
+
+### Validator bonding and withdrawal
+
+On a Rust network, select the account whose public key identifies the validator.
+The SDK signs with that account and submits the deploy over HTTP. Use the
+selected network's precision to convert the stake to atomic units.
+
+```ts
+const operation = await client.bondValidator({
+    walletId,
+    accountId,
+    stake: client.toExactAtomicAmount("1000"),
+}, password);
+
+const unsubscribe = operation.subscribe({
+    onConfirmed: ({ deployId, blockHash }) => console.log("Finalized", deployId, blockHash),
+});
+
+try {
+    const result = await operation.getPosResult();
+    if (result.success) {
+        console.log("Bond accepted");
+    } else {
+        console.log("Bond rejected", result.reason);
+    }
+} finally {
+    unsubscribe();
+}
+```
+
+For withdrawal, use `await client.withdrawValidator({ walletId, accountId }, password)`
+and check `getPosResult()` on the returned operation. An accepted bond may still
+wait for activation. An accepted withdrawal registers a request. Exit and payout
+follow the network's epoch and quarantine rules.
+
+Both methods use the usual session, shard, and phlo price rules. Their default
+limit is 10,000,000 phlo, capped at the node maximum. A bond reserves the stake
+plus the signed fee budget. Withdrawal reserves only that budget.
+
+Finalization releases funds from the local reservation independently of the
+contract read. `getPosResult()` works without a subscription. Handle submission
+and watch failures separately from `PosResultUnavailableError`. For that error,
+retry `getPosResult()` on the same operation after any `retryAtMs` deadline.
+Submitting the operation again signs a new deploy. See the
+[validator API](docs/DOMAINS.md#validator-operations) for outcomes and recovery.
 
 ### Reserve Funds for a Deploy You Submit Yourself
 

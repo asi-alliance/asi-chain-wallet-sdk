@@ -56,7 +56,10 @@ export default class ObserverClient extends BaseHttpClient {
         return this.postRead("/api/explore-deploy", body, options);
     }
 
-    public getDataAtNameByBlockHash(body: unknown, options?: IReadOptions): Promise<unknown> {
+    public getDataAtNameByBlockHash(
+        body: unknown,
+        options?: IReadOptions & { signal?: AbortSignal },
+    ): Promise<unknown> {
         return this.postRead("/api/data-at-name-by-block-hash", body, options);
     }
 }

@@ -131,6 +131,16 @@ export default abstract class NodeApiAdapter {
         try {
             const deploy = (await this.getDeploy(deployHash, signal, options)) as IDeployInfo;
 
+            if (options?.requireBlockHash && deploy?.deployId !== undefined && (
+                typeof deploy.deployId !== "string" ||
+                deploy.deployId.toLowerCase() !== deployHash.toLowerCase()
+            )) {
+                return {
+                    status: DeployStatus.CHECK_ERROR,
+                    errorMessage: "Observer returned a different deploy",
+                };
+            }
+
             const blockHash = deploy?.blockHash;
             if (!blockHash || (options?.requireBlockHash && (typeof blockHash !== "string" || !blockHash.trim()))) {
                 return {

@@ -8,10 +8,13 @@ export interface IDeployPhlo {
     maxPhloCharge: bigint;
 }
 
-const getDefaultPhloLimit = (maxPhloLimit: bigint | null): number =>
-    maxPhloLimit !== null && maxPhloLimit < BigInt(DEFAULT_PHLO_LIMIT)
+export const getDefaultPhloLimit = (
+    maxPhloLimit: bigint | null,
+    defaultLimit: number = DEFAULT_PHLO_LIMIT,
+): number =>
+    maxPhloLimit !== null && maxPhloLimit < BigInt(defaultLimit)
         ? Number(maxPhloLimit)
-        : DEFAULT_PHLO_LIMIT;
+        : defaultLimit;
 
 export const createDeployPhlo = (
     details: Pick<TDeployDetails, "phloLimit" | "phloPrice">,

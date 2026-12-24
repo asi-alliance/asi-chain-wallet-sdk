@@ -100,7 +100,7 @@ const createRustPoSDeploy = (call: string): string => `
     }
 `;
 
-export const createRustBondDeploy = (stake: bigint): string => {
+export const ensureValidBondStake = (stake: unknown): void => {
     if (typeof stake !== "bigint") {
         throw new Error("Bond stake must be a bigint");
     }
@@ -112,6 +112,10 @@ export const createRustBondDeploy = (stake: bigint): string => {
     if (!isUint256(stake)) {
         throw new Error("Bond stake exceeds uint256");
     }
+};
+
+export const createRustBondDeploy = (stake: bigint): string => {
+    ensureValidBondStake(stake);
 
     return createRustPoSDeploy(
         `@PoS!("bond", *deployerId, ${stake}n, *resultCh)`,

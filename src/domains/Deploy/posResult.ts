@@ -1,30 +1,40 @@
-export interface IPosResult {
-    success: boolean;
-    reason?: string;
-}
+import { isRecord } from "@utils/guards";
 
-type TRecord = Record<string, unknown>;
+export type TPosResult =
+    | { readonly success: true }
+    | { readonly success: false; readonly reason?: string };
 
-const isRecord = (value: unknown): value is TRecord =>
-    typeof value === "object" && value !== null;
+export class UnverifiedPosBlockError extends Error {}
 
 const readExprData = (par: unknown, kind: string): unknown => {
-    if (!isRecord(par)) {
+    if (!isRecord(par) || Object.keys(par).length !== 1) {
         return undefined;
     }
 
     const expr: unknown = par[kind];
 
-    return isRecord(expr) ? expr.data : undefined;
+    return isRecord(expr) && Object.keys(expr).length === 1 ? expr.data : undefined;
 };
 
-export const parsePosResult = (response: unknown): IPosResult => {
-    const exprs: unknown = isRecord(response) ? response.expr : undefined;
-    const tuple: unknown = Array.isArray(exprs)
+export const parsePosResult = (response: unknown, blockHash?: string): TPosResult => {
+    if (!isRecord(response) || response.error !== undefined) {
+        throw new Error("PoS result is missing at the deploy channel");
+    }
+
+    const { block, expr: exprs } = response;
+    if ((blockHash !== undefined || block !== undefined) && (
+        !isRecord(block) || Array.isArray(block) ||
+        (blockHash !== undefined && block.blockHash !== blockHash) ||
+        (block.isFinalized !== undefined && block.isFinalized !== true)
+    )) {
+        throw new UnverifiedPosBlockError("Unexpected block in the PoS result");
+    }
+
+    const tuple: unknown = Array.isArray(exprs) && exprs.length === 1
         ? readExprData(exprs[0], "ExprTuple")
         : undefined;
 
-    if (!Array.isArray(tuple)) {
+    if (!Array.isArray(tuple) || tuple.length > 2) {
         throw new Error("PoS result is missing at the deploy channel");
     }
 
@@ -34,13 +44,15 @@ export const parsePosResult = (response: unknown): IPosResult => {
         throw new Error("PoS result has no boolean verdict");
     }
 
-    if (verdict) {
-        return { success: true };
+    if (tuple.length === 1) {
+        return verdict ? { success: true } : { success: false };
     }
 
     const reason: unknown = readExprData(tuple[1], "ExprString");
 
-    return typeof reason === "string"
-        ? { success: false, reason }
-        : { success: false };
+    if (verdict || typeof reason !== "string") {
+        throw new Error("Unexpected PoS result payload");
+    }
+
+    return { success: false, reason };
 };
