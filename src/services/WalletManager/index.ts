@@ -14,6 +14,7 @@ import {
     WalletOperationCancelledError,
 } from "@domains/CustomError";
 import WalletOperationGuardService from "@services/WalletOperationGuard";
+import WalletPersistenceService from "@services/WalletPersistence";
 import WalletUniquenessService from "@services/WalletUniqueness";
 import LegacyFingerprintService from "@services/LegacyFingerprint";
 import { ensureValid, validateWalletAccountCount } from "@utils/index";
@@ -62,22 +63,6 @@ export default class WalletManager extends ItemManager<Wallet> {
             wallet.getRootAccountIndex() ?? 0,
             signerRecord.nextDerivationIndex,
         );
-    }
-
-    private static async persistNextDerivationIndex(
-        signerRecord: ISignerRecord,
-        nextDerivationIndex: number,
-    ): Promise<void> {
-        if (
-            signerRecord.nextDerivationIndex !== undefined &&
-            signerRecord.nextDerivationIndex >= nextDerivationIndex
-        ) {
-            return;
-        }
-
-        await StorageManager.updateSigner(signerRecord.id, {
-            nextDerivationIndex,
-        });
     }
 
     private async persist(
@@ -179,7 +164,7 @@ export default class WalletManager extends ItemManager<Wallet> {
                     const signerRecord: ISignerRecord =
                         await StorageManager.getSigner(signerId);
 
-                    await WalletManager.persistNextDerivationIndex(
+                    await WalletPersistenceService.persistNextDerivationIndex(
                         signerRecord,
                         nextDerivationIndex,
                     );
@@ -298,7 +283,7 @@ export default class WalletManager extends ItemManager<Wallet> {
                         reserveNextDerivationIndex: async (index: number) => {
                             this.ensureWalletIsOpen(wallet);
 
-                            await WalletManager.persistNextDerivationIndex(
+                            await WalletPersistenceService.persistNextDerivationIndex(
                                 signerRecord,
                                 index,
                             );
@@ -355,7 +340,7 @@ export default class WalletManager extends ItemManager<Wallet> {
             ),
         );
 
-        await WalletManager.persistNextDerivationIndex(
+        await WalletPersistenceService.persistNextDerivationIndex(
             signerRecord,
             nextDerivationIndex,
         );

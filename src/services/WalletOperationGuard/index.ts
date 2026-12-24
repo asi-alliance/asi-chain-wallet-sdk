@@ -14,6 +14,7 @@ import ConcurrentOperationGuardService, {
 
 export interface ISignerOperationOwner {
     signerId: string;
+    action?: WalletAction;
 }
 
 export interface IAccountOperationOwner extends ISignerOperationOwner {
@@ -126,6 +127,17 @@ export default class WalletOperationGuardService extends ConcurrentOperationGuar
         operation: () => Promise<T>,
     ): Promise<T> {
         this.ensureWalletMutationAllowed(signerId);
+
+        const owner: TWalletOperationOwner | null = this.get(
+            this.getActionKey(WalletAction.SAVE_ACCOUNTS, signerId),
+        );
+
+        if (owner?.action === WalletAction.SAVE_ACCOUNTS) {
+            throw new WalletActionInProgressError(
+                WalletAction.SAVE_ACCOUNTS,
+                signerId,
+            );
+        }
 
         return this.run(
             new Map([[this.getWalletDerivationKey(signerId), { signerId }]]),
@@ -251,7 +263,7 @@ export default class WalletOperationGuardService extends ConcurrentOperationGuar
         operation: () => Promise<T>,
     ): Promise<T> {
         const reservations: Map<string, TWalletOperationOwner> = new Map([
-            [this.getActionKey(action, signerId), { signerId }],
+            [this.getActionKey(action, signerId), { signerId, action }],
         ]);
         const createConflictError = (): Error =>
             new WalletActionInProgressError(action, signerId);
@@ -280,6 +292,10 @@ export default class WalletOperationGuardService extends ConcurrentOperationGuar
         ) {
             this.ensureWalletMutationAllowed(signerId);
             scope = this.getWalletScope(WalletAction.UPDATE_WALLET, signerId);
+        }
+
+        if (action === WalletAction.SAVE_ACCOUNTS) {
+            this.ensureWalletDerivationIsIdle(signerId);
         }
 
         return this.run(

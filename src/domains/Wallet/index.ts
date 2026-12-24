@@ -50,7 +50,10 @@ import {
 } from "@domains/CustomError";
 import ImportKeyfileService from "@services/ImportKeyfileService";
 import AccountsService from "@services/Accounts";
-import { isPrivateKeySecretData } from "@utils/guards";
+import {
+    isPrivateKeySecretData,
+    isValidNextDerivationIndex,
+} from "@utils/guards";
 
 type AddressBrand = { readonly __brand: unique symbol };
 export type Address = `1111${string & AddressBrand}`;
@@ -223,6 +226,20 @@ export default class Wallet {
 
     public getNextDerivationIndex(): number | null {
         return this.nextDerivationIndex;
+    }
+
+    @OnlyHDWallet
+    @EnsureWalletMutationAllowed
+    @EnsureWalletDerivationIsIdle
+    public advanceNextDerivationIndex(index: number): void {
+        if (!isValidNextDerivationIndex(index)) {
+            throw new Error("Invalid next derivation index");
+        }
+
+        this.nextDerivationIndex = Math.max(
+            this.nextDerivationIndex ?? 0,
+            index,
+        );
     }
 
     @OnlyHDWallet

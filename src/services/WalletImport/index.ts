@@ -13,6 +13,7 @@ import ImportKeyfileService, {
     IImportWalletKeyfileOptions,
 } from "@services/ImportKeyfileService";
 import WalletUniquenessService from "@services/WalletUniqueness";
+import { isPrivateKeySecretData } from "@utils/guards";
 
 export enum KeyfileImportAccountStatus {
     NEW = "new",
@@ -76,6 +77,13 @@ export default class WalletImportService {
         const secretProvider: SecretsProvider = new SecretsProvider(
             () => secret,
         );
+
+        if (!isPrivateKeySecretData(secret)) {
+            payload.nextDerivationIndex = Math.max(
+                payload.nextDerivationIndex ?? 0,
+                secret.rootHDPath.getIndex(),
+            );
+        }
 
         const existingSigner: ISignerStorageRecord | null =
             await WalletUniquenessService.findSignerBySecret(secretProvider);
