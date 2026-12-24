@@ -5,12 +5,16 @@ import KeyDerivationService from "@services/KeyDerivation";
 import Wallet, { IImportKeyfileWalletPayload } from "@domains/Wallet";
 import SecretsProvider from "@domains/SecretsProvider";
 import StorageManager, { IWalletStorageData } from "@services/StorageManager";
-import { WalletTypes } from "@domains/Signer";
+import { ISignerRecord, WalletTypes } from "@domains/Signer";
+import { ICreatedAccountData } from "@services/AccountManager";
 import {
+    LastAccountRemovalError,
+    UnknownAccountError,
     WalletAction,
     WalletOperationCancelledError,
 } from "@domains/CustomError";
 import WalletOperationGuardService from "@services/WalletOperationGuard";
+import WalletPersistenceService from "@services/WalletPersistence";
 import WalletUniquenessService from "@services/WalletUniqueness";
 import LegacyFingerprintService from "@services/LegacyFingerprint";
 import { ensureValid, validateWalletAccountCount } from "@utils/index";
@@ -47,6 +51,18 @@ export default class WalletManager extends ItemManager<Wallet> {
         if (this.get(wallet.getId()) !== wallet) {
             throw new WalletOperationCancelledError(wallet.getSigner().getId());
         }
+    }
+
+    private static getStoredNextDerivationIndex(
+        wallet: Wallet,
+        signerRecord: ISignerRecord,
+        storedAccounts: IAccountRecord[],
+    ): number {
+        return KeyDerivationService.getNextDerivationIndex(
+            storedAccounts.map((account: IAccountRecord) => account.index),
+            wallet.getRootAccountIndex() ?? 0,
+            signerRecord.nextDerivationIndex,
+        );
     }
 
     private async persist(
@@ -141,6 +157,19 @@ export default class WalletManager extends ItemManager<Wallet> {
                     passwordProvider,
                 });
 
+                const nextDerivationIndex: number | null =
+                    wallet.getNextDerivationIndex();
+
+                if (nextDerivationIndex !== null) {
+                    const signerRecord: ISignerRecord =
+                        await StorageManager.getSigner(signerId);
+
+                    await WalletPersistenceService.persistNextDerivationIndex(
+                        signerRecord,
+                        nextDerivationIndex,
+                    );
+                }
+
                 await LegacyFingerprintService.upgradeSignerFingerprint(wallet);
 
                 this.add(wallet.getId(), wallet);
@@ -162,25 +191,26 @@ export default class WalletManager extends ItemManager<Wallet> {
         this.remove(walletId);
     }
 
+    private async deletePersistedData(signerId: string): Promise<void> {
+        const accountIds: string[] = (
+            await StorageManager.getAccountsBySignerId(signerId)
+        ).map((accountRecord: IAccountRecord) => accountRecord.id);
+
+        if (accountIds.length) {
+            await StorageManager.deleteMultipleAccounts(accountIds);
+        }
+
+        await StorageManager.deleteTransactionReservationsBySignerId(signerId);
+        await StorageManager.deleteSigner(signerId);
+    }
+
     public async deletePersisted(wallet: Wallet): Promise<void> {
         const signerId: string = wallet.getSigner().getId();
 
-        return WalletManager.operationsGuard.runWalletMutation(
+        return WalletManager.operationsGuard.runWalletAction(
+            WalletAction.SAVE_ACCOUNTS,
             signerId,
-            async () => {
-                const accountIds: string[] = (
-                    await StorageManager.getAccountsBySignerId(signerId)
-                ).map((accountRecord: IAccountRecord) => accountRecord.id);
-
-                if (accountIds.length) {
-                    await StorageManager.deleteMultipleAccounts(accountIds);
-                }
-
-                await StorageManager.deleteTransactionReservationsBySignerId(
-                    signerId,
-                );
-                await StorageManager.deleteSigner(signerId);
-            },
+            () => this.deletePersistedData(signerId),
         );
     }
 
@@ -191,15 +221,22 @@ export default class WalletManager extends ItemManager<Wallet> {
             throw new Error("ItemManager.remove: not found item by id");
         }
 
+        const signerId: string = currentWallet.getSigner().getId();
+
         return WalletManager.operationsGuard.runWalletRemoval(
             currentWallet,
-            async () => {
-                super.remove(id);
+            () =>
+                WalletManager.operationsGuard.runWalletAction(
+                    WalletAction.SAVE_ACCOUNTS,
+                    signerId,
+                    async () => {
+                        super.remove(id);
 
-                await this.deletePersisted(currentWallet);
+                        await this.deletePersistedData(signerId);
 
-                return currentWallet;
-            },
+                        return currentWallet;
+                    },
+                ),
         );
     }
 
@@ -222,6 +259,8 @@ export default class WalletManager extends ItemManager<Wallet> {
             async () => {
                 const storedAccounts: IAccountRecord[] =
                     await StorageManager.getAccountsBySignerId(signerId);
+                const signerRecord: ISignerRecord =
+                    await StorageManager.getSigner(signerId);
 
                 this.ensureWalletIsOpen(wallet);
                 ensureValid(
@@ -229,21 +268,84 @@ export default class WalletManager extends ItemManager<Wallet> {
                     { context: "WalletManager.deriveAccount" },
                 );
 
-                const { account, accountId } = await wallet.deriveAccount(
+                const nextDerivationIndex: number =
+                    WalletManager.getStoredNextDerivationIndex(
+                        wallet,
+                        signerRecord,
+                        storedAccounts,
+                    );
+
+                return wallet.deriveAccount(
                     { name: accountName },
                     passwordProvider,
+                    {
+                        nextDerivationIndex,
+                        reserveNextDerivationIndex: async (index: number) => {
+                            this.ensureWalletIsOpen(wallet);
+
+                            await WalletPersistenceService.persistNextDerivationIndex(
+                                signerRecord,
+                                index,
+                            );
+                        },
+                        saveAccount: async ({
+                            account,
+                            accountId,
+                        }: ICreatedAccountData) => {
+                            this.ensureWalletIsOpen(wallet);
+
+                            await StorageManager.saveAccount({
+                                id: accountId,
+                                account,
+                                signerId,
+                            });
+                        },
+                    },
                 );
-
-                this.ensureWalletIsOpen(wallet);
-                await StorageManager.saveAccount({
-                    id: accountId,
-                    account,
-                    signerId,
-                });
-
-                return { accountId, account };
             },
         );
+    }
+
+    private static async persistAccountRemoval(
+        wallet: Wallet,
+        accountId: string,
+    ): Promise<void> {
+        const signerId: string = wallet.getSigner().getId();
+        const storedAccounts: IAccountRecord[] =
+            await StorageManager.getAccountsBySignerId(signerId);
+        const storedAccount: IAccountRecord | undefined = storedAccounts.find(
+            (account: IAccountRecord) => account.id === accountId,
+        );
+
+        if (storedAccount?.hidden) {
+            throw new UnknownAccountError(wallet.getId(), accountId);
+        }
+
+        const visibleAccountCount: number = storedAccounts.filter(
+            (account: IAccountRecord) => !account.hidden,
+        ).length;
+
+        if (storedAccount && visibleAccountCount === 1) {
+            throw new LastAccountRemovalError(wallet.getId(), accountId);
+        }
+
+        const signerRecord: ISignerRecord =
+            await StorageManager.getSigner(signerId);
+        const nextDerivationIndex: number = Math.max(
+            wallet.getNextDerivationIndex() ?? 0,
+            WalletManager.getStoredNextDerivationIndex(
+                wallet,
+                signerRecord,
+                storedAccounts,
+            ),
+        );
+
+        await WalletPersistenceService.persistNextDerivationIndex(
+            signerRecord,
+            nextDerivationIndex,
+        );
+
+        await StorageManager.deleteAccount(accountId);
     }
 
     public async removeAccount(
@@ -256,16 +358,20 @@ export default class WalletManager extends ItemManager<Wallet> {
             throw new Error("WalletManager.removeAccount: unknown wallet id");
         }
 
-        return WalletManager.operationsGuard.runWalletMutation(
-            currentWallet.getSigner().getId(),
-            async () => {
-                const removedAccount: Account =
-                    currentWallet.removeAccount(accountId);
+        const signerId: string = currentWallet.getSigner().getId();
 
-                await StorageManager.deleteAccount(accountId);
-
-                return removedAccount;
-            },
+        return WalletManager.operationsGuard.runWalletAction(
+            WalletAction.SAVE_ACCOUNTS,
+            signerId,
+            () =>
+                currentWallet.removeAccountWithPersistence(
+                    accountId,
+                    () =>
+                        WalletManager.persistAccountRemoval(
+                            currentWallet,
+                            accountId,
+                        ),
+                ),
         );
     }
 

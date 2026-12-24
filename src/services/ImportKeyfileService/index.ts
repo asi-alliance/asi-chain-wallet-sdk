@@ -11,6 +11,7 @@ import type {
     IKeyfileWalletAccounts,
 } from "@services/KeyfileSerializer";
 import CryptoService, { EncryptedData } from "@services/Crypto";
+import KeyDerivationService from "@services/KeyDerivation";
 import type { IWalletKeyfile } from "@services/ExportKeyfileService";
 import { isPrivateKeySecretData } from "@utils/guards";
 import { selectByField } from "@utils/functions";
@@ -138,6 +139,14 @@ export default class ImportKeyfileService {
                 passwordProvider,
             );
 
+        const importedNextDerivationIndex: number | undefined =
+            keyfile.walletType === WalletTypes.HD
+                ? KeyDerivationService.getNextDerivationIndex(
+                      accounts.map((account) => account.index),
+                      0,
+                      nextDerivationIndex,
+                  )
+                : undefined;
         const selectedAccounts: IKeyfileWalletAccount[] =
             ImportKeyfileService.selectAccounts(
                 accounts,
@@ -154,8 +163,8 @@ export default class ImportKeyfileService {
                     ...(hidden ? { hidden } : {}),
                 }),
             ),
-            ...(nextDerivationIndex !== undefined
-                ? { nextDerivationIndex }
+            ...(importedNextDerivationIndex !== undefined
+                ? { nextDerivationIndex: importedNextDerivationIndex }
                 : {}),
         };
     }

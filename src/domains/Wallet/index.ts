@@ -25,6 +25,7 @@ import WalletOperationGuardService from "@services/WalletOperationGuard";
 import {
     EnsureAccountIsIdle,
     EnsureAccountVisibilityIsIdle,
+    EnsureWalletDerivationIsIdle,
     EnsureWalletMutationAllowed,
     OnlyHDWallet,
 } from "@utils/decorators";
@@ -38,6 +39,7 @@ import ApiServiceRegistry from "@domains/ApiServiceRegistry";
 import ApiClientManager from "@domains/ApiClientManager";
 import CryptoService, { EncryptedData } from "@services/Crypto";
 import KeyFingerprintService from "@services/KeyFingerprint";
+import KeyDerivationService from "@services/KeyDerivation";
 import {
     AccountHideRejectedError,
     AccountHideRejectionReason,
@@ -48,7 +50,10 @@ import {
 } from "@domains/CustomError";
 import ImportKeyfileService from "@services/ImportKeyfileService";
 import AccountsService from "@services/Accounts";
-import { isPrivateKeySecretData } from "@utils/guards";
+import {
+    isPrivateKeySecretData,
+    isValidNextDerivationIndex,
+} from "@utils/guards";
 
 type AddressBrand = { readonly __brand: unique symbol };
 export type Address = `1111${string & AddressBrand}`;
@@ -87,17 +92,38 @@ export interface IImportKeyfileWalletPayload {
     nextDerivationIndex?: number;
 }
 
+export interface IAccountDerivationPersistence {
+    nextDerivationIndex: number;
+    reserveNextDerivationIndex: (nextDerivationIndex: number) => Promise<void>;
+    saveAccount: (created: ICreatedAccountData) => Promise<void>;
+}
+
 export default class Wallet {
     private readonly id: string;
     private readonly type: WalletTypes;
     private readonly signer: Signer;
     private readonly accountManager: AccountManager;
     private readonly rootIndex: number | null;
-    private readonly derivationStartIndex: number | null;
+    private nextDerivationIndex: number | null;
     private readonly accountOperationsGuard: AccountOperationsGuardService =
         AccountOperationsGuardService.getInstance();
     private readonly walletOperationsGuard: WalletOperationGuardService =
         WalletOperationGuardService.getInstance();
+
+    private resolveNextDerivationIndex(
+        accounts: Account[],
+        nextDerivationIndex?: number,
+    ): number | null {
+        if (this.rootIndex === null) {
+            return null;
+        }
+
+        return KeyDerivationService.getNextDerivationIndex(
+            accounts.map((account: Account) => account.getIndex()),
+            this.rootIndex,
+            nextDerivationIndex,
+        );
+    }
 
     private constructor({
         id,
@@ -112,7 +138,10 @@ export default class Wallet {
         this.signer = signer;
         this.accountManager = new AccountManager(accounts);
         this.rootIndex = rootIndex ?? null;
-        this.derivationStartIndex = nextDerivationIndex ?? null;
+        this.nextDerivationIndex = this.resolveNextDerivationIndex(
+            this.accountManager.getAllAccounts(),
+            nextDerivationIndex,
+        );
     }
 
     private static getRootIndex(secret: TDecryptedSecret): number | undefined {
@@ -195,44 +224,31 @@ export default class Wallet {
         return this.rootIndex;
     }
 
-    private getDerivationIndex(initialAccountIndex: number): number {
-        const indexes = this.accountManager
-            .getAllAccounts()
-            .map((account: Account) => account.getIndex())
-            .filter((index: number | null): index is number => index !== null);
-
-        let expectedIndex: number = Math.max(
-            indexes.length ? initialAccountIndex + 1 : initialAccountIndex,
-            this.derivationStartIndex ?? initialAccountIndex,
-        );
-
-        for (const index of indexes) {
-            if (index === expectedIndex) {
-                expectedIndex++;
-
-                continue;
-            }
-
-            if (index > expectedIndex) {
-                return expectedIndex;
-            }
-        }
-
-        return expectedIndex;
+    public getNextDerivationIndex(): number | null {
+        return this.nextDerivationIndex;
     }
 
-    public getNextDerivationIndex(): number | null {
-        return this.rootIndex === null
-            ? null
-            : this.getDerivationIndex(this.rootIndex);
+    @OnlyHDWallet
+    @EnsureWalletMutationAllowed
+    @EnsureWalletDerivationIsIdle
+    public advanceNextDerivationIndex(index: number): void {
+        if (!isValidNextDerivationIndex(index)) {
+            throw new Error("Invalid next derivation index");
+        }
+
+        this.nextDerivationIndex = Math.max(
+            this.nextDerivationIndex ?? 0,
+            index,
+        );
     }
 
     @OnlyHDWallet
     public async deriveAccount(
         payload: Omit<TCreateAccountPayload, "index">,
         passwordProvider: SecretsProvider,
+        persistence?: IAccountDerivationPersistence,
     ): Promise<ICreatedAccountData> {
-        return this.walletOperationsGuard.runWalletMutation(
+        return this.walletOperationsGuard.runWalletDerivation(
             this.signer.getId(),
             async () => {
                 const secretData = (await CryptoService.decryptSignerData(
@@ -241,25 +257,59 @@ export default class Wallet {
                 )) as IHDSecret;
                 const secretProvider = new SecretsProvider(() => secretData);
 
-                const derivationIndex: number = this.getDerivationIndex(
-                    this.rootIndex ?? secretData.rootHDPath.getIndex(),
+                const derivationIndex: number = Math.max(
+                    this.nextDerivationIndex ?? secretData.rootHDPath.getIndex(),
+                    persistence?.nextDerivationIndex ?? 0,
                 );
+                const nextDerivationIndex: number = derivationIndex + 1;
 
                 return this.accountManager.create(
                     { ...payload, index: derivationIndex },
                     secretProvider,
+                    async (created: ICreatedAccountData) => {
+                        if (persistence) {
+                            await persistence.reserveNextDerivationIndex(
+                                nextDerivationIndex,
+                            );
+                        }
+
+                        this.nextDerivationIndex = nextDerivationIndex;
+
+                        if (persistence) {
+                            await persistence.saveAccount(created);
+                        }
+                    },
                 );
             },
         );
     }
 
+    @EnsureWalletDerivationIsIdle
     public ensureCanAddAccounts(accounts: Account[]): void {
         this.accountManager.ensureCanAddAccounts(accounts);
     }
 
     @EnsureWalletMutationAllowed
+    @EnsureWalletDerivationIsIdle
     public addAccounts(accounts: Account[]): void {
+        const nextDerivationIndex: number | null =
+            this.resolveNextDerivationIndex(
+                accounts,
+                this.nextDerivationIndex ?? undefined,
+            );
+
         this.accountManager.addAccounts(accounts);
+        this.nextDerivationIndex = nextDerivationIndex;
+    }
+
+    private getAccountToRemove(id: string): Account {
+        const account: Account = this.getAccount(id);
+
+        if (this.getAccounts().length === 1) {
+            throw new LastAccountRemovalError(this.id, id);
+        }
+
+        return account;
     }
 
     /** @deprecated Use {@link Wallet.hideAccount} instead. */
@@ -268,13 +318,36 @@ export default class Wallet {
     @EnsureAccountVisibilityIsIdle
     @EnsureWalletMutationAllowed
     public removeAccount(id: string): Account {
-        const account: Account = this.getAccount(id);
-
-        if (this.getAccounts().length === 1) {
-            throw new LastAccountRemovalError(this.id, id);
-        }
+        const account: Account = this.getAccountToRemove(id);
 
         return this.accountManager.remove(account.getId());
+    }
+
+    // TODO(next-major): Remove together with Wallet.removeAccount.
+    /** @deprecated Use {@link Wallet.hideAccount} instead. */
+    public async removeAccountWithPersistence(
+        id: string,
+        persist: () => Promise<void>,
+    ): Promise<Account> {
+        if (this.type !== WalletTypes.HD) {
+            throw new HDWalletOnlyOperationError("removeAccount");
+        }
+
+        return this.walletOperationsGuard.runWalletMutation(
+            this.signer.getId(),
+            () =>
+                this.accountOperationsGuard.runAccountVisibilityOperation(
+                    this.id,
+                    id,
+                    async () => {
+                        const account: Account = this.getAccountToRemove(id);
+
+                        await persist();
+
+                        return this.accountManager.remove(account.getId());
+                    },
+                ),
+        );
     }
 
     private getAccountToHide(id: string): Account {

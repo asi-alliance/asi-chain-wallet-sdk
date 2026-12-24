@@ -5,7 +5,10 @@ import { setImmediate } from "node:timers/promises";
 import { RequirePassword } from "@config/index";
 import Account from "@domains/Account";
 import Client from "@domains/Client";
-import { WalletOperationCancelledError } from "@domains/CustomError";
+import {
+    AccountBusyError,
+    WalletOperationCancelledError,
+} from "@domains/CustomError";
 import Wallet from "@domains/Wallet";
 import { NodeApiProfile } from "@domains/NodeApiProfile";
 import { NetworkName, TNetworksConfig } from "@domains/Network";
@@ -51,13 +54,14 @@ const createWallet = (client: Client): Promise<Wallet> =>
         PASSWORD,
     );
 
-type TAccountStorageMethod =
+type TWalletStorageMethod =
     | "saveAccount"
     | "saveAccounts"
     | "updateAccount"
-    | "deleteAccount";
+    | "deleteAccount"
+    | "updateSigner";
 
-const holdStorageWrite = (t: TestContext, method: TAccountStorageMethod) => {
+const holdStorageWrite = (t: TestContext, method: TWalletStorageMethod) => {
     const started = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     const write = StorageManager[method];
@@ -382,10 +386,18 @@ test("reopening waits for an in-flight derivation write", async (t) => {
         { mnemonic: client.generateMnemonic(), accountName: "Main" },
         PASSWORD,
     );
+    const signerId: string = wallet.getSigner().getId();
     const write = holdStorageWrite(t, "saveAccount");
 
     const deriving = client.deriveAccount(wallet.getId(), "Account 1", PASSWORD);
     await waitForStep(write.started, deriving);
+
+    assert.equal(wallet.getAccounts().length, 1);
+    assert.equal(wallet.getNextDerivationIndex(), 2);
+    assert.equal(
+        (await StorageManager.getSigner(signerId)).nextDerivationIndex,
+        2,
+    );
 
     const [reopened, { accountId }] = await Promise.all([
         reopenDuringOperation(t, client, wallet, write.release, 0),
@@ -442,6 +454,8 @@ test("closing a wallet cancels derivation before the account is saved", async (t
     assert.equal(saveCache.mock.callCount(), 0);
     assert.equal(reopened.getAccounts().length, 1);
     assert.equal(reopened.getNextDerivationIndex(), 1);
+    assert.equal(wallet.getAccounts().length, 1);
+    assert.equal(wallet.getNextDerivationIndex(), 1);
     assert.equal(
         (await StorageManager.getAccountsBySignerId(
             wallet.getSigner().getId(),
@@ -456,6 +470,52 @@ test("closing a wallet cancels derivation before the account is saved", async (t
     );
 
     assert.equal(account.getIndex(), 1);
+});
+
+test("closing during derivation counter reservation keeps the index reserved without saving the account", async (t) => {
+    const client: Client = await createClient(0);
+    t.after(async () => {
+        await client.clearPersistence();
+        await client.close();
+    });
+
+    const wallet: Wallet = await client.createHDWallet(
+        { mnemonic: client.generateMnemonic(), accountName: "Main" },
+        PASSWORD,
+    );
+    const signerId: string = wallet.getSigner().getId();
+    const write = holdStorageWrite(t, "updateSigner");
+    const saveAccount = t.mock.method(StorageManager, "saveAccount");
+
+    const deriving: Promise<void> = assert.rejects(
+        client.deriveAccount(wallet.getId(), "Cancelled", PASSWORD),
+        (error: unknown) =>
+            error instanceof WalletOperationCancelledError &&
+            error.signerId === signerId,
+    );
+    await waitForStep(write.started, deriving);
+
+    const [reopened] = await Promise.all([
+        reopenDuringOperation(t, client, wallet, write.release, 0),
+        deriving,
+    ]);
+
+    assert.equal(saveAccount.mock.callCount(), 0);
+    assert.equal(wallet.getAccounts().length, 1);
+    assert.equal(reopened.getAccounts().length, 1);
+    assert.equal(reopened.getNextDerivationIndex(), 2);
+    assert.equal(
+        (await StorageManager.getSigner(signerId)).nextDerivationIndex,
+        2,
+    );
+
+    const { account } = await client.deriveAccount(
+        reopened.getId(),
+        "Retried",
+        PASSWORD,
+    );
+
+    assert.equal(account.getIndex(), 2);
 });
 
 test("reopening waits for an in-flight account removal", async (t) => {
@@ -482,6 +542,13 @@ test("reopening waits for an in-flight account removal", async (t) => {
     );
     await waitForStep(write.started, removing);
 
+    assert.equal(wallet.getAccounts().length, 2);
+    assert.equal(wallet.getAccount(accountId).getName(), "Second");
+    await assert.rejects(
+        () => wallet.runAccountOperation(accountId, async () => undefined),
+        AccountBusyError,
+    );
+
     const [reopened] = await Promise.all([
         reopenDuringOperation(t, client, wallet, write.release, 0),
         removing,
@@ -489,6 +556,7 @@ test("reopening waits for an in-flight account removal", async (t) => {
 
     assert.equal(reopened.getAccounts().length, 1);
     assert.equal(reopened.getAccountsMap().has(accountId), false);
+    assert.equal(reopened.getNextDerivationIndex(), 2);
     assert.equal(
         (await StorageManager.getAccountsBySignerId(
             wallet.getSigner().getId(),

@@ -15,6 +15,10 @@ import { SignersStorageRepository } from "@domains/SignersStorageRepository";
 import Bip44Path from "@domains/Bip44Path";
 import { WalletTypes } from "@domains/Signer";
 import MnemonicService from "@services/Mnemonic";
+import {
+    LastAccountRemovalError,
+    WalletActionInProgressError,
+} from "@domains/CustomError";
 
 const MNEMONIC = MnemonicService.generateMnemonic();
 
@@ -603,6 +607,363 @@ const getWalletMetadata = async (
     (await walletManager.getPublicWalletsMetadata()).find(
         (metadata: IWalletMetadata) => metadata.signerId === signerId,
     );
+
+const assertStoredNextDerivationIndex = async (
+    signerId: string,
+    expected: number,
+): Promise<void> => {
+    assert.equal(
+        (await StorageManager.getSigner(signerId)).nextDerivationIndex,
+        expected,
+    );
+};
+
+test("HD derivation indexes remain reserved after account removal and reopen", async () => {
+    const walletManager = new WalletManager();
+    const wallet: Wallet = await walletManager.createHD(
+        { accountName: "Main account", index: 9 },
+        hdSecretProvider,
+    );
+    const signerId: string = wallet.getSigner().getId();
+
+    await assertStoredNextDerivationIndex(signerId, 10);
+
+    const { account: highest, accountId } = await walletManager.deriveAccount(
+        wallet.getId(),
+        "Account 10",
+        passwordProvider,
+    );
+
+    assert.equal(wallet.getNextDerivationIndex(), 11);
+    await assertStoredNextDerivationIndex(signerId, 11);
+
+    await walletManager.removeAccount(wallet.getId(), accountId);
+    walletManager.close(wallet.getId());
+
+    const reopened: Wallet = await walletManager.open(signerId, passwordProvider);
+
+    assert.equal(reopened.getNextDerivationIndex(), 11);
+    assert.deepEqual(getAccountIndexes(reopened.getAccounts()), [9]);
+
+    const { account } = await walletManager.deriveAccount(
+        reopened.getId(),
+        "Account 11",
+        passwordProvider,
+    );
+
+    assert.equal(account.getIndex(), 11);
+    assert.notEqual(account.getAddress(), highest.getAddress());
+    await assertStoredNextDerivationIndex(signerId, 12);
+});
+
+test("opening a legacy HD wallet persists its normalized counter including hidden accounts", async () => {
+    const walletManager = new WalletManager();
+    const wallet: Wallet = await walletManager.createHD(
+        { accountName: "Main account", index: 9 },
+        hdSecretProvider,
+    );
+    const signerId: string = wallet.getSigner().getId();
+    const { accountId } = await walletManager.deriveAccount(
+        wallet.getId(),
+        "Account 10",
+        passwordProvider,
+    );
+    await walletManager.hideAccount(wallet.getId(), accountId);
+    await StorageManager.updateSigner(signerId, {
+        nextDerivationIndex: undefined,
+    });
+    walletManager.close(wallet.getId());
+
+    const reopened: Wallet = await walletManager.open(signerId, passwordProvider);
+
+    assert.equal(reopened.getNextDerivationIndex(), 11);
+    await assertStoredNextDerivationIndex(signerId, 11);
+    assert.deepEqual(getAccountIndexes(reopened.getHiddenAccounts()), [10]);
+});
+
+test("a rejected derivation counter write leaves accounts and index unchanged", async (t) => {
+    const walletManager = new WalletManager();
+    const wallet: Wallet = await walletManager.createHD(
+        { accountName: "Main account" },
+        hdSecretProvider,
+    );
+    const signerId: string = wallet.getSigner().getId();
+    const writeError = new Error("Derivation counter write rejected");
+    const saveAccount = t.mock.method(StorageManager, "saveAccount");
+    t.mock.method(
+        StorageManager,
+        "updateSigner",
+        async () => {
+            throw writeError;
+        },
+        { times: 1 },
+    );
+
+    await assert.rejects(
+        walletManager.deriveAccount(
+            wallet.getId(),
+            "Account 1",
+            passwordProvider,
+        ),
+        (error) => error === writeError,
+    );
+
+    assert.equal(saveAccount.mock.callCount(), 0);
+    assert.equal(wallet.getNextDerivationIndex(), 1);
+    assert.deepEqual(getAccountIndexes(wallet.getAccounts()), [0]);
+    await assertStoredNextDerivationIndex(signerId, 1);
+
+    const { account } = await walletManager.deriveAccount(
+        wallet.getId(),
+        "Retried account",
+        passwordProvider,
+    );
+
+    assert.equal(account.getIndex(), 1);
+    await assertStoredNextDerivationIndex(signerId, 2);
+});
+
+test("a rejected account write preserves the reserved derivation index without publishing an account", async (t) => {
+    const walletManager = new WalletManager();
+    const wallet: Wallet = await walletManager.createHD(
+        { accountName: "Main account" },
+        hdSecretProvider,
+    );
+    const signerId: string = wallet.getSigner().getId();
+    const writeError = new Error("Account storage write rejected");
+    t.mock.method(
+        StorageManager,
+        "saveAccount",
+        async () => {
+            throw writeError;
+        },
+        { times: 1 },
+    );
+
+    await assert.rejects(
+        walletManager.deriveAccount(
+            wallet.getId(),
+            "Account 1",
+            passwordProvider,
+        ),
+        (error) => error === writeError,
+    );
+
+    assert.deepEqual(getAccountIndexes(wallet.getAccounts()), [0]);
+    assert.equal(
+        (await StorageManager.getAccountsBySignerId(signerId)).length,
+        1,
+    );
+    assert.equal(wallet.getNextDerivationIndex(), 2);
+    await assertStoredNextDerivationIndex(signerId, 2);
+
+    walletManager.close(wallet.getId());
+    const reopened: Wallet = await walletManager.open(signerId, passwordProvider);
+    const { account } = await walletManager.deriveAccount(
+        reopened.getId(),
+        "Account 2",
+        passwordProvider,
+    );
+
+    assert.equal(account.getIndex(), 2);
+    assert.deepEqual(getAccountIndexes(reopened.getAccounts()), [0, 2]);
+    await assertStoredNextDerivationIndex(signerId, 3);
+});
+
+test("HD derivation reads the latest stored counter across open wallet instances", async () => {
+    const firstManager = new WalletManager();
+    const secondManager = new WalletManager();
+    const firstWallet: Wallet = await firstManager.createHD(
+        { accountName: "Main account" },
+        hdSecretProvider,
+    );
+    const signerId: string = firstWallet.getSigner().getId();
+    const secondWallet: Wallet = await secondManager.open(
+        signerId,
+        passwordProvider,
+    );
+
+    const first = await firstManager.deriveAccount(
+        firstWallet.getId(),
+        "Account 1",
+        passwordProvider,
+    );
+    const second = await secondManager.deriveAccount(
+        secondWallet.getId(),
+        "Account 2",
+        passwordProvider,
+    );
+
+    assert.equal(first.account.getIndex(), 1);
+    assert.equal(second.account.getIndex(), 2);
+
+    await secondManager.removeAccount(secondWallet.getId(), second.accountId);
+    const third = await firstManager.deriveAccount(
+        firstWallet.getId(),
+        "Account 3",
+        passwordProvider,
+    );
+
+    assert.equal(third.account.getIndex(), 3);
+    await assertStoredNextDerivationIndex(signerId, 4);
+});
+
+test("account removal checks the last visible account in storage", async () => {
+    const firstManager = new WalletManager();
+    const secondManager = new WalletManager();
+    const firstWallet: Wallet = await firstManager.createHD(
+        { accountName: "Main account" },
+        hdSecretProvider,
+    );
+    const signerId: string = firstWallet.getSigner().getId();
+    const rootAccountId: string = firstWallet.getAccounts()[0].getId();
+    const { accountId } = await firstManager.deriveAccount(
+        firstWallet.getId(),
+        "Account 1",
+        passwordProvider,
+    );
+    const secondWallet: Wallet = await secondManager.open(
+        signerId,
+        passwordProvider,
+    );
+
+    await firstManager.removeAccount(firstWallet.getId(), accountId);
+
+    await assert.rejects(
+        secondManager.removeAccount(secondWallet.getId(), rootAccountId),
+        LastAccountRemovalError,
+    );
+
+    assert.equal((await StorageManager.getAccount(rootAccountId)).index, 0);
+    assert.equal(secondWallet.getAccountsMap().has(rootAccountId), true);
+});
+
+test("in-flight HD persistence excludes concurrent account and wallet removal", async (t) => {
+    const walletManager = new WalletManager();
+    const wallet: Wallet = await walletManager.createHD(
+        { accountName: "Main account" },
+        hdSecretProvider,
+    );
+    const walletId: string = wallet.getId();
+    const signerId: string = wallet.getSigner().getId();
+    const rootAccountId: string = wallet.getAccounts()[0].getId();
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const saveAccount = StorageManager.saveAccount;
+    t.mock.method(
+        StorageManager,
+        "saveAccount",
+        async (...args: Parameters<typeof saveAccount>) => {
+            started.resolve();
+            await release.promise;
+
+            await saveAccount(...args);
+        },
+        { times: 1 },
+    );
+
+    const deriving = walletManager.deriveAccount(
+        walletId,
+        "Account 1",
+        passwordProvider,
+    );
+
+    try {
+        await Promise.race([
+            started.promise,
+            deriving.then(() =>
+                assert.fail("Derivation completed before saving"),
+            ),
+        ]);
+
+        await assert.rejects(
+            () => walletManager.removeAccount(walletId, rootAccountId),
+            WalletActionInProgressError,
+        );
+        await assert.rejects(
+            () => walletManager.delete(walletId),
+            WalletActionInProgressError,
+        );
+        await assert.rejects(
+            () => walletManager.deletePersisted(wallet),
+            WalletActionInProgressError,
+        );
+
+        assert.equal(walletManager.get(walletId), wallet);
+        assert.deepEqual(getAccountIndexes(wallet.getAccounts()), [0]);
+        await assertStoredNextDerivationIndex(signerId, 2);
+    } finally {
+        release.resolve();
+        await deriving;
+    }
+
+    assert.deepEqual(getAccountIndexes(wallet.getAccounts()), [0, 1]);
+    assert.equal(
+        (await StorageManager.getAccountsBySignerId(signerId)).length,
+        2,
+    );
+});
+
+test("account removal persists the highest index before deletion and leaves memory intact on failure", async (t) => {
+    const walletManager = new WalletManager();
+    const wallet: Wallet = await walletManager.createHD(
+        { accountName: "Main account" },
+        hdSecretProvider,
+    );
+    const signerId: string = wallet.getSigner().getId();
+    const { account, accountId } = await walletManager.deriveAccount(
+        wallet.getId(),
+        "Account 1",
+        passwordProvider,
+    );
+    await StorageManager.updateSigner(signerId, { nextDerivationIndex: 1 });
+    const writeError = new Error("Derivation counter write rejected");
+    const deleteAccount = t.mock.method(StorageManager, "deleteAccount");
+    t.mock.method(
+        StorageManager,
+        "updateSigner",
+        async () => {
+            throw writeError;
+        },
+        { times: 1 },
+    );
+
+    await assert.rejects(
+        walletManager.removeAccount(wallet.getId(), accountId),
+        (error) => error === writeError,
+    );
+
+    assert.equal(deleteAccount.mock.callCount(), 0);
+    assert.equal(wallet.getAccount(accountId), account);
+    assert.equal((await StorageManager.getAccount(accountId)).index, 1);
+
+    deleteAccount.mock.restore();
+
+    const deleteError = new Error("Account deletion rejected");
+    t.mock.method(
+        StorageManager,
+        "deleteAccount",
+        async () => {
+            throw deleteError;
+        },
+        { times: 1 },
+    );
+
+    await assert.rejects(
+        walletManager.removeAccount(wallet.getId(), accountId),
+        (error) => error === deleteError,
+    );
+
+    assert.equal(wallet.getAccount(accountId), account);
+    assert.equal((await StorageManager.getAccount(accountId)).index, 1);
+    await assertStoredNextDerivationIndex(signerId, 2);
+
+    await walletManager.removeAccount(wallet.getId(), accountId);
+
+    assert.deepEqual(getAccountIndexes(wallet.getAccounts()), [0]);
+    assert.equal(wallet.getNextDerivationIndex(), 2);
+    await assertStoredNextDerivationIndex(signerId, 2);
+});
 
 test("should persist hidden HD accounts and expose them in wallet metadata", async () => {
     console.log("\n=== HIDDEN HD ACCOUNTS IN STORAGE ===");
