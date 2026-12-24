@@ -6,14 +6,17 @@ import {
 import SecretsProvider, { TDecryptedSecret } from "@domains/SecretsProvider";
 import { WalletTypes } from "@domains/Signer";
 import type { IImportKeyfileWalletPayload } from "@domains/Wallet";
-import type { IKeyfileWalletAccount } from "@services/KeyfileSerializer";
+import type {
+    IKeyfileWalletAccount,
+    IKeyfileWalletAccounts,
+} from "@services/KeyfileSerializer";
 import CryptoService, { EncryptedData } from "@services/Crypto";
 import type { IWalletKeyfile } from "@services/ExportKeyfileService";
 import { isPrivateKeySecretData } from "@utils/guards";
 import { selectByField } from "@utils/functions";
 import {
     validateWalletKeyfile,
-    validateWalletKeyfileAccounts,
+    validateWalletKeyfileAccountsPayload,
 } from "@utils/validators";
 
 export interface IImportWalletKeyfileOptions {
@@ -48,6 +51,19 @@ export default class ImportKeyfileService {
         keyfile: IWalletKeyfile,
         passwordProvider: SecretsProvider,
     ): Promise<IKeyfileWalletAccount[]> {
+        const { accounts }: IKeyfileWalletAccounts =
+            await ImportKeyfileService.decryptWalletAccounts(
+                keyfile,
+                passwordProvider,
+            );
+
+        return accounts;
+    }
+
+    private static async decryptWalletAccounts(
+        keyfile: IWalletKeyfile,
+        passwordProvider: SecretsProvider,
+    ): Promise<IKeyfileWalletAccounts> {
         let serializedAccounts: string;
 
         try {
@@ -63,11 +79,15 @@ export default class ImportKeyfileService {
             throw error;
         }
 
-        const accounts: unknown =
+        const decodedAccounts: unknown =
             ImportKeyfileService.fromJSON(serializedAccounts);
 
-        const { isValid, error } = validateWalletKeyfileAccounts(
-            accounts,
+        const payload: unknown = Array.isArray(decodedAccounts)
+            ? { accounts: decodedAccounts }
+            : decodedAccounts;
+
+        const { isValid, error } = validateWalletKeyfileAccountsPayload(
+            payload,
             keyfile.walletType,
         );
 
@@ -75,7 +95,7 @@ export default class ImportKeyfileService {
             throw new InvalidKeyfileError(error);
         }
 
-        return accounts as IKeyfileWalletAccount[];
+        return payload as IKeyfileWalletAccounts;
     }
 
     private static selectAccounts(
@@ -112,8 +132,8 @@ export default class ImportKeyfileService {
         passwordProvider: SecretsProvider,
         options?: IImportWalletKeyfileOptions,
     ): Promise<IImportKeyfileWalletPayload> {
-        const accounts: IKeyfileWalletAccount[] =
-            await ImportKeyfileService.decryptKeyfileAccounts(
+        const { accounts, nextDerivationIndex }: IKeyfileWalletAccounts =
+            await ImportKeyfileService.decryptWalletAccounts(
                 keyfile,
                 passwordProvider,
             );
@@ -128,11 +148,15 @@ export default class ImportKeyfileService {
             walletType: keyfile.walletType,
             encryptedSecret: keyfile.encryptedPrivateData,
             accounts: selectedAccounts.map(
-                ({ name, index }: IKeyfileWalletAccount) => ({
+                ({ name, index, hidden }: IKeyfileWalletAccount) => ({
                     name,
                     index: index ?? undefined,
+                    ...(hidden ? { hidden } : {}),
                 }),
             ),
+            ...(nextDerivationIndex !== undefined
+                ? { nextDerivationIndex }
+                : {}),
         };
     }
 

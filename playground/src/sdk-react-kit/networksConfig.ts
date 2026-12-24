@@ -58,7 +58,7 @@ export const NETWORKS_CONFIG: TNetworksConfig = {
             env.VITE_MAINNET_NATIVE_TOKEN_DECIMALS,
         ),
     },
-    TestNet: {
+    Testnet: {
         ValidatorURL: env.VITE_TESTNET_VALIDATOR_URL ?? "",
         ReadOnlyURL: env.VITE_TESTNET_READONLY_URL ?? "",
         IndexerURL: env.VITE_TESTNET_INDEXER_URL ?? "",
@@ -73,5 +73,4 @@ export const NETWORKS_CONFIG: TNetworksConfig = {
     },
 };
 
-export const DEFAULT_NETWORK: NetworkName =
-    (env.VITE_DEFAULT_NETWORK as NetworkName) ?? "DevNet";
+export const DEFAULT_NETWORK: NetworkName = env.VITE_DEFAULT_NETWORK ?? "DevNet";

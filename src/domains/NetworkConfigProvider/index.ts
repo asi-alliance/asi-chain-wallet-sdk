@@ -12,13 +12,14 @@ import {
 import {
     ensureValid,
     generateRandomId,
+    isSameNetworkConfig,
     validateNativeTokenDecimals,
-    validateNetworkShardId,
     validateNetworkConfigUrls,
+    validateNetworkName,
     validateNetworkUniqueness,
     validateNodeApiProfile,
 } from "@utils/index";
-import { isNodeApiProfile } from "@utils/guards";
+import { isPersistedNetworkRecord } from "@utils/guards";
 import { createNetworkConfigSnapshot } from "@fabrics/network";
 import {
     EnsureNetworkConfigProviderReady,
@@ -26,6 +27,21 @@ import {
     EnsureNetworkNotDefault,
     EnsureNetworkRecordNotDefault,
 } from "@utils/decorators/networkConfigProvider";
+
+const revisions = new WeakMap<INetworkConfig, INetworkConfig>();
+
+export const getConnectionRevision = (config: INetworkConfig): INetworkConfig =>
+    revisions.get(config) ?? config;
+
+const preserveRevision = (
+    candidate: IResolvedNetworkConfig,
+    previous?: IResolvedNetworkConfig,
+): IResolvedNetworkConfig => {
+    if (previous && isSameNetworkConfig(previous, candidate) && previous.shardId === candidate.shardId) {
+        revisions.set(candidate, getConnectionRevision(previous));
+    }
+    return candidate;
+};
 
 export default class NetworkConfigProvider {
     private networksRecords: Map<NetworkId, INetworkRecord> | null = null;
@@ -60,32 +76,12 @@ export default class NetworkConfigProvider {
 
     @EnsureNetworkConfigProviderReady
     public restoreCustomNetworks(records: IPersistedNetworkRecord[]): void {
-        records.forEach((record: IPersistedNetworkRecord) => {
-            if (!isNodeApiProfile(record.config.nodeApiProfile)) {
+        for (const record of records) {
+            if (!isPersistedNetworkRecord(record)) {
                 console.warn(
-                    `NetworkConfigProvider: Skipped stored network "${record.name}" with unknown nodeApiProfile "${String(record.config.nodeApiProfile)}"`,
+                    "NetworkConfigProvider: Skipped malformed stored network record",
                 );
-
-                return;
-            }
-
-            if (
-                !validateNativeTokenDecimals(record.config.nativeTokenDecimals)
-                    .isValid
-            ) {
-                console.warn(
-                    `NetworkConfigProvider: Skipped stored network "${record.name}" with invalid nativeTokenDecimals`,
-                );
-
-                return;
-            }
-
-            if (!validateNetworkShardId(record.config.shardId).isValid) {
-                console.warn(
-                    `NetworkConfigProvider: Skipped stored network "${record.name}" with invalid shardId`,
-                );
-
-                return;
+                continue;
             }
 
             this.networksRecords!.set(record.id, {
@@ -94,7 +90,7 @@ export default class NetworkConfigProvider {
                 config: createNetworkConfigSnapshot(record.config),
                 isDefault: false,
             });
-        });
+        }
     }
 
     @EnsureNetworkConfigProviderReady
@@ -118,6 +114,9 @@ export default class NetworkConfigProvider {
     @EnsureNetworkConfigProviderReady
     @EnsureNetworkRecordNotDefault
     public set(record: INetworkRecordInput): void {
+        ensureValid(validateNetworkName(record.name), {
+            context: "NetworkConfigProvider.set",
+        });
         ensureValid(
             validateNetworkConfigUrls(record.config, { allowEmpty: false }),
             { context: "NetworkConfigProvider.set" },
@@ -130,8 +129,9 @@ export default class NetworkConfigProvider {
             { context: "NetworkConfigProvider.set" },
         );
 
-        const config: IResolvedNetworkConfig = createNetworkConfigSnapshot(
-            record.config,
+        const config = preserveRevision(
+            createNetworkConfigSnapshot(record.config),
+            this.networksRecords!.get(record.id)?.config,
         );
 
         ensureValid(
@@ -154,6 +154,9 @@ export default class NetworkConfigProvider {
         name: NetworkName,
         networkConfig: INetworkConfig,
     ): INetworkRecord {
+        ensureValid(validateNetworkName(name), {
+            context: "NetworkConfigProvider.add",
+        });
         ensureValid(
             validateNetworkConfigUrls(networkConfig, { allowEmpty: false }),
             { context: "NetworkConfigProvider.add" },
@@ -200,9 +203,18 @@ export default class NetworkConfigProvider {
     @EnsureNetworkExist
     @EnsureNetworkNotDefault
     public update(id: NetworkId, update: INetworkUpdate): void {
+        if (update.name !== undefined) {
+            ensureValid(validateNetworkName(update.name), {
+                context: "NetworkConfigProvider.update",
+            });
+        }
+
         if (update.config) {
             ensureValid(
-                validateNetworkConfigUrls(update.config, { allowEmpty: false }),
+                validateNetworkConfigUrls(update.config, {
+                    allowEmpty: false,
+                    rejectUndefinedRequiredUrls: true,
+                }),
                 { context: "NetworkConfigProvider.update" },
             );
             ensureValid(
@@ -246,7 +258,7 @@ export default class NetworkConfigProvider {
         );
 
         record.name = name;
-        record.config = config;
+        record.config = preserveRevision(config, record.config);
     }
 
     public isReady(): boolean {

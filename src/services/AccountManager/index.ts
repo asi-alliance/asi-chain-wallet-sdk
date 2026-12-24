@@ -5,7 +5,12 @@ import Account, {
 import SecretsProvider from "@domains/SecretsProvider";
 import ItemManager from "@services/ItemManager";
 import KeyDerivationService from "@services/KeyDerivation";
-import { generateRandomId } from "@utils/index";
+import {
+    ensureValid,
+    generateRandomId,
+    validateAccountName,
+    validateWalletAccountCount,
+} from "@utils/index";
 
 export interface ICreatedAccountData {
     accountId: string;
@@ -52,13 +57,41 @@ export default class AccountManager extends ItemManager<Account> {
             secretProvider,
         );
 
+        ensureValid(validateWalletAccountCount(this.items.size + 1), {
+            context: "AccountManager.create",
+        });
         this.add(accountId, account);
         this.reorder();
 
         return { account, accountId };
     }
 
+    public ensureCanAddAccounts(accounts: Account[]): void {
+        const newIds: Set<string> = new Set(
+            accounts
+                .map((account: Account) => account.getId())
+                .filter((id: string) => !this.has(id)),
+        );
+
+        if (newIds.size > 0) {
+            ensureValid(
+                validateWalletAccountCount(this.items.size + newIds.size),
+                { context: "AccountManager.addAccounts" },
+            );
+        }
+
+        for (const account of accounts) {
+            if (this.get(account.getId())?.getName() !== account.getName()) {
+                ensureValid(validateAccountName(account.getName()), {
+                    context: "AccountManager.addAccounts",
+                });
+            }
+        }
+    }
+
     public addAccounts(accounts: Account[]): void {
+        this.ensureCanAddAccounts(accounts);
+
         const entries: [string, Account][] = accounts.map(
             (account: Account) => [account.getId(), account],
         );
@@ -80,14 +113,43 @@ export default class AccountManager extends ItemManager<Account> {
     }
 
     public getAccounts(): Account[] {
+        return this.getByFilter((account: Account) => !account.isHidden());
+    }
+
+    public getHiddenAccounts(): Account[] {
+        return this.getByFilter((account: Account) => account.isHidden());
+    }
+
+    public getAllAccounts(): Account[] {
         return this.getAll();
     }
 
     public getAccountsMap(): Map<string, Account> {
-        return this.getMap();
+        return new Map(
+            this.getAccounts().map((account: Account) => [
+                account.getId(),
+                account,
+            ]),
+        );
+    }
+
+    public getHiddenAccount(id: string): Account | null {
+        const account: Account | null = this.get(id);
+
+        if (!account?.isHidden()) {
+            return null;
+        }
+
+        return account;
     }
 
     public getAccount(id: string): Account | null {
-        return this.get(id);
+        const account: Account | null = this.get(id);
+
+        if (account?.isHidden()) {
+            return null;
+        }
+
+        return account;
     }
 }
