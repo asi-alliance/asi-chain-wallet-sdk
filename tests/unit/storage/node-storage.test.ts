@@ -22,6 +22,7 @@ import { createPersistedStorageDump } from "@fabrics/storageDump";
 import { runStorageContract } from "./storage.contract";
 import type { TStorageWorkerAction } from "./node-storage-worker";
 import { CUSTOM_NETWORK_CONFIG } from "../network-flow/networks";
+import { createTestSignal } from "../utils/test-signal";
 
 runStorageContract(
     test,
@@ -353,9 +354,8 @@ test(
             StorageMetadataStorageRepository.getInstance(storageOptions);
         const password = new SecretsProvider(() => ({ password: "backup-password" }));
         const recordId: string = "foreign-record";
-        const { promise: marked, resolve: signalMarked } =
-            Promise.withResolvers<void>();
-        const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+        const { promise: marked, resolve: signalMarked } = createTestSignal();
+        const { promise: gate, resolve: release } = createTestSignal();
 
         await storage.createTable(CUSTOM_NETWORKS_DATA_KEY, "id");
 

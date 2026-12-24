@@ -7,6 +7,7 @@ import Account from "@domains/Account";
 import StorageManager from "@services/StorageManager";
 import StorageAccessGuard from "@services/StorageAccessGuard";
 import TransactionReservationsManager from "@services/TransactionReservationsManager";
+import WalletManager from "@services/WalletManager";
 import ReservationAdapter from "@domains/ReservationAdapter";
 import { ITransactionReservation } from "@domains/Transaction";
 import { ITransactionReservationsStorageRecord } from "@domains/TransactionReservationsStorageRepository";
@@ -28,6 +29,7 @@ import {
     createHeldStep,
     startFakeNode,
 } from "./fakeNode";
+import { createTestSignal } from "../utils/test-signal";
 
 const PRIVATE_KEY_HEX =
     "7e4c2412f4694ea426d7f7adbfdfdec46fb0396b491d530a740cfa4761851d35";
@@ -754,15 +756,30 @@ test("new operations are rejected while the persistence is being cleared", async
     await funded.client.close();
 });
 
-test("removing a wallet detaches it at once and deletes it after its in-flight submission", async () => {
+test("wallet removal waits for the in-flight submission after detaching the wallet", async (t) => {
     console.log("\n=== WALLET REMOVAL DURING A SUBMISSION ===");
 
     const funded: IFundedWallet = await createFundedWallet();
+
+    t.after(() => funded.client.close());
 
     const heldSubmit: IHeldStep = fakeNode.holdSubmitResponse();
     const transferring: Promise<unknown> = captureError(funded.transfer);
 
     await heldSubmit.reached;
+
+    const walletManager: WalletManager = funded.client.getWalletManager();
+    const removeWallet: WalletManager["remove"] =
+        walletManager.remove.bind(walletManager);
+    const { promise: detached, resolve: markDetached } = createTestSignal();
+
+    t.mock.method(walletManager, "remove", (id: string): Wallet => {
+        const wallet: Wallet = removeWallet(id);
+
+        markDetached();
+
+        return wallet;
+    });
 
     let isRemoved: boolean = false;
 
@@ -772,36 +789,37 @@ test("removing a wallet detaches it at once and deletes it after its in-flight s
             isRemoved = true;
         });
 
-    await nextTurn();
+    try {
+        await Promise.race([detached, removing]);
 
-    const isOpenWhileRemoving: boolean = funded.client.isWalletOpen(
-        funded.walletId,
-    );
-    const transferError: unknown = await captureError(funded.transfer);
-    const signersWhileRemoving: number = (await StorageManager.getSigners())
-        .length;
-    const isRemovedBeforeSettle: boolean = isRemoved;
+        const isOpenWhileRemoving: boolean = funded.client.isWalletOpen(
+            funded.walletId,
+        );
+        const transferError: unknown = await captureError(funded.transfer);
+        const signersWhileRemoving: number = (await StorageManager.getSigners())
+            .length;
 
-    heldSubmit.release();
+        console.log("    Open while removing:", isOpenWhileRemoving);
+        console.log(
+            "    Transfer error:",
+            (transferError as Error).constructor.name,
+        );
+        console.log("    Signers while removing:", signersWhileRemoving);
 
-    await transferring;
-    await removing;
+        assert.equal(isOpenWhileRemoving, false);
+        assert.ok(transferError instanceof OperationsSuspendedError);
+        assert.equal(signersWhileRemoving, 1);
+        assert.equal(isRemoved, false);
+    } finally {
+        heldSubmit.release();
+        await Promise.all([transferring, removing]);
+    }
 
     const storedReservations: ITransactionReservationsStorageRecord[] =
         await readStoredReservations(funded.signerId);
 
-    console.log("    Open while removing:", isOpenWhileRemoving);
-    console.log("    Transfer error:", (transferError as Error).constructor.name);
-    console.log("    Signers while removing:", signersWhileRemoving);
-
-    assert.equal(isOpenWhileRemoving, false);
-    assert.ok(transferError instanceof OperationsSuspendedError);
-    assert.equal(signersWhileRemoving, 1);
-    assert.equal(isRemovedBeforeSettle, false);
     assert.equal((await StorageManager.getSigners()).length, 0);
     assert.equal(storedReservations.length, 0);
-
-    await funded.client.close();
 });
 
 test("an external reservation cannot be moved to another account or network", async () => {

@@ -23,6 +23,7 @@ import {
     RUST_NETWORK,
     SCALA_NETWORK,
 } from "./networks";
+import { createTestSignal } from "../utils/test-signal";
 
 const CUSTOM_NETWORK: string = "Custom network";
 const SHARED_NETWORK: string = "Shared network";
@@ -98,25 +99,38 @@ const countStoredByName = async (name: string): Promise<number> =>
         (record: IPersistedNetworkRecord) => record.name === name,
     ).length;
 
+const removeNetworksAndClose = async (
+    client: Client,
+    networks: INetworkRecord[],
+): Promise<void> => {
+    try {
+        for (const { id } of networks) {
+            await client.removeNetwork(id);
+        }
+    } finally {
+        await client.close();
+    }
+};
+
 interface IHeldWrite<TArgs extends unknown[]> {
     write: (...args: TArgs) => Promise<void>;
+    reached: Promise<void>;
     release: () => void;
 }
 
 const holdWrite = <TArgs extends unknown[]>(
     write: (...args: TArgs) => Promise<void>,
 ): IHeldWrite<TArgs> => {
-    let release!: () => void;
-
-    const gate: Promise<void> = new Promise<void>((resolve) => {
-        release = resolve;
-    });
+    const { promise: reached, resolve: markReached } = createTestSignal();
+    const { promise: gate, resolve: release } = createTestSignal();
 
     return {
         write: async (...args: TArgs): Promise<void> => {
+            markReached();
             await gate;
             await write(...args);
         },
+        reached,
         release,
     };
 };
@@ -514,21 +528,27 @@ test("a busy network is refused at once without waiting for the queued network w
     await client.close();
 });
 
-test("concurrent adds of the same network name store a single record", async () => {
+test("concurrent adds of the same network name store a single record", async (t) => {
     console.log("\n=== CONCURRENT ADD OF THE SAME NAME ===");
 
     const { client }: INetworkStateContext = await createContext();
 
-    const [added, duplicate]: PromiseSettledResult<INetworkRecord>[] =
+    const results: PromiseSettledResult<INetworkRecord>[] =
         await Promise.allSettled([
             client.addNetwork(SHARED_NETWORK, CUSTOM_NETWORK_CONFIG),
             client.addNetwork(SHARED_NETWORK, OTHER_NETWORK_CONFIG),
         ]);
+    const added: INetworkRecord[] = results
+        .filter((result) => result.status === "fulfilled")
+        .map((result) => result.value);
+    const duplicate = results.find((result) => result.status === "rejected");
 
-    console.log("    Settled statuses:", added.status, duplicate.status);
+    t.after(() => removeNetworksAndClose(client, added));
 
-    assert.ok(added.status === "fulfilled");
-    assert.ok(duplicate.status === "rejected");
+    console.log("    Settled statuses:", results.map((result) => result.status));
+
+    assert.equal(added.length, 1);
+    assert.ok(duplicate);
     assert.match(String(duplicate.reason), SAME_NAME_FAILURE);
 
     const storedCount: number = await countStoredByName(SHARED_NETWORK);
@@ -537,35 +557,43 @@ test("concurrent adds of the same network name store a single record", async () 
 
     assert.equal(storedCount, 1);
     assert.equal(client.getNetworks().length, 3);
-
-    await client.removeNetwork(added.value.id);
-    await client.close();
 });
 
-test("concurrent renames of different networks to one name store a single record", async () => {
+test("concurrent renames of different networks to one name store a single record", async (t) => {
     console.log("\n=== CONCURRENT RENAME TO THE SAME NAME ===");
 
     const { client }: INetworkStateContext = await createContext();
+    const networks: INetworkRecord[] = [];
+
+    t.after(() => removeNetworksAndClose(client, networks));
 
     const first: INetworkRecord = await client.addNetwork(
         CUSTOM_NETWORK,
         CUSTOM_NETWORK_CONFIG,
     );
+    networks.push(first);
+
     const second: INetworkRecord = await client.addNetwork(
         "Second network",
         OTHER_NETWORK_CONFIG,
     );
+    networks.push(second);
 
-    const [renamed, duplicate]: PromiseSettledResult<void>[] =
-        await Promise.allSettled([
-            client.updateNetwork(first.id, { name: SHARED_NETWORK }),
-            client.updateNetwork(second.id, { name: SHARED_NETWORK }),
-        ]);
+    const results: PromiseSettledResult<INetworkRecord>[] =
+        await Promise.allSettled(
+            networks.map(async (network: INetworkRecord) => {
+                await client.updateNetwork(network.id, { name: SHARED_NETWORK });
 
-    console.log("    Settled statuses:", renamed.status, duplicate.status);
+                return network;
+            }),
+        );
+    const renamed = results.find((result) => result.status === "fulfilled");
+    const duplicate = results.find((result) => result.status === "rejected");
 
-    assert.equal(renamed.status, "fulfilled");
-    assert.ok(duplicate.status === "rejected");
+    console.log("    Settled statuses:", results.map((result) => result.status));
+
+    assert.ok(renamed);
+    assert.ok(duplicate);
     assert.match(String(duplicate.reason), SAME_NAME_FAILURE);
 
     const storedCount: number = await countStoredByName(SHARED_NETWORK);
@@ -573,15 +601,16 @@ test("concurrent renames of different networks to one name store a single record
     console.log("    Stored records with the shared name:", storedCount);
 
     assert.equal(storedCount, 1);
-    assert.equal(client.getNetwork(first.id).name, SHARED_NETWORK);
-    assert.equal(client.getNetwork(second.id).name, "Second network");
 
-    await client.removeNetwork(first.id);
-    await client.removeNetwork(second.id);
-    await client.close();
+    for (const { id, name } of networks) {
+        const expectedName: string =
+            id === renamed.value.id ? SHARED_NETWORK : name;
+
+        assert.equal(client.getNetwork(id).name, expectedName);
+    }
 });
 
-test("signDeploy is rejected while the selected network is being updated", async () => {
+test("signDeploy is rejected while the selected network is being updated", async (t) => {
     console.log("\n=== SIGN DEPLOY DURING NETWORK UPDATE ===");
 
     const { client }: INetworkStateContext = await createContext();
@@ -591,11 +620,18 @@ test("signDeploy is rejected while the selected network is being updated", async
         CUSTOM_NETWORK_CONFIG,
     );
 
+    t.after(async () => {
+        try {
+            await client.removeNetwork(custom.id);
+        } finally {
+            await client.close();
+        }
+    });
+
     client.setNetwork(custom.id);
 
-    const { write, release }: IHeldWrite<[INetworkRecordInput]> = holdWrite(
-        originalWrites.update,
-    );
+    const { write, reached, release }: IHeldWrite<[INetworkRecordInput]> =
+        holdWrite(originalWrites.update);
 
     StorageManager.updateCustomNetwork = write;
 
@@ -604,28 +640,28 @@ test("signDeploy is rejected while the selected network is being updated", async
     });
 
     try {
+        await Promise.race([reached, updating]);
+
         await assert.rejects(client.signDeploy(SIGN_DEPLOY_REQUEST), (error) =>
             isNetworkCleanupError(error, custom.id),
         );
     } finally {
         release();
         StorageManager.updateCustomNetwork = originalWrites.update;
+        await updating;
     }
 
     console.log("    signDeploy rejected with NETWORK_CLEANUP during update");
 
-    await updating;
-
     assert.equal(client.getNetwork(custom.id).name, "Renamed network");
-
-    await client.removeNetwork(custom.id);
-    await client.close();
 });
 
-test("signDeploy is rejected while the selected network is being removed", async () => {
+test("signDeploy is rejected while the selected network is being removed", async (t) => {
     console.log("\n=== SIGN DEPLOY DURING NETWORK REMOVAL ===");
 
     const { client }: INetworkStateContext = await createContext();
+
+    t.after(() => client.close());
 
     const custom: INetworkRecord = await client.addNetwork(
         CUSTOM_NETWORK,
@@ -634,7 +670,7 @@ test("signDeploy is rejected while the selected network is being removed", async
 
     client.setNetwork(custom.id);
 
-    const { write, release }: IHeldWrite<[NetworkId]> = holdWrite(
+    const { write, reached, release }: IHeldWrite<[NetworkId]> = holdWrite(
         originalWrites.remove,
     );
 
@@ -643,17 +679,18 @@ test("signDeploy is rejected while the selected network is being removed", async
     const removing: Promise<void> = client.removeNetwork(custom.id);
 
     try {
+        await Promise.race([reached, removing]);
+
         await assert.rejects(client.signDeploy(SIGN_DEPLOY_REQUEST), (error) =>
             isNetworkCleanupError(error, custom.id),
         );
     } finally {
         release();
         StorageManager.deleteCustomNetwork = originalWrites.remove;
+        await removing;
     }
 
     console.log("    signDeploy rejected with NETWORK_CLEANUP during removal");
-
-    await removing;
 
     assert.equal(
         client
@@ -661,6 +698,4 @@ test("signDeploy is rejected while the selected network is being removed", async
             .some((record: INetworkRecord) => record.id === custom.id),
         false,
     );
-
-    await client.close();
 });

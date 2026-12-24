@@ -61,6 +61,7 @@ const RESERVED: bigint = TRANSFER_AMOUNT + MAX_PHLO_CHARGE;
 
 const RESTORE_GRACE_MS = 500;
 const SETTLE_WAIT_LIMIT_MS = 15_000;
+const STORAGE_RELEASE_WAIT_LIMIT_MS = 15_000;
 const STORAGE_POLL_INTERVAL_MS = 10;
 
 const QUEUE_RETRY_AFTER_SECS = 9;
@@ -193,7 +194,14 @@ const hasStoredReservations = (signerId: string): Promise<boolean> =>
 const waitUntilNoStoredReservations = async (
     signerId: string,
 ): Promise<void> => {
+    const deadline: number = performance.now() + STORAGE_RELEASE_WAIT_LIMIT_MS;
+
     while (await hasStoredReservations(signerId)) {
+        assert.ok(
+            performance.now() < deadline,
+            "Timed out waiting for stored reservations to be released",
+        );
+
         await wait(STORAGE_POLL_INTERVAL_MS);
     }
 };
@@ -512,10 +520,12 @@ test("409 duplicate_deploy keeps the reservation and watches the deploy", async 
 });
 
 for (const { state, detail } of VERDICT_CASES) {
-    test(`a validator verdict ${state} ends the watch and releases the reservation`, async () => {
+    test(`a validator verdict ${state} ends the watch and releases the reservation`, async (t) => {
         console.log(`\n=== VERDICT ${state} RELEASES THE RESERVATION ===`);
 
         const funded: IFundedWallet = await createFundedWallet();
+
+        t.after(() => funded.client.close());
 
         fakeNode.setFinalizationStatus({
             state,
@@ -536,10 +546,8 @@ for (const { state, detail } of VERDICT_CASES) {
         assert.equal(error.deployId, operation.deployId);
         assert.equal(error.detail, detail);
 
-        await assertFundsReleased(funded);
         await waitUntilNoStoredReservations(funded.signerId);
-
-        await funded.client.close();
+        await assertFundsReleased(funded);
     });
 }
 

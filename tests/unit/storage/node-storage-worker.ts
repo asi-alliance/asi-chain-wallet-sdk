@@ -6,6 +6,8 @@ import { ITableRecord } from "@domains/TableService";
 import StorageAccessGuard from "@services/StorageAccessGuard";
 import { storageFabric } from "@fabrics/storage";
 
+import { createTestSignal } from "../utils/test-signal";
+
 export type TStorageWorkerAction =
     | "insert"
     | "hold-insert"
@@ -73,8 +75,8 @@ const runNestedExclusive = async (
     otherDirectory: string,
 ): Promise<void> => {
     const other: NodeStorage = new NodeStorage(otherDirectory);
-    const { promise: held, resolve: signalHeld } = Promise.withResolvers<void>();
-    const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+    const { promise: held, resolve: signalHeld } = createTestSignal();
+    const { promise: gate, resolve: release } = createTestSignal();
     const failure: Error = new Error("storage operation failed");
 
     const exclusive = StorageAccessGuard.runExclusive(

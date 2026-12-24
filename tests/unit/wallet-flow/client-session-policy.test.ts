@@ -10,6 +10,9 @@ import { NetworkName, TNetworksConfig } from "@domains/Network";
 import KeysManager from "@services/KeysManager";
 import InsensitiveCacheStorageManager from "@services/InsensitiveCacheStorageManager";
 import StorageManager from "@services/StorageManager";
+import WalletManager from "@services/WalletManager";
+
+import { createTestSignal } from "../utils/test-signal";
 
 const PASSWORD = "12345678";
 
@@ -119,32 +122,48 @@ test("unhide should not repopulate the insensitive cache during clearPersistence
 
     await client.hideAccount(walletId, accountId);
 
-    let releaseWrite!: () => void;
-
-    const pendingWrite: Promise<void> = new Promise<void>((resolve) => {
-        releaseWrite = resolve;
-    });
+    const { promise: writeStarted, resolve: signalWriteStarted } =
+        createTestSignal();
+    const { promise: pendingWrite, resolve: releaseWrite } = createTestSignal();
+    const { promise: walletsCleared, resolve: signalWalletsCleared } =
+        createTestSignal();
 
     const updateAccount = StorageManager.updateAccount;
     const write = t.mock.method(
         StorageManager,
         "updateAccount",
         async (...args: Parameters<typeof updateAccount>) => {
+            signalWriteStarted();
             await pendingWrite;
             await updateAccount(...args);
         },
     );
     const saveCache = t.mock.method(InsensitiveCacheStorageManager, "save");
 
+    const walletManager: WalletManager = client.getWalletManager();
+    const clearWallets: () => void = walletManager.clear.bind(walletManager);
+
+    t.mock.method(walletManager, "clear", (): void => {
+        clearWallets();
+        signalWalletsCleared();
+    });
+
     const unhiding: Promise<void> = assert.rejects(
         client.unhideAccount(walletId, accountId),
         WalletOperationCancelledError,
     );
-    const clearing: Promise<void> = client.clearPersistence();
+    let clearing: Promise<void> | undefined;
 
-    releaseWrite();
+    try {
+        await Promise.race([writeStarted, unhiding]);
 
-    await Promise.all([clearing, unhiding]);
+        clearing = client.clearPersistence();
+
+        await Promise.race([walletsCleared, clearing]);
+    } finally {
+        releaseWrite();
+        await Promise.all([clearing, unhiding]);
+    }
 
     assert.equal(write.mock.callCount(), 1);
     assert.equal(saveCache.mock.callCount(), 0);
