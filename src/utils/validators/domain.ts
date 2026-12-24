@@ -23,7 +23,10 @@ import {
     isKeyfileWalletAccount,
     isNativeTokenDecimals,
     isNodeApiProfile,
+    isNonEmptyString,
+    isRecord,
     isUint256,
+    isValidNextDerivationIndex,
 } from "@utils/guards";
 import { ASI_CHAIN_PREFIX, MAX_CLASSIC_PHLO_PRICE } from "@utils/constants";
 import {
@@ -41,30 +44,40 @@ import {
 } from "@utils/codec";
 import { isSameNetworkConfig } from "@utils/functions";
 import { isIntegerInRange } from "./primitives";
+import { validateUrl } from "./url";
 
 const { blake2bHex } = blakejs;
 
-const INVALID_ACCOUNT_NAME_CHARS: RegExp = /[<>:"/\\|?*]/;
-
 export const validateAccountName = (
     name: string,
-    maxLength: number = 30,
+    maxLength: number = MAX_KEYFILE_ACCOUNT_NAME_LENGTH,
 ): { isValid: boolean; error?: string } => {
-    if (!name || name.trim().length === 0) {
+    if (!isNonEmptyString(name)) {
         return { isValid: false, error: "Account name is required" };
     }
 
-    if (name.length > maxLength) {
+    const limit: number =
+        maxLength < MAX_KEYFILE_ACCOUNT_NAME_LENGTH
+            ? maxLength
+            : MAX_KEYFILE_ACCOUNT_NAME_LENGTH;
+
+    if (name.length > limit) {
         return {
             isValid: false,
-            error: `Account name must be ${maxLength} characters or less`,
+            error: `Account name must be ${limit} characters or less`,
         };
     }
 
-    if (INVALID_ACCOUNT_NAME_CHARS.test(name)) {
+    return { isValid: true };
+};
+
+export const validateWalletAccountCount = (
+    count: number,
+): { isValid: boolean; error?: string } => {
+    if (!isIntegerInRange(count, 0, MAX_KEYFILE_ACCOUNTS)) {
         return {
             isValid: false,
-            error: "Account name contains invalid characters",
+            error: `Wallet must contain ${MAX_KEYFILE_ACCOUNTS} accounts or less`,
         };
     }
 
@@ -163,39 +176,6 @@ export const isAddress = (address: string): address is Address => {
     return validateAddress(address).isValid;
 };
 
-const ALLOWED_URL_PROTOCOLS: readonly string[] = ["http:", "https:"];
-
-export const validateUrl = (
-    url: string,
-): { isValid: boolean; error?: string } => {
-    const trimmed: string = url?.trim() ?? "";
-
-    if (trimmed.length === 0) {
-        return { isValid: false, error: "URL is required" };
-    }
-
-    let parsed: URL;
-
-    try {
-        parsed = new URL(trimmed);
-    } catch {
-        return { isValid: false, error: "URL is not valid" };
-    }
-
-    if (!ALLOWED_URL_PROTOCOLS.includes(parsed.protocol)) {
-        return {
-            isValid: false,
-            error: "URL must use http or https protocol",
-        };
-    }
-
-    if (parsed.hostname.length === 0) {
-        return { isValid: false, error: "URL must contain a host" };
-    }
-
-    return { isValid: true };
-};
-
 export const isValidUrl = (url: string): boolean => validateUrl(url).isValid;
 
 export const validateNodeApiProfile = (
@@ -263,10 +243,21 @@ export const validateBlockNumber = (
 
 export const validateNetworkConfigUrls = (
     config: Partial<INetworkConfig>,
-    { allowEmpty }: { allowEmpty: boolean },
+    {
+        allowEmpty,
+        rejectUndefinedRequiredUrls = false,
+    }: { allowEmpty: boolean; rejectUndefinedRequiredUrls?: boolean },
 ): { isValid: boolean; error?: string } => {
     for (const field of NETWORK_URL_FIELDS) {
         const url: string | undefined = config[field];
+
+        if (
+            url === undefined &&
+            rejectUndefinedRequiredUrls &&
+            Object.prototype.hasOwnProperty.call(config, field)
+        ) {
+            return { isValid: false, error: `Invalid ${field}: URL is required` };
+        }
 
         if (url === undefined) {
             continue;
@@ -295,6 +286,16 @@ export const validateNetworkConfigUrls = (
         if (!isValid) {
             return { isValid: false, error: `Invalid ${field}: ${error}` };
         }
+    }
+
+    return { isValid: true };
+};
+
+export const validateNetworkName = (
+    name: NetworkName,
+): { isValid: boolean; error?: string } => {
+    if (!isNonEmptyString(name)) {
+        return { isValid: false, error: "Network name is required" };
     }
 
     return { isValid: true };
@@ -595,18 +596,20 @@ const validateKeyfileAccountIndex = (
 };
 
 const validateKeyfileAccount = (
-    { name, index }: IKeyfileWalletAccount,
+    { name, index, hidden }: IKeyfileWalletAccount,
     walletType: WalletTypes,
 ): { isValid: boolean; error?: string } => {
-    if (!name.trim().length) {
-        return { isValid: false, error: "Keyfile account name is empty" };
+    const nameValidation = validateAccountName(name);
+    if (!nameValidation.isValid) {
+        return nameValidation;
     }
 
-    if (name.length > MAX_KEYFILE_ACCOUNT_NAME_LENGTH) {
-        return {
-            isValid: false,
-            error: `Keyfile account name must be ${MAX_KEYFILE_ACCOUNT_NAME_LENGTH} characters or less`,
-        };
+    if (
+        hidden !== undefined &&
+        (typeof hidden !== "boolean" ||
+            (hidden && walletType !== WalletTypes.HD))
+    ) {
+        return { isValid: false, error: "Invalid keyfile account visibility" };
     }
 
     return validateKeyfileAccountIndex(index, walletType);
@@ -624,7 +627,7 @@ export const validateWalletKeyfileAccounts = (
         return { isValid: false, error: "Keyfile has no valid accounts" };
     }
 
-    if (source.length > MAX_KEYFILE_ACCOUNTS) {
+    if (!validateWalletAccountCount(source.length).isValid) {
         return {
             isValid: false,
             error: `Keyfile must contain ${MAX_KEYFILE_ACCOUNTS} accounts or less`,
@@ -656,6 +659,36 @@ export const validateWalletKeyfileAccounts = (
             isValid: false,
             error: "Keyfile contains duplicate accounts",
         };
+    }
+
+    return { isValid: true };
+};
+
+export const validateWalletKeyfileAccountsPayload = (
+    source: unknown,
+    walletType: WalletTypes,
+): { isValid: boolean; error?: string } => {
+    if (!isRecord(source)) {
+        return { isValid: false, error: "Keyfile has no valid accounts" };
+    }
+
+    const { accounts, nextDerivationIndex } = source;
+
+    const { isValid, error } = validateWalletKeyfileAccounts(
+        accounts,
+        walletType,
+    );
+
+    if (!isValid) {
+        return { isValid: false, error };
+    }
+
+    if (
+        nextDerivationIndex !== undefined &&
+        (walletType !== WalletTypes.HD ||
+            !isValidNextDerivationIndex(nextDerivationIndex))
+    ) {
+        return { isValid: false, error: "Invalid next derivation index" };
     }
 
     return { isValid: true };

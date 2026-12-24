@@ -1,4 +1,6 @@
+import type { IReadOptions } from "@services/ReadRateLimiter";
 import StorageManager from "@services/StorageManager";
+import StorageAccessGuard from "@services/StorageAccessGuard";
 import TransactionReservationsManager, {
     ITransactionReservationsManagerOptions,
 } from "@services/TransactionReservationsManager";
@@ -17,7 +19,12 @@ import NodeApiAdapter from "@domains/NodeApiAdapter";
 import NodeApiProvider from "@domains/NodeApiProvider";
 import type { INodePhloBounds } from "@domains/NetworkSession";
 import { ITransactionReservationsStorageRecord } from "@domains/TransactionReservationsStorageRepository";
-import { SUBMISSION_SETTLE_TIMEOUT_MS } from "@config/index";
+import {
+    DEPLOY_PENDING_EXPIRATION_TIME,
+    RESERVATION_EXPIRATION_TIME,
+    SUBMISSION_SETTLE_TIMEOUT_MS,
+} from "@config/index";
+import { NodeApiProfile } from "@domains/NodeApiProfile";
 import { IDeployWatchCallbacks } from "@services/DeployStatusPoller";
 import { IBalanceData } from "@services/AssetsService";
 import Account from "@domains/Account";
@@ -107,6 +114,7 @@ export default class ReservationAdapter {
                         () => options.onReleased?.(reservation, verdict),
                     ),
             },
+            StorageAccessGuard.runSharedWhenAvailable,
         );
     }
 
@@ -165,9 +173,52 @@ export default class ReservationAdapter {
 
         const totalReservedAmount: bigint =
             this.getReservedAmount(account.getId(), networkId) + amount;
-        const remoteBalance: bigint = (await account.getBalance()).amount;
+        const remoteBalance: bigint =
+            (await account.getNativeBalance()).amount;
 
         return remoteBalance - totalReservedAmount >= 0n;
+    }
+
+    private static getNodeApiProfile(networkId: NetworkId): NodeApiProfile {
+        return ApiClientManager.getInstance().getNetwork(networkId).config
+            .nodeApiProfile;
+    }
+
+    private static getReservationLifetime(networkId: NetworkId): number {
+        return ReservationAdapter.getNodeApiProfile(networkId) ===
+            NodeApiProfile.RUST
+            ? DEPLOY_PENDING_EXPIRATION_TIME
+            : RESERVATION_EXPIRATION_TIME;
+    }
+
+    private static getReservationExpirationTime(networkId: NetworkId): number {
+        return Date.now() + ReservationAdapter.getReservationLifetime(networkId);
+    }
+
+    private static getEffectiveExpirationTime(
+        privateData: ISerializedTransactionReservationPrivateData,
+        networkId: NetworkId,
+    ): number {
+        if (
+            ReservationAdapter.getNodeApiProfile(networkId) !==
+            NodeApiProfile.RUST
+        ) {
+            return privateData.expirationTime;
+        }
+
+        const createdAt: number = Date.parse(privateData.details.timestamp);
+
+        if (
+            !Number.isFinite(createdAt) ||
+            privateData.expirationTime <= Date.now()
+        ) {
+            return privateData.expirationTime;
+        }
+
+        return Math.max(
+            privateData.expirationTime,
+            createdAt + DEPLOY_PENDING_EXPIRATION_TIME,
+        );
     }
 
     private static getNetworkPrecision(networkId: NetworkId): number {
@@ -190,6 +241,7 @@ export default class ReservationAdapter {
         wallet: Wallet,
         payload: TCreateTransactionReservationPayload,
         passwordProvider?: SecretsProvider,
+        deferMonitoring = false,
     ): Promise<ITransactionReservation> {
         ensureValid(validateReservationPayload(payload), {
             context: "ReservationAdapter.add",
@@ -216,9 +268,14 @@ export default class ReservationAdapter {
                     );
 
                     const reservation: ITransactionReservation =
-                        TransactionReservationFabric.create(
-                            ReservationAdapter.withNetworkPrecision(payload),
-                        );
+                        TransactionReservationFabric.create({
+                            ...ReservationAdapter.withNetworkPrecision(payload),
+                            expirationTime:
+                                payload.expirationTime ??
+                                ReservationAdapter.getReservationExpirationTime(
+                                    payload.networkId,
+                                ),
+                        });
 
                     await this.persistReservation(
                         reservation,
@@ -226,12 +283,16 @@ export default class ReservationAdapter {
                         passwordProvider,
                     );
 
-                    this.reservationsManager.add(reservation.id, reservation);
+                    this.reservationsManager.add(reservation.id, reservation, deferMonitoring);
 
                     return reservation;
                 },
             ),
         );
+    }
+
+    public startMonitoring(id: string): void {
+        this.reservationsManager.startMonitoring(id);
     }
 
     public async update(
@@ -288,9 +349,16 @@ export default class ReservationAdapter {
 
                             const reservation: ITransactionReservation =
                                 TransactionReservationFabric.create(
-                                    ReservationAdapter.withNetworkPrecision(
-                                        payload,
-                                    ),
+                                    {
+                                        ...ReservationAdapter.withNetworkPrecision(
+                                            payload,
+                                        ),
+                                        expirationTime:
+                                            payload.expirationTime ??
+                                            ReservationAdapter.getReservationExpirationTime(
+                                                payload.networkId,
+                                            ),
+                                    },
                                     reservationId,
                                 );
 
@@ -334,7 +402,7 @@ export default class ReservationAdapter {
     public getReservation(
         id: ITransactionReservation["id"],
     ): ITransactionReservation {
-        return this.reservationsManager.getKnown(id);
+        return TransactionReservationFabric.copy(this.reservationsManager.getKnown(id));
     }
 
     private static async readPrivateData(
@@ -390,9 +458,26 @@ export default class ReservationAdapter {
             const privateData: unknown =
                 await ReservationAdapter.readPrivateData(record, dataKeySecret);
 
+            if (!isSerializedReservationPrivateData(privateData)) {
+                await StorageManager.deleteTransactionReservation(record.id);
+
+                continue;
+            }
+
+            const restorableData: ISerializedTransactionReservationPrivateData =
+                {
+                    ...privateData,
+                    expirationTime: knownNetworkIds.has(record.networkId)
+                        ? ReservationAdapter.getEffectiveExpirationTime(
+                              privateData,
+                              record.networkId,
+                          )
+                        : privateData.expirationTime,
+                };
+
             if (
                 !isRestorableReservationData(
-                    privateData,
+                    restorableData,
                     record.networkId,
                     knownNetworkIds,
                 )
@@ -403,7 +488,10 @@ export default class ReservationAdapter {
             }
 
             reservations.push(
-                TransactionReservationFabric.fromStorage(record, privateData),
+                TransactionReservationFabric.fromStorage(
+                    record,
+                    restorableData,
+                ),
             );
         }
 
@@ -421,11 +509,14 @@ export default class ReservationAdapter {
         );
     }
 
-    public async getBalance(account: Account): Promise<IBalanceData> {
+    public async getBalance(
+        account: Account,
+        options?: IReadOptions,
+    ): Promise<IBalanceData> {
         const networkId: NetworkId =
             ApiClientManager.getInstance().getCurrentNetworkId();
 
-        const balance: IBalanceData = await account.getBalance();
+        const balance: IBalanceData = await account.getNativeBalance(options);
 
         const reserved: bigint = this.getReservedAmount(
             account.getId(),
@@ -443,7 +534,7 @@ export default class ReservationAdapter {
     public getReservations(): ITransactionReservation[] {
         return this.reservationsManager.getByNetworkId(
             ApiClientManager.getInstance().getCurrentNetworkId(),
-        );
+        ).map(TransactionReservationFabric.copy);
     }
 
     public getOutgoingPendingTransactions(account: Account): Transaction[] {
@@ -590,7 +681,7 @@ export default class ReservationAdapter {
         return {
             deployId: reservation.details.deployId,
             subscribe: (callbacks: IDeployWatchCallbacks) =>
-                this.reservationsManager.subscribe(reservation.id, callbacks),
+                this.reservationsManager.subscribe(reservation.id, callbacks, reservation),
         };
     }
 
@@ -689,6 +780,10 @@ export default class ReservationAdapter {
                                     pendingAmount,
                                     details: transferDetails,
                                     gasCost,
+                                    expirationTime:
+                                        ReservationAdapter.getReservationExpirationTime(
+                                            networkId,
+                                        ),
                                 });
 
                             return this.reserveAndSubmit(
@@ -750,6 +845,10 @@ export default class ReservationAdapter {
                                     account,
                                     pendingAmount,
                                     term: deployDetails.term,
+                                    expirationTime:
+                                        ReservationAdapter.getReservationExpirationTime(
+                                            networkId,
+                                        ),
                                 });
 
                             return this.reserveAndSubmit(

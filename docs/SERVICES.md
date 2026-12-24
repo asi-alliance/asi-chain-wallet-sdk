@@ -73,7 +73,9 @@ delete(id: string): Promise<Wallet>              // drops it from memory, then d
 deletePersisted(wallet: Wallet): Promise<void>   // removes accounts, reservations, and signer from storage
 getBySignerId(signerId: string): Wallet | null
 deriveAccount(walletId, accountName, passwordProvider): Promise<IDerivedAccount>
-removeAccount(walletId, accountId): Promise<Account>
+hideAccount(walletId, accountId): Promise<Account>
+unhideAccount(walletId, accountId): Promise<Account>
+removeAccount(walletId, accountId): Promise<Account> // @deprecated, use hideAccount
 renameAccount(walletId, accountId, name): Promise<void>
 getAccount(walletId, accountId): Account          // delegates to Wallet.getAccount
 getPublicWalletsMetadata(): Promise<IWalletMetadata[]>
@@ -89,9 +91,11 @@ arrives through the `SecretsProvider` instead (see
 keyfiles and stored records identify a wallet by its `signerId`. Keyfile account
 import uses it to find the open wallet a set of accounts belongs to.
 
-`IWalletMetadata = { signerId, type, accounts: IAccountMetadata[] }` is the
-lightweight, non-secret listing used by UIs to render closed wallets. Its
-`accounts` are sorted by derivation index through
+`IWalletMetadata = { signerId, type, accounts, hiddenAccounts? }` is the
+lightweight, non-secret listing used by UIs to render closed wallets. `accounts`
+contains visible entries. The SDK supplies `hiddenAccounts` separately, and
+the property stays optional for callers that construct metadata themselves.
+Both lists are sorted by derivation index through
 `KeyDerivationService.compareIndexes`, the same rule `AccountManager` applies, so
 a closed wallet lists its accounts in the order they will appear once it is
 opened rather than in storage insertion order.
@@ -252,10 +256,13 @@ confirmation, a deploy verdict (`Rejected`, `Expired`, `Failed`) or expiry
 removes it and fires the matching callback. Any other poller failure (a polling
 error or the watch timeout) only stops the watcher and fires `onFailed` — the
 reservation and its expiration timer stay, so the deploy status being unknown
-keeps the funds locked until the reservation genuinely expires. The expiration
-timer is set through `setLongTimeout`, so an expiry further away than
-`MAX_TIMER_DELAY_MS` (about 24.8 days) does not fire early. Implements
-`IClosable` (see [ClosableDomain](DOMAINS.md#closabledomain-srcdomainsclosabledomainindexts)).
+keeps the funds locked until the reservation genuinely expires. On the `rust`
+profile the watch timeout is the reservation's remaining lifetime instead of
+the fixed `DEPLOY_STATUS_POLLING_TIMEOUT`, because a queued deploy can outlive
+the fixed timeout and still land. The expiration timer is set through
+`setLongTimeout`, so an expiry further away than `MAX_TIMER_DELAY_MS` (about
+24.8 days) does not fire early. Implements `IClosable` (see
+[ClosableDomain](DOMAINS.md#closabledomain-srcdomainsclosabledomainindexts)).
 
 It extends `ItemManager<ITransactionReservation>`, so the map, the filtered
 reads, and `clear` come from there instead of being reimplemented over a private
@@ -670,8 +677,10 @@ is sorted newest-first. `paginatePendingTransactions` serves the pending-only
 source and is a plain slice of that list.
 
 A pending row is not necessarily newer than every indexed one — a reservation
-lives up to `RESERVATION_EXPIRATION_TIME`, and the indexer keeps returning older
-history — so the requested page cannot be split between the two sources.
+lives up to its profile's reservation TTL (`RESERVATION_EXPIRATION_TIME` on
+`scala`, `DEPLOY_PENDING_EXPIRATION_TIME` on `rust`), and the indexer keeps
+returning older history — so the requested page cannot be split between the two
+sources.
 `createHistoryWindow` widens the indexer request instead: the executed offset is
 the caller's offset minus the pending count (floored at `0`) and the executed
 limit is the caller's limit plus the pending count, which guarantees the merged
@@ -709,6 +718,42 @@ the indexer has caught up resolves them.
 
 ## Persistence orchestration
 
+### Persisted storage backups
+
+```ts
+ExportPersistedStorageService.exportPersistedStorage(passwordProvider: SecretsProvider, options?: IStorageFabricOptions): Promise<IPersistedStorageDump>
+ImportPersistedStorageService.importPersistedStorage(source: unknown, passwordProvider: SecretsProvider, options?: IStorageFabricOptions): Promise<void>
+StorageBootstrap.clear(storageOptions?: IStorageFabricOptions): Promise<void>
+```
+
+These operations open the persisted storage driver directly and work without a
+booted `Client`. The browser uses IndexedDB. Node.js accepts `nodeStorageDir`
+through `IStorageFabricOptions`. An initialized Node storage instance stays
+bound to its directory for these operations.
+
+- Export returns an `asi-wallet-storage-dump` object (format version `1`). It
+  stores the SDK's data tables together under the backup password. Existing
+  wallet and reservation ciphertext remains encrypted inside the dump. The
+  envelope exposes the format version, creation time, storage schema version,
+  and any interrupted-migration marker. The encrypted content includes a copy
+  of the schema version and migration marker that import checks against the
+  envelope.
+- Import accepts parsed data or a JSON string. It checks the format and storage
+  versions, decrypts and validates the table records and their references, and
+  checks the destination for existing records before restoring data. A dump
+  with an interrupted migration or a newer schema is rejected. Export also
+  rejects invalid records in a compatible, clean schema. A legacy custom
+  network with a blank name is one example. Rename that network before export.
+- `StorageAccessGuard` coordinates export, import, and clear with SDK storage
+  writes through Web Locks where available and a process-local guard otherwise.
+  If restore fails after writing data, it rolls back the records written by that
+  restore. If it is interrupted, the marker blocks SDK startup. A subsequent
+  import clears the incomplete restore before applying the validated dump.
+- `StorageBootstrap.clear` explicitly deletes data from the SDK's tables and
+  removes the schema record, even when startup fails. It refuses to clear a store
+  with records in unrecognized tables. Await `client.close()` before clearing or
+  restoring, then create a fresh client to load the restored state.
+
 ### StorageBootstrap (`src/services/StorageBootstrap/index.ts`)
 
 The ordered startup of the whole storage layer. `Client.create` calls it instead
@@ -716,6 +761,7 @@ of `StorageManager.init` directly.
 
 ```ts
 StorageBootstrap.init(options?: IStorageBootstrapOptions): Promise<void>
+StorageBootstrap.clear(storageOptions?: IStorageFabricOptions): Promise<void>
 StorageBootstrap.close(): void
 
 interface IStorageBootstrapOptions {
@@ -727,7 +773,8 @@ interface IStorageBootstrapOptions {
 The order is the point:
 
 1. Open the schema metadata table on its own. It has to be readable before
-   anything else is touched.
+   anything else is touched. An unfinished import raises
+   `PersistedStorageImportInterruptedError`.
 2. `runner.assertCompatible()` — **before** any other table is created. A newer
    schema, a malformed migration chain, or an interrupted previous migration
    aborts here, while storage is still untouched.
@@ -1420,15 +1467,53 @@ waitFor(deployId, options?: IDeployWatchOptions): Promise<IDeployConfirmedResult
 
 ```ts
 interface IDeployWatchCallbacks {
+    onSnapshot?: (snapshot: IDeployMonitorSnapshot) => void; // Rust monitor
     onConfirmed?: (result: IDeployConfirmedResult) => void;
     onError?: (error: Error) => void;
     onStatus?: (status: IDeployStatusResult, deployId: string) => void;
     onVerdict?: (error: DeployVerdictError) => void;
 }
+
+interface IDeployWatchOptions {
+    startedAtMs?: number;
+    initialIntervalMs?: number;
+    intervalMs?: number; // @deprecated, use initialIntervalMs for adaptive polling
+    timeoutMs?: number;
+}
 ```
 
 `IDeployWatchHandle = { cancel(): void; done: Promise<IDeployConfirmedResult> }`.
-Defaults: 5s interval, 180s timeout. Re-entrancy is guarded so ticks never overlap.
+Standalone watches default to a 5-second fixed interval and a 180-second
+timeout. An explicit `intervalMs` keeps a fixed cadence. A positive, finite
+`initialIntervalMs` sets the delay before the second primary check and enables
+adaptive polling, taking precedence over `intervalMs`. `startedAtMs` supplies
+the operation's creation timestamp for the adaptive schedule. Rust reservation
+watches use adaptive polling by default, take their age from the reservation's
+original timestamp, and use its remaining lifetime for their timeout.
+
+| Deploy age | Adaptive validator interval | Adaptive observer interval |
+| --- | ---: | ---: |
+| Under 30 seconds | 5 s | 15 s |
+| 30 to under 60 seconds | 10 s | 30 s |
+| 60 to under 180 seconds | 15 s | 30 s |
+| 180 seconds and later | 30 s | 60 s |
+
+Rust watches check the validator and observer independently, with at most one
+outstanding request per source. A new validator `Finalized` or `Failed` hint
+prompts an observer check. If the validator is unavailable, the observer can
+take over at the faster cadence. A final observer check for adaptive or
+reservation watches respects active rate-limit pauses and the watch deadline.
+Scala uses only the observer and follows the primary cadence when adaptive
+polling is enabled.
+
+The Rust monitor is shared across active subscriptions for the same deploy ID,
+network ID, and connection revision. `onSnapshot` receives the current snapshot
+and subsequent changes, with `deployId`, `networkId`, `result`, `source`
+(`observer`, `validator`, or `null`), and an optional `blockHash`. Each handle
+has its own callbacks and deadline. Cancelling one ends that subscription with
+`DeployWatchCancelledError` and leaves peer watches running. The monitor stops
+when its last subscriber leaves or a terminal result settles the active watches.
+
 The timeout is a timer of its own (`setLongTimeout`), so it fires on time even
 while a status request is still outstanding, and a timeout above
 `MAX_TIMER_DELAY_MS` (about 24.8 days, or `Infinity`) does not fire early.
@@ -1458,6 +1543,24 @@ Every callback is called in isolation (`runProtected`, a failure goes to
 `console.error`), so a throwing or rejecting `onStatus`, `onVerdict`,
 `onConfirmed` or `onError` cannot leave the watch hanging: `done` always settles
 with the original result or error.
+
+### Rust node read rate limits
+
+`ReadRateLimiter` shares HTTP `429` pauses across Rust validator and observer
+requests by URL origin. Set `Client.create({ ..., readRateLimitKey })` with a
+`(url: URL) => string` grouping function when separate origins share one rate
+limit. The limiter uses a valid `Retry-After` header (seconds or an HTTP date)
+and applies increasing delays when the header is missing or invalid.
+
+Foreground reads return an error during an active pause. SDK background watches
+stagger their next requests and keep their existing deadlines. Consumers with
+their own loop can pass `{ background: true, schedule }` to `getBalance`,
+`getAvailableBalance`, or `exploreDeploy`, retaining the same schedule object for
+the life of the loop. `ApiRequestError` from an exploratory deploy and
+`BalanceUnavailableError` from a balance read can carry `retryAtMs` for the
+shared pause and `resumeAtMs` for the caller's next attempt. A Rust deploy
+submission that hits `429` also updates the pause for later reads. Submissions
+are sent immediately and any retry is the caller's responsibility.
 
 ### GraphqlParser (`src/services/GraphqlParser/`)
 
@@ -1498,7 +1601,7 @@ direction. `queryOptions.ts` defines `Pagination` (`{ offset?, limit? }`),
 
 Amounts (`amount_asi`, gas) are display strings in ASI and are passed on as the
 indexer returns them, without rounding: a string must be a decimal
-(`DECIMAL_REGEX`) and is kept verbatim, including trailing zeros (the TestNet
+(`DECIMAL_REGEX`) and is kept verbatim, including trailing zeros (the Testnet
 indexer returns 77 fractional digits); a JSON number, which the DevNet indexer
 still returns, is turned into a string only when it is finite and within
 `Number.MAX_SAFE_INTEGER` (`TODO`: accept strings only once that indexer

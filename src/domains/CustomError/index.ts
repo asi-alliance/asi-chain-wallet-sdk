@@ -12,11 +12,16 @@ import {
 export enum CustomErrorCode {
     WALLET_LOCKED = "WALLET_LOCKED",
     NETWORK_BUSY = "NETWORK_BUSY",
+    STORAGE_BUSY = "STORAGE_BUSY",
     STORAGE_VERSION_DOWNGRADE = "STORAGE_VERSION_DOWNGRADE",
     STORAGE_MIGRATION_FAILED = "STORAGE_MIGRATION_FAILED",
     STORAGE_MIGRATION_INTERRUPTED = "STORAGE_MIGRATION_INTERRUPTED",
     STORAGE_MIGRATION_ROLLBACK_FAILED = "STORAGE_MIGRATION_ROLLBACK_FAILED",
     STORAGE_MIGRATION_CHAIN_INVALID = "STORAGE_MIGRATION_CHAIN_INVALID",
+    PERSISTED_STORAGE_EXPORT_FAILED = "PERSISTED_STORAGE_EXPORT_FAILED",
+    PERSISTED_STORAGE_IMPORT_REJECTED = "PERSISTED_STORAGE_IMPORT_REJECTED",
+    PERSISTED_STORAGE_IMPORT_FAILED = "PERSISTED_STORAGE_IMPORT_FAILED",
+    PERSISTED_STORAGE_IMPORT_INTERRUPTED = "PERSISTED_STORAGE_IMPORT_INTERRUPTED",
     BALANCE_UNAVAILABLE = "BALANCE_UNAVAILABLE",
     DUPLICATE_WALLET = "DUPLICATE_WALLET",
     DUPLICATE_ACCOUNT = "DUPLICATE_ACCOUNT",
@@ -50,13 +55,19 @@ export enum CustomErrorCode {
     LAST_ACCOUNT_REMOVAL = "LAST_ACCOUNT_REMOVAL",
     UNKNOWN_ACCOUNT = "UNKNOWN_ACCOUNT",
     ACCOUNT_BUSY = "ACCOUNT_BUSY",
+    ACCOUNT_HIDE_REJECTED = "ACCOUNT_HIDE_REJECTED",
+    HIDDEN_ACCOUNT_UPDATE = "HIDDEN_ACCOUNT_UPDATE",
 }
 
 export enum WalletAction {
     OPEN = "OPEN",
+    // TODO(next-major): Remove DERIVE_ACCOUNT, use SAVE_ACCOUNTS for derivation and simplify the guard key.
+    /** @deprecated Use {@link WalletAction.SAVE_ACCOUNTS} instead. */
     DERIVE_ACCOUNT = "DERIVE_ACCOUNT",
     SAVE_ACCOUNTS = "SAVE_ACCOUNTS",
     SUBMIT_DEPLOY = "SUBMIT_DEPLOY",
+    EXPORT_KEYFILE = "EXPORT_KEYFILE",
+    UPDATE_WALLET = "UPDATE_WALLET",
 }
 
 export enum ReservationAction {
@@ -80,6 +91,21 @@ export enum StorageMigrationInterruptionReason {
     MIGRATION_NOT_FOUND = "MIGRATION_NOT_FOUND",
 }
 
+export enum AccountHideRejectionReason {
+    LAST_VISIBLE_ACCOUNT = "LAST_VISIBLE_ACCOUNT",
+    ROOT_ACCOUNT = "ROOT_ACCOUNT",
+}
+
+export enum PersistedStorageImportRejection {
+    INVALID_FORMAT = "INVALID_FORMAT",
+    UNKNOWN_ENVELOPE = "UNKNOWN_ENVELOPE",
+    INVALID_PASSWORD = "INVALID_PASSWORD",
+    NEWER_SCHEMA = "NEWER_SCHEMA",
+    INTERRUPTED_MIGRATION = "INTERRUPTED_MIGRATION",
+    UNKNOWN_TABLE = "UNKNOWN_TABLE",
+    STORAGE_NOT_EMPTY = "STORAGE_NOT_EMPTY",
+}
+
 export enum UnknownErrorReason {
     STORAGE = "browser storage did not report a reason",
     STORAGE_MIGRATION = "the storage migration did not report a reason",
@@ -98,6 +124,7 @@ export enum CorruptedDataSource {
 
 export enum StorageOperation {
     OPEN_DATABASE = "open the database",
+    CLEAR_DATABASE = "clear the database",
     CREATE_TABLE = "create the table",
     DROP_TABLE = "drop the table",
     RUN_TRANSACTION = "run a transaction on the table",
@@ -222,7 +249,14 @@ export class StorageOperationError extends CustomError {
     }
 }
 
+interface RetryTiming {
+    retryAtMs?: number;
+    resumeAtMs?: number;
+}
+
 export class ApiRequestError extends CustomError {
+    public readonly retryAtMs?: number;
+    public readonly resumeAtMs?: number;
     public readonly source: ApiSource;
     public readonly operation: string;
     public readonly reason: string;
@@ -233,6 +267,7 @@ export class ApiRequestError extends CustomError {
         reason: string,
         code: CustomErrorCode = CustomErrorCode.API_REQUEST_FAILED,
         status: number = 502,
+        timing?: RetryTiming,
     ) {
         super(
             code,
@@ -240,6 +275,8 @@ export class ApiRequestError extends CustomError {
             status,
         );
 
+        this.retryAtMs = timing?.retryAtMs;
+        this.resumeAtMs = timing?.resumeAtMs;
         this.source = source;
         this.operation = operation;
         this.reason = reason;
@@ -558,6 +595,35 @@ export class AccountBusyError extends CustomError {
     }
 }
 
+export class AccountHideRejectedError extends CustomError {
+    public readonly walletId: string;
+    public readonly accountId: string;
+    public readonly reason: AccountHideRejectionReason;
+
+    constructor(
+        walletId: string,
+        accountId: string,
+        reason: AccountHideRejectionReason,
+        message: string = `Account ${accountId} of the wallet ${walletId} cannot be hidden (${reason})`,
+    ) {
+        super(CustomErrorCode.ACCOUNT_HIDE_REJECTED, message, 409);
+
+        this.walletId = walletId;
+        this.accountId = accountId;
+        this.reason = reason;
+    }
+}
+
+export class HiddenAccountUpdateError extends CustomError {
+    constructor(public readonly accountId: string) {
+        super(
+            CustomErrorCode.HIDDEN_ACCOUNT_UPDATE,
+            `Hidden account ${accountId} cannot be updated`,
+            409,
+        );
+    }
+}
+
 export class UnknownAccountError extends CustomError {
     public readonly walletId: string;
     public readonly accountId: string;
@@ -608,6 +674,14 @@ export class NetworkBusyError extends CustomError {
         super(CustomErrorCode.NETWORK_BUSY, message, 409);
 
         this.networkId = networkId;
+    }
+}
+
+export class StorageBusyError extends CustomError {
+    constructor(
+        message: string = "Persisted storage is busy: a storage export, import or clear cannot run together with storage writes. Try again when the running operation finishes",
+    ) {
+        super(CustomErrorCode.STORAGE_BUSY, message, 409);
     }
 }
 
@@ -725,11 +799,94 @@ export class StorageMigrationRollbackError extends StorageSchemaError {
     }
 }
 
+export class PersistedStorageExportError extends StorageSchemaError {
+    public readonly reason: string;
+    public readonly exportError: unknown;
+
+    constructor(
+        reason: string,
+        exportError: unknown,
+        message: string = `Persisted storage could not be exported: ${reason}. Storage was only read and is left untouched`,
+    ) {
+        super(
+            CustomErrorCode.PERSISTED_STORAGE_EXPORT_FAILED,
+            message,
+            500,
+            true,
+        );
+
+        this.reason = reason;
+        this.exportError = exportError;
+    }
+}
+
+export class PersistedStorageImportRejectedError extends StorageSchemaError {
+    public readonly rejection: PersistedStorageImportRejection;
+    public readonly reason: string;
+
+    constructor(
+        rejection: PersistedStorageImportRejection,
+        reason: string,
+        message: string = `Persisted storage dump was rejected (${rejection}): ${reason}. Storage was left untouched`,
+    ) {
+        super(
+            CustomErrorCode.PERSISTED_STORAGE_IMPORT_REJECTED,
+            message,
+            422,
+            true,
+        );
+
+        this.rejection = rejection;
+        this.reason = reason;
+    }
+}
+
+export class PersistedStorageImportError extends StorageSchemaError {
+    public readonly reason: string;
+    public readonly importError: unknown;
+    public readonly rollbackFailures: string[];
+
+    constructor(
+        reason: string,
+        importError: unknown,
+        rollbackFailures: string[],
+        message: string = rollbackFailures.length
+            ? `Persisted storage dump could not be imported (${reason}) and its rollback did not complete (${rollbackFailures.join("; ")}). Storage holds part of the dump`
+            : `Persisted storage dump could not be imported: ${reason}. Storage holds none of the dump records`,
+    ) {
+        super(
+            CustomErrorCode.PERSISTED_STORAGE_IMPORT_FAILED,
+            message,
+            500,
+            !rollbackFailures.length,
+        );
+
+        this.reason = reason;
+        this.importError = importError;
+        this.rollbackFailures = rollbackFailures;
+    }
+}
+
+export class PersistedStorageImportInterruptedError extends StorageSchemaError {
+    constructor(
+        message: string = "A persisted storage import did not finish, so the storage holds part of a dump. Import the dump again or clear the storage",
+    ) {
+        super(
+            CustomErrorCode.PERSISTED_STORAGE_IMPORT_INTERRUPTED,
+            message,
+            409,
+            false,
+        );
+    }
+}
+
 export class BalanceUnavailableError extends CustomError {
+    public readonly retryAtMs?: number;
+    public readonly resumeAtMs?: number;
     public readonly address: Address;
     public readonly reason: string;
 
-    constructor(address: Address, reason: string) {
+    constructor(address: Address, reason: string, timing?: RetryTiming) {
         super(
             CustomErrorCode.BALANCE_UNAVAILABLE,
             `Balance of ${address} could not be read: ${reason}`,
@@ -738,5 +895,7 @@ export class BalanceUnavailableError extends CustomError {
 
         this.address = address;
         this.reason = reason;
+        this.retryAtMs = timing?.retryAtMs;
+        this.resumeAtMs = timing?.resumeAtMs;
     }
 }

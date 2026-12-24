@@ -169,8 +169,8 @@ export default class BrowserStorage implements ITableService<ITableRecord> {
     ): Promise<void> {
         const recordWithTimestamp = {
             ...record,
-            createdAt: record.createdAt || Date.now(),
-            updatedAt: Date.now(),
+            createdAt: record.createdAt ?? Date.now(),
+            updatedAt: record.updatedAt ?? Date.now(),
         };
 
         await this.executeTransaction(tableName, "readwrite", (store) => {
@@ -184,8 +184,8 @@ export default class BrowserStorage implements ITableService<ITableRecord> {
     ): Promise<void> {
         const recordsWithTimestamps = records.map((record) => ({
             ...record,
-            createdAt: record.createdAt || Date.now(),
-            updatedAt: Date.now(),
+            createdAt: record.createdAt ?? Date.now(),
+            updatedAt: record.updatedAt ?? Date.now(),
         }));
 
         await this.executeTransaction(tableName, "readwrite", (store) => {

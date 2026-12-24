@@ -1,3 +1,4 @@
+import { ReadRateLimitError } from "@services/ReadRateLimiter";
 import { DEFAULT_PHLO_PRICE } from "@config/index";
 import type NodeApiAdapter from "@domains/NodeApiAdapter";
 import { isPhloPrice, isRecord, isUint256 } from "@utils/guards";
@@ -37,7 +38,8 @@ export default class NetworkSession {
 
         try {
             status = await this.api.getValidatorApiStatus();
-        } catch {
+        } catch (error) {
+            if (error instanceof ReadRateLimitError) throw error;
             return false;
         }
 
