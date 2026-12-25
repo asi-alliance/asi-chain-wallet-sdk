@@ -13,9 +13,14 @@ import {
     NetworkName,
     TNetworksConfig,
 } from "@domains/Network";
-import { IStorageFabricOptions } from "@fabrics/storage";
+import {
+    IStorageFabricOptions,
+    storageAccessFabric,
+    storageFabric,
+} from "@fabrics/storage";
 import StorageManager from "@services/StorageManager";
 import StorageBootstrap from "@services/StorageBootstrap";
+import StorageAccessGuard from "@services/StorageAccessGuard";
 import NetworkManager from "@services/NetworkManager";
 import ApiClientManager from "@domains/ApiClientManager";
 import ApiServiceRegistry from "@domains/ApiServiceRegistry";
@@ -245,21 +250,6 @@ export default class Client extends ClosableDomain {
         }
     }
 
-    public static async create(options: ICreateClientOptions): Promise<Client> {
-        while (Client.closingRuntime) {
-            await Client.closingRuntime;
-        }
-
-        Client.runtimeUsers++;
-        try {
-            return await Client.createWithStorage(options);
-        } catch (error) {
-            Client.releaseRuntime();
-            throw error;
-        }
-    }
-
-    @SharedStorageAccess
     private static async createWithStorage({
         networksConfig,
         defaultNetwork,
@@ -284,6 +274,25 @@ export default class Client extends ClosableDomain {
             flags,
             security,
         });
+    }
+
+    public static async create(options: ICreateClientOptions): Promise<Client> {
+        while (Client.closingRuntime) {
+            await Client.closingRuntime;
+        }
+
+        Client.runtimeUsers++;
+        try {
+            const storage = storageFabric(options.storageOptions);
+
+            return await StorageAccessGuard.runShared(
+                () => Client.createWithStorage(options),
+                storageAccessFabric(storage),
+            );
+        } catch (error) {
+            Client.releaseRuntime();
+            throw error;
+        }
     }
 
     private shouldHoldSession(): boolean {

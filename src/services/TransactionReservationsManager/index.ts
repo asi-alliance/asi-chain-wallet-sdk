@@ -49,6 +49,7 @@ interface ReservationObservation {
     status?: IDeployStatusResult;
     confirmed?: IDeployConfirmedResult;
     error?: Error;
+    verdictRelease?: "pending" | "releasing" | "complete";
 }
 
 type TBackgroundReleaseRunner = (release: () => Promise<void>) => Promise<void>;
@@ -247,12 +248,26 @@ export default class TransactionReservationsManager
         const operation = target && this.observations.get(target);
         if (!operation) return () => {};
 
-        const { subscribers, snapshot, status, confirmed, error, deployId } = operation;
-        const terminal = confirmed || error;
+        const {
+            subscribers,
+            snapshot,
+            status,
+            confirmed,
+            error,
+            deployId,
+            verdictRelease,
+        } = operation;
+        const terminalError =
+            !verdictRelease || verdictRelease === "complete" ? error : undefined;
+        const terminal = confirmed || terminalError;
         const attached = current && this.observations.get(current) === operation;
-        if (!attached && !terminal) return () => {};
+
+        if (!attached && !terminal && verdictRelease !== "releasing") {
+            return () => {};
+        }
+
         const subscription = { callbacks };
-        if (attached && !terminal) subscribers.add(subscription);
+        if (!terminal) subscribers.add(subscription);
         const replay = (callback: () => void): void => {
             if (this.active && (terminal || subscribers.has(subscription))) {
                 TransactionReservationsManager.runCallback(callback);
@@ -264,9 +279,15 @@ export default class TransactionReservationsManager
         if (error instanceof DeployVerdictError) {
             replay(() => callbacks.onVerdict?.(TransactionReservationsManager.copyVerdict(error)));
         }
-        if (error) replay(() => callbacks.onError?.(error instanceof DeployVerdictError
-            ? TransactionReservationsManager.copyVerdict(error)
-            : error));
+        if (terminalError) {
+            replay(() =>
+                callbacks.onError?.(
+                    terminalError instanceof DeployVerdictError
+                        ? TransactionReservationsManager.copyVerdict(terminalError)
+                        : terminalError,
+                ),
+            );
+        }
 
         return () => { subscribers.delete(subscription); };
     }
@@ -448,14 +469,11 @@ export default class TransactionReservationsManager
     ): void {
         if (result instanceof DeployVerdictError) {
             observed.error = TransactionReservationsManager.copyVerdict(result);
+            observed.verdictRelease = "pending";
             this.notify(observed, (callbacks) =>
                 callbacks.onVerdict?.(TransactionReservationsManager.copyVerdict(result)),
             );
             this.handleReleased(reservation, TransactionReservationsManager.copyVerdict(result));
-            this.notify(observed, (callbacks) =>
-                callbacks.onError?.(TransactionReservationsManager.copyVerdict(result)),
-            );
-            observed.subscribers.clear();
         } else {
             if (!observed.confirmed) {
                 observed.confirmed = { ...result };
@@ -573,6 +591,20 @@ export default class TransactionReservationsManager
         }
     }
 
+    private publishReleasedVerdict(observed: ReservationObservation): void {
+        const { error } = observed;
+
+        if (!(error instanceof DeployVerdictError)) {
+            return;
+        }
+
+        observed.verdictRelease = "complete";
+        this.notify(observed, (callbacks) =>
+            callbacks.onError?.(TransactionReservationsManager.copyVerdict(error)),
+        );
+        observed.subscribers.clear();
+    }
+
     private release(
         reservation: ITransactionReservation,
         notifyReleased: () => void,
@@ -584,6 +616,8 @@ export default class TransactionReservationsManager
         }
 
         this.pendingReleases.add(reservation);
+        const observed = this.observations.get(reservation);
+        let released = false;
         let deferredByUpdate = false;
 
         TransactionReservationsManager.runCallback(async () => {
@@ -600,17 +634,25 @@ export default class TransactionReservationsManager
                         return;
                     }
 
-                    if (stopWatch) {
+                    if (observed?.verdictRelease === "pending") {
+                        observed.verdictRelease = "releasing";
+                        this.cancelWatch(id);
+                    } else if (stopWatch) {
                         this.stopWatch(id);
                     }
 
                     this.clearExpiration(id);
-                    this.items.delete(id);
+                    released = this.items.delete(id);
 
                     await notifyReleased();
                 });
             } finally {
                 this.pendingReleases.delete(reservation);
+
+                if (released && observed?.verdictRelease === "releasing") {
+                    this.publishReleasedVerdict(observed);
+                }
+
                 if (deferredByUpdate && this.active && this.get(id) === reservation &&
                     !this.isExclusiveReservation(id)) {
                     this.release(reservation, notifyReleased, stopWatch);
