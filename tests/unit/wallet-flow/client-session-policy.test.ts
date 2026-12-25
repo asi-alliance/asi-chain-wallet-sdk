@@ -5,7 +5,10 @@ import { setImmediate } from "node:timers/promises";
 import { RequirePassword } from "@config/index";
 import Account from "@domains/Account";
 import Client from "@domains/Client";
-import { WalletOperationCancelledError } from "@domains/CustomError";
+import {
+    UnknownAccountError,
+    WalletOperationCancelledError,
+} from "@domains/CustomError";
 import Wallet from "@domains/Wallet";
 import { NodeApiProfile } from "@domains/NodeApiProfile";
 import { NetworkName, TNetworksConfig } from "@domains/Network";
@@ -482,6 +485,77 @@ test("unhide accepts the correct cache record left by a failed hide cache deleti
     assert.equal(save.mock.callCount(), 0);
     assert.equal(update.mock.callCount(), 0);
 });
+
+for (const hidden of [true, false]) {
+    const operation = hidden ? "hideAccount" : "unhideAccount";
+
+    test(`repeating ${operation} repairs the cache without rewriting visibility`, async (t) => {
+        const client: Client = await createClient(0, undefined, true);
+        t.after(async () => {
+            await client.clearPersistence();
+            await client.close();
+        });
+
+        const wallet: Wallet = await client.createHDWallet(
+            { mnemonic: client.generateMnemonic(), accountName: "Main" },
+            PASSWORD,
+        );
+        const walletId: string = wallet.getId();
+        const { account, accountId } = await client.deriveAccount(
+            walletId,
+            "Second",
+            PASSWORD,
+        );
+
+        if (!hidden) {
+            await assert.rejects(
+                client.unhideAccount(walletId, accountId),
+                UnknownAccountError,
+            );
+            await client.hideAccount(walletId, accountId);
+        }
+
+        const update = t.mock.method(StorageManager, "updateAccount");
+        t.mock.method(
+            InsensitiveCacheStorageRepository.getInstance(),
+            hidden ? "deleteRecord" : "saveRecord",
+            async () => {
+                throw new Error("Cache update rejected");
+            },
+            { times: 1 },
+        );
+
+        const updated: Account = await client[operation](walletId, accountId);
+        const staleRecord = await InsensitiveCacheStorageManager.get(accountId);
+
+        assert.equal(updated, account);
+        assert.equal(account.isHidden(), hidden);
+        assert.equal(
+            (await StorageManager.getAccount(accountId)).hidden,
+            hidden,
+        );
+        assert.equal(staleRecord !== null, hidden);
+
+        const retried: Account = await client[operation](walletId, accountId);
+        const recoveredRecord =
+            await InsensitiveCacheStorageManager.get(accountId);
+
+        assert.equal(retried, account);
+        assert.equal(recoveredRecord === null, hidden);
+        if (recoveredRecord) {
+            const expected = InsensitiveCacheStorageSerializer.serialize(account);
+
+            assert.equal(recoveredRecord.address, expected.address);
+            assert.equal(recoveredRecord.publicKey, expected.publicKey);
+        }
+
+        assert.equal(update.mock.callCount(), 1);
+        assert.deepEqual(update.mock.calls[0].arguments, [
+            accountId,
+            { hidden },
+        ]);
+    });
+}
 
 test("reading the insensitive cache excludes removed accounts even when cache deletion fails again", async (t) => {
     const client: Client = await createClient(0, undefined, true);

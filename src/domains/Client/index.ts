@@ -808,15 +808,22 @@ export default class Client extends ClosableDomain {
         hidden: boolean,
     ): Promise<Account> {
         const wallet: Wallet = this.getOpenWallet(walletId);
+        const allowAlreadyPersisted: boolean =
+            this.flags?.withInsensitiveCacheStorage ?? false;
 
         const account: Account = await this.lifecycleGuard.runAccountsUpdate(
             wallet.getSigner().getId(),
             async (isCurrent) => {
                 const updatedAccount: Account = hidden
-                    ? await this.walletManager.hideAccount(walletId, accountId)
+                    ? await this.walletManager.hideAccount(
+                          walletId,
+                          accountId,
+                          allowAlreadyPersisted,
+                      )
                     : await this.walletManager.unhideAccount(
                           walletId,
                           accountId,
+                          allowAlreadyPersisted,
                       );
 
                 if (isCurrent()) {
