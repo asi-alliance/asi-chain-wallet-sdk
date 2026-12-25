@@ -315,11 +315,7 @@ test("a throwing verdict subscriber does not block the other subscriber or the r
     const networkId: NetworkId = client.getNetworks()[0].id;
     const events: string[] = [];
 
-    let markReleased!: () => void;
-
-    const released: Promise<void> = new Promise<void>((resolve) => {
-        markReleased = resolve;
-    });
+    const { promise: reported, resolve: markReported } = createTestSignal();
 
     fakeNode.setFinalizationStatus({ state: DeployStatus.REJECTED });
 
@@ -330,7 +326,6 @@ test("a throwing verdict subscriber does not block the other subscriber or the r
                 verdict: DeployVerdictError,
             ) => {
                 events.push(`onReleased:${verdict.state}`);
-                markReleased();
             },
             onFailed: (_reservation: ITransactionReservation, error: Error) => {
                 events.push(`onFailed:${error.constructor.name}`);
@@ -357,10 +352,11 @@ test("a throwing verdict subscriber does not block the other subscriber or the r
         },
         onError: (error: Error) => {
             events.push(`second:onError:${error.constructor.name}`);
+            markReported();
         },
     });
 
-    await released;
+    await reported;
 
     console.log("    Events:", events);
     console.log("    Tracked after verdict:", manager.getAll().length);
@@ -378,18 +374,14 @@ test("a throwing verdict subscriber does not block the other subscriber or the r
     await client.close();
 });
 
-test("onReleased reports a verdict release after the reservation leaves the storage", async () => {
-    console.log("\n=== ON RELEASED WAITS FOR THE STORAGE ===");
+test("onReleased and onError wait for the reservation to leave storage", async () => {
+    console.log("\n=== VERDICT NOTIFICATIONS WAIT FOR THE STORAGE ===");
 
     const client: Client = await createClient();
     const networkId: NetworkId = client.getNetworks()[0].id;
     const events: string[] = [];
 
-    let markReleased!: () => void;
-
-    const released: Promise<void> = new Promise<void>((resolve) => {
-        markReleased = resolve;
-    });
+    const { promise: reported, resolve: markReported } = createTestSignal();
 
     const deletion: IHeldStep = holdReservationDelete(events);
 
@@ -403,7 +395,12 @@ test("onReleased reports a verdict release after the reservation leaves the stor
                 verdict: DeployVerdictError,
             ) => {
                 events.push(`onReleased:${verdict.state}`);
-                markReleased();
+            },
+            watchCallbacks: {
+                onError: (error: Error) => {
+                    events.push(`onError:${error.constructor.name}`);
+                    markReported();
+                },
             },
             watchOptions: { intervalMs: WATCH_INTERVAL_MS },
         },
@@ -416,7 +413,7 @@ test("onReleased reports a verdict release after the reservation leaves the stor
 
     deletion.release();
 
-    await released;
+    await reported;
 
     console.log("    Events while deleting:", eventsWhileDeleting);
     console.log("    Events:", events);
@@ -426,6 +423,7 @@ test("onReleased reports a verdict release after the reservation leaves the stor
         "delete:started",
         "delete:finished",
         `onReleased:${DeployStatus.REJECTED}`,
+        "onError:DeployVerdictError",
     ]);
 
     adapter.dispose();
@@ -447,23 +445,22 @@ test("background release waits for exclusive storage access", async (t) => {
 
     await transfer.reached;
 
-    let markVerdict!: () => void;
-    const verdict: Promise<void> = new Promise((resolve) => {
-        markVerdict = resolve;
-    });
-
-    let markReleased!: () => void;
-    const released: Promise<void> = new Promise((resolve) => {
-        markReleased = resolve;
-    });
+    const { promise: verdict, resolve: markVerdict } = createTestSignal();
+    const { promise: reported, resolve: markReported } = createTestSignal();
+    const errors: Error[] = [];
 
     fakeNode.setFinalizationStatus({ state: DeployStatus.REJECTED });
 
     const adapter: ReservationAdapter = new ReservationAdapter(
         [createReservation(VERDICT_RESERVATION_ID, networkId)],
         {
-            watchCallbacks: { onVerdict: markVerdict },
-            onReleased: markReleased,
+            watchCallbacks: {
+                onVerdict: markVerdict,
+                onError: (error: Error) => {
+                    errors.push(error);
+                    markReported();
+                },
+            },
             watchOptions: { intervalMs: WATCH_INTERVAL_MS },
         },
     );
@@ -473,13 +470,16 @@ test("background release waits for exclusive storage access", async (t) => {
 
         assert.equal(adapter.getReservations().length, 1);
         assert.equal(deletion.mock.callCount(), 0);
+        assert.equal(errors.length, 0);
 
         transfer.release();
         await transferring;
-        await released;
+        await reported;
 
         assert.equal(adapter.getReservations().length, 0);
         assert.equal(deletion.mock.callCount(), 1);
+        assert.equal(errors.length, 1);
+        assert.ok(errors[0] instanceof DeployVerdictError);
     } finally {
         transfer.release();
         await transferring;
