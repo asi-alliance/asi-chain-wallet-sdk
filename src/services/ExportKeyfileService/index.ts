@@ -34,8 +34,8 @@ export interface IWalletKeyfile extends IKeyfileEnvelope, IKeyfileWallet {}
 
 const JSON_REPLACER: Parameters<typeof JSON.stringify>[1] = null;
 const JSON_INDENT: Parameters<typeof JSON.stringify>[2] = 2;
-const CSV_FORMULA_PREFIXES = /^[=+\-@\t\r]/;
-const CSV_TEXT_GUARD: string = "'";
+const CSV_FORMULA_PREFIX_REGEX: RegExp = /^[=+\-@\t\r]/;
+const CSV_TEXT_PREFIX: string = "'";
 
 export default class ExportKeyfileService {
     public static toJSON(data: unknown): string {
@@ -97,8 +97,8 @@ export default class ExportKeyfileService {
     }
 
     private static escapeCsvValue(value: string): string {
-        const safeValue: string = CSV_FORMULA_PREFIXES.test(value)
-            ? `${CSV_TEXT_GUARD}${value}`
+        const safeValue: string = CSV_FORMULA_PREFIX_REGEX.test(value)
+            ? `${CSV_TEXT_PREFIX}${value}`
             : value;
 
         return `"${safeValue.replace(/"/g, '""')}"`;
