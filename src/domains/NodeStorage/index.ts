@@ -3,21 +3,25 @@ import { resolve } from "path";
 import { ITableRecord, ITableService } from "@domains/TableService";
 import { createMissingTableError } from "@utils/decorators";
 import { DEFAULT_NODE_STORAGE_DIR } from "@config/index";
-import KeyedReadWriteLock from "@services/KeyedReadWriteLock";
+import DirectoryReadWriteLock from "@services/DirectoryReadWriteLock";
+import type { IStorageAccessScope } from "@services/StorageAccessGuard";
 
 const TABLES_FOLDER_KEY: string = "__tables__";
 const TABLES_KEY_PREFIX: string = "table";
 
-export default class NodeStorage implements ITableService<ITableRecord> {
+export default class NodeStorage
+    implements ITableService<ITableRecord>, IStorageAccessScope
+{
     private static instance: NodeStorage | null = null;
 
     private readonly storageDir: string;
-    private readonly tablesLock: KeyedReadWriteLock = new KeyedReadWriteLock();
+    private readonly directoryLock: DirectoryReadWriteLock;
     private storageInterface: LocalStorage | null = null;
     private pendingInit: Promise<LocalStorage> | null = null;
 
     public constructor(storageDir: string = DEFAULT_NODE_STORAGE_DIR) {
         this.storageDir = resolve(storageDir);
+        this.directoryLock = new DirectoryReadWriteLock(this.storageDir);
     }
 
     public static getInstance(storageDir?: string): NodeStorage {
@@ -28,24 +32,50 @@ export default class NodeStorage implements ITableService<ITableRecord> {
         return NodeStorage.instance;
     }
 
-    public async init(): Promise<void> {
-        await this.getStorageInterface();
+    public getAccessScopeKey(): string {
+        return this.storageDir;
     }
 
     public usesDirectory(storageDir: string): boolean {
         return this.storageDir === resolve(storageDir);
     }
 
-    private getStorageInterface(): Promise<LocalStorage> {
-        if (this.storageInterface) {
-            return Promise.resolve(this.storageInterface);
+    public runSharedAccess<T>(
+        operation: () => Promise<T>,
+        wait: boolean = false,
+    ): Promise<T> {
+        return this.directoryLock.runShared(operation, wait);
+    }
+
+    public runExclusiveAccess<T>(
+        operation: () => Promise<T>,
+        wait: boolean = false,
+    ): Promise<T> {
+        return this.directoryLock.runExclusive(operation, wait);
+    }
+
+    private async initialize(): Promise<LocalStorage> {
+        const storageInterface: LocalStorage = storage.create({
+            dir: this.storageDir,
+            writeQueue: false,
+            expiredInterval: 0,
+        });
+
+        await storageInterface.init();
+
+        return storageInterface;
+    }
+
+    private finishInitialization(
+        pendingInit: Promise<LocalStorage>,
+        storageInterface?: LocalStorage,
+    ): void {
+        if (this.pendingInit !== pendingInit) {
+            return;
         }
 
-        if (this.pendingInit) {
-            return this.pendingInit;
-        }
-
-        return this.startInitialization();
+        this.storageInterface = storageInterface ?? null;
+        this.pendingInit = null;
     }
 
     private startInitialization(): Promise<LocalStorage> {
@@ -66,27 +96,25 @@ export default class NodeStorage implements ITableService<ITableRecord> {
         return pendingInit;
     }
 
-    private finishInitialization(
-        pendingInit: Promise<LocalStorage>,
-        storageInterface?: LocalStorage,
-    ): void {
-        if (this.pendingInit !== pendingInit) {
-            return;
+    private getStorageInterface(): Promise<LocalStorage> {
+        if (this.storageInterface) {
+            return Promise.resolve(this.storageInterface);
         }
 
-        this.storageInterface = storageInterface ?? null;
-        this.pendingInit = null;
+        if (this.pendingInit) {
+            return this.pendingInit;
+        }
+
+        return this.startInitialization();
     }
 
-    private async initialize(): Promise<LocalStorage> {
-        const storageInterface: LocalStorage = storage.create({
-            dir: this.storageDir,
-            writeQueue: false,
-        });
-
-        await storageInterface.init();
-
-        return storageInterface;
+    public async init(): Promise<void> {
+        await this.runSharedAccess(
+            async () => {
+                await this.getStorageInterface();
+            },
+            true,
+        );
     }
 
     private getTableKey(tableName: string): string {
@@ -137,7 +165,7 @@ export default class NodeStorage implements ITableService<ITableRecord> {
         tableName: string,
         read: (table: Record<string, ITableRecord>) => T,
     ): Promise<T> {
-        return this.tablesLock.runShared(
+        return this.directoryLock.runKeyedShared(
             this.getTableKey(tableName),
             async () => read(await this.getTable(tableName)),
         );
@@ -149,7 +177,7 @@ export default class NodeStorage implements ITableService<ITableRecord> {
             table: Record<string, ITableRecord>,
         ) => Record<string, ITableRecord>,
     ): Promise<void> {
-        return this.tablesLock.runExclusive(
+        return this.directoryLock.runKeyedExclusive(
             this.getTableKey(tableName),
             async () => {
                 const table: Record<string, ITableRecord> =
@@ -163,16 +191,19 @@ export default class NodeStorage implements ITableService<ITableRecord> {
     private modifyTableNames(
         modify: (tableNames: string[]) => string[],
     ): Promise<void> {
-        return this.tablesLock.runExclusive(TABLES_FOLDER_KEY, async () => {
-            const storageInterface: LocalStorage =
-                await this.getStorageInterface();
-            const tableNames: string[] = await this.readTableNames();
+        return this.directoryLock.runKeyedExclusive(
+            TABLES_FOLDER_KEY,
+            async () => {
+                const storageInterface: LocalStorage =
+                    await this.getStorageInterface();
+                const tableNames: string[] = await this.readTableNames();
 
-            await storageInterface.setItem(
-                TABLES_FOLDER_KEY,
-                modify(tableNames),
-            );
-        });
+                await storageInterface.setItem(
+                    TABLES_FOLDER_KEY,
+                    modify(tableNames),
+                );
+            },
+        );
     }
 
     private async addTable(tableName: string): Promise<void> {
@@ -188,8 +219,9 @@ export default class NodeStorage implements ITableService<ITableRecord> {
     }
 
     async createTable(tableName: string, _keyPath: string): Promise<void> {
-        await this.tablesLock.runExclusive(this.getTableKey(tableName), () =>
-            this.addTable(tableName),
+        await this.directoryLock.runKeyedExclusive(
+            this.getTableKey(tableName),
+            () => this.addTable(tableName),
         );
     }
 
@@ -286,8 +318,14 @@ export default class NodeStorage implements ITableService<ITableRecord> {
         });
     }
 
+    public getTableNames(): Promise<string[]> {
+        return this.directoryLock.runKeyedShared(TABLES_FOLDER_KEY, () =>
+            this.readTableNames(),
+        );
+    }
+
     async clearTable(tableName: string): Promise<void> {
-        await this.tablesLock.runExclusive(
+        await this.directoryLock.runKeyedExclusive(
             this.getTableKey(tableName),
             async () => {
                 if (!(await this.getTableNames()).includes(tableName)) {
@@ -312,8 +350,9 @@ export default class NodeStorage implements ITableService<ITableRecord> {
     }
 
     async dropTable(tableName: string): Promise<void> {
-        await this.tablesLock.runExclusive(this.getTableKey(tableName), () =>
-            this.removeTable(tableName),
+        await this.directoryLock.runKeyedExclusive(
+            this.getTableKey(tableName),
+            () => this.removeTable(tableName),
         );
     }
 
@@ -321,20 +360,20 @@ export default class NodeStorage implements ITableService<ITableRecord> {
         return !!this.storageInterface;
     }
 
-    public async getKeys(): Promise<string[]> {
-        const storageInterface: LocalStorage = await this.getStorageInterface();
+    public getKeys(): Promise<string[]> {
+        return this.runExclusiveAccess(
+            async () => {
+                const storageInterface: LocalStorage =
+                    await this.getStorageInterface();
 
-        return storageInterface.keys();
-    }
-
-    public getTableNames(): Promise<string[]> {
-        return this.tablesLock.runShared(TABLES_FOLDER_KEY, () =>
-            this.readTableNames(),
+                return storageInterface.keys();
+            },
+            true,
         );
     }
 
     async tableExists(tableName: string): Promise<boolean> {
-        return this.tablesLock.runShared(
+        return this.directoryLock.runKeyedShared(
             this.getTableKey(tableName),
             async () => !!(await this.readTable(tableName)),
         );
