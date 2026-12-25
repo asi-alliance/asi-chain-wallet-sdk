@@ -62,7 +62,9 @@ import ExportKeyfileService, {
 } from "@services/ExportKeyfileService";
 import { IImportWalletKeyfileOptions } from "@services/ImportKeyfileService";
 import {
+    decodeBase16,
     fromAtomicAmount,
+    isAddress,
     isNetworkConnectionChanged,
     isPrivateKeyValid,
     toAtomicAmount,
@@ -1281,19 +1283,37 @@ export default class Client extends ClosableDomain {
         accountId: string,
         options?: ITransactionsHistoryOptions,
     ): Promise<Transaction[]> {
-        const account: Account = this.getAccount(walletId, accountId);
+        const account: Account = await this.resolveHistoryAccount(
+            walletId,
+            accountId,
+        );
 
         const { sources = DEFAULT_HISTORY_SOURCES, pagination } = options ?? {};
 
-        const pendingTransactions: Transaction[] = sources.includes("pending")
-            ? this.reservationAdapterManager.getPendingTransactions(
-                  walletId,
-                  account,
-              )
-            : [];
-
         const networkId: NetworkId =
             ApiClientManager.getInstance().getCurrentNetworkId();
+
+        let pendingTransactions: Transaction[] = [];
+
+        if (sources.includes("pending")) {
+            const localPending: Transaction[] =
+                this.reservationAdapterManager.getPendingTransactions(
+                    walletId,
+                    account,
+                );
+            const indexedPending: Transaction[] =
+                await account.getPendingDeployTransactions(
+                    networkId,
+                    this.getPendingIndexerPagination(pagination),
+                );
+
+            pendingTransactions =
+                TransactionsHistoryAggregator.mergePendingTransactions(
+                    localPending,
+                    indexedPending,
+                    networkId,
+                );
+        }
 
         if (!sources.includes("executed")) {
             return TransactionsHistoryAggregator.paginatePendingTransactions(
@@ -1531,6 +1551,51 @@ export default class Client extends ClosableDomain {
         return ApiClientManager.getInstance()
             .getNetworkSession()
             .getMaxPhloLimit();
+    }
+
+    private getPendingIndexerPagination(
+        pagination?: Pagination,
+    ): Pagination | undefined {
+        if (pagination?.limit === undefined) {
+            return undefined;
+        }
+
+        return {
+            limit: (pagination.offset ?? 0) + pagination.limit,
+        };
+    }
+
+    private async resolveHistoryAccount(
+        walletId: string,
+        accountId: string,
+    ): Promise<Account> {
+        const wallet: Wallet | null = this.walletManager.get(walletId);
+
+        if (wallet) {
+            return wallet.getAccount(accountId);
+        }
+
+        if (this.flags?.withInsensitiveCacheStorage) {
+            const cached =
+                await InsensitiveCacheStorageManager.get(accountId);
+
+            if (
+                cached &&
+                isAddress(cached.address) &&
+                /^[0-9a-f]+$/i.test(cached.publicKey) &&
+                cached.publicKey.length % 2 === 0
+            ) {
+                return new Account({
+                    id: cached.id,
+                    name: "",
+                    index: null,
+                    address: cached.address,
+                    publicKey: decodeBase16(cached.publicKey),
+                });
+            }
+        }
+
+        throw new Error(`Wallet ${walletId} is not open`);
     }
 
     public getAccount(
