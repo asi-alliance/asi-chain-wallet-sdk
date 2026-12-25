@@ -18,11 +18,9 @@ import {
     TransactionReservationsStorageRepository,
     ITransactionReservationsStorageRecord,
 } from "@domains/TransactionReservationsStorageRepository";
-import {
-    CustomNetworksStorageRepository,
-    ICustomNetworkStorageRecord,
-} from "@domains/CustomNetworksStorageRepository";
+import { CustomNetworksStorageRepository } from "@domains/CustomNetworksStorageRepository";
 import { IStorageFabricOptions } from "@fabrics/storage";
+import { isPersistedNetworkRecord } from "@utils/guards";
 
 export interface ISaveSignerToStorageOptions {
     id: string;
@@ -366,14 +364,23 @@ class StorageManager {
     public static getCustomNetworks = async (): Promise<
         IPersistedNetworkRecord[]
     > => {
-        const records: ICustomNetworkStorageRecord[] =
+        const records: unknown[] =
             await CustomNetworksStorageRepository.getInstance().getAllCustomNetworks();
+        const networks: IPersistedNetworkRecord[] = [];
 
-        return records.map((record: ICustomNetworkStorageRecord) => ({
-            id: record.id,
-            name: record.name,
-            config: record.config,
-        }));
+        for (const record of records) {
+            if (!isPersistedNetworkRecord(record)) {
+                console.warn(
+                    "StorageManager: Skipped malformed stored network record",
+                );
+                continue;
+            }
+
+            const { id, name, config }: IPersistedNetworkRecord = record;
+            networks.push({ id, name, config });
+        }
+
+        return networks;
     };
 
     public static saveCustomNetwork = async (

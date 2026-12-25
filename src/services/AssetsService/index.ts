@@ -1,5 +1,5 @@
 import { IReadOptions } from "@services/ReadRateLimiter";
-import Asset from "@domains/Asset";
+import Asset, { getNativeAsset } from "@domains/Asset";
 import { IDeployTermFactory } from "@domains/Deploy/factory";
 import NodeApiProvider from "@domains/NodeApiProvider";
 import { Address } from "@domains/Wallet";
@@ -117,5 +117,16 @@ export default class AssetsService {
             address,
             "the node returned no balance expression",
         );
+    }
+
+    public async getNativeBalance(
+        address: Address,
+        options?: IReadOptions,
+    ): Promise<IBalanceData> {
+        const asset: Asset = getNativeAsset(
+            this.nodeApiProvider.getCurrentNetwork().config,
+        );
+
+        return this.getBalance(address, asset, options);
     }
 }

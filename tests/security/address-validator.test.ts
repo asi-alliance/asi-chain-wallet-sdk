@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { MAX_KEYFILE_ACCOUNT_NAME_LENGTH } from "@config/index";
 import WalletsService from "@services/Wallets";
 import KeysManager from "@services/KeysManager";
 import {
@@ -78,22 +79,32 @@ test("validateAddress returns deterministic error codes", () => {
     );
 });
 
-test("validateAccountName covers required, length, char and success paths", () => {
+test("validateAccountName enforces the shared account name bounds", () => {
     const required = validateAccountName("   ");
     assert.equal(required.isValid, false);
     assert.equal(required.error, "Account name is required");
 
-    const tooLong = validateAccountName("a".repeat(31));
+    const tooLongName: string = "a".repeat(MAX_KEYFILE_ACCOUNT_NAME_LENGTH + 1);
+    const tooLong = validateAccountName(tooLongName);
     assert.equal(tooLong.isValid, false);
-    assert.equal(tooLong.error, "Account name must be 30 characters or less");
-
-    const invalidChars = validateAccountName("bad/name");
-    assert.equal(invalidChars.isValid, false);
     assert.equal(
-        invalidChars.error,
-        "Account name contains invalid characters",
+        tooLong.error,
+        `Account name must be ${MAX_KEYFILE_ACCOUNT_NAME_LENGTH} characters or less`,
     );
 
-    const valid = validateAccountName("primary-account");
+    const maxLengthName: string =
+        "a".repeat(MAX_KEYFILE_ACCOUNT_NAME_LENGTH - 1) + "/";
+    const valid = validateAccountName(maxLengthName);
     assert.equal(valid.isValid, true);
+
+    assert.equal(validateAccountName("a".repeat(30), 30).isValid, true);
+
+    const customLimit = validateAccountName("a".repeat(31), 30);
+    assert.equal(customLimit.isValid, false);
+    assert.equal(customLimit.error, "Account name must be 30 characters or less");
+
+    assert.deepEqual(
+        validateAccountName(tooLongName, MAX_KEYFILE_ACCOUNT_NAME_LENGTH + 1),
+        tooLong,
+    );
 });

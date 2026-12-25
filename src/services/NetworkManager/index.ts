@@ -79,10 +79,10 @@ class NetworkManager {
 
     @EnsureNetworkIsIdle
     @SerializeNetworkWrite
-    public static async removeNetwork(id: NetworkId): Promise<void> {
+    public static async removeNetwork(id: NetworkId): Promise<INetworkRecord> {
         await StorageManager.deleteCustomNetwork(id);
 
-        ApiClientManager.getInstance().removeNetwork(id);
+        return ApiClientManager.getInstance().removeNetworkWithResult(id);
     }
 }
 

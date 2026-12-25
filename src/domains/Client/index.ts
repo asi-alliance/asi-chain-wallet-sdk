@@ -48,6 +48,7 @@ import MnemonicService, { MnemonicStrength } from "@services/Mnemonic";
 import { SignedResult } from "@services/Signer";
 import KeysManager from "@services/KeysManager";
 import WalletManager from "@services/WalletManager";
+import WalletOperationGuardService from "@services/WalletOperationGuard";
 import WalletPersistenceService from "@services/WalletPersistence";
 import WalletImportService, {
     IKeyfileAccountsImportPlan,
@@ -206,6 +207,8 @@ export default class Client extends ClosableDomain {
     private static runtimeUsers = 0;
     private readonly deployWatches = new Set<IDeployWatchHandle>();
     private readonly walletManager: WalletManager;
+    private readonly walletOperationsGuard: WalletOperationGuardService =
+        WalletOperationGuardService.getInstance();
     private readonly reservationAdapterManager: ReservationAdapterManager;
     private readonly eventBus: ClientEventBus;
     private readonly flags?: ICreateClientFlags;
@@ -314,6 +317,44 @@ export default class Client extends ClosableDomain {
         this.resetRuntimeState();
 
         await this.lifecycleGuard.drain();
+    }
+
+    private createPasswordProvider(password: string): SecretsProvider {
+        return new SecretsProvider(() => ({ password }));
+    }
+
+    private getOpenWallet(
+        walletId: string,
+        errorMessage: string = `Wallet ${walletId} is not open`,
+    ): Wallet {
+        const wallet: Wallet | null = this.walletManager.get(walletId);
+
+        if (!wallet) {
+            throw new Error(errorMessage);
+        }
+
+        return wallet;
+    }
+
+    private emitAccountsChanged(walletId: string): void {
+        const wallet: Wallet | null = this.walletManager.get(walletId);
+
+        if (!wallet) {
+            return;
+        }
+
+        this.eventBus.emit(
+            ClientEvent.ACCOUNTS_CHANGED,
+            walletId,
+            wallet.getAccounts(),
+        );
+    }
+
+    private emitWalletsChanged(): void {
+        this.eventBus.emit(
+            ClientEvent.WALLETS_CHANGED,
+            this.walletManager.getAll(),
+        );
     }
 
     public getWalletManager(): WalletManager {
@@ -517,19 +558,38 @@ export default class Client extends ClosableDomain {
     @EnsureActive
     @SharedStorageAccess
     public async removeWallet(walletId: string): Promise<Wallet> {
+        const wallet: Wallet | null = this.walletManager.get(walletId);
+
+        if (wallet) {
+            this.walletOperationsGuard.ensureWalletMutationAllowed(
+                wallet.getSigner().getId(),
+            );
+        }
+
         const removedWallet: Wallet = await this.lifecycleGuard.runExclusive(
             async () => {
-                const detachedWallet: Wallet =
-                    this.walletManager.remove(walletId);
+                if (!wallet) {
+                    throw new Error("ItemManager.remove: not found item by id");
+                }
 
-                detachedWallet.lock();
-                this.reservationAdapterManager.remove(walletId);
+                return this.walletOperationsGuard.runWalletRemoval(
+                    wallet,
+                    async () => {
+                        const detachedWallet: Wallet =
+                            this.walletManager.remove(walletId);
 
-                await this.lifecycleGuard.drain();
+                        detachedWallet.lock();
+                        this.reservationAdapterManager.remove(walletId);
 
-                await this.walletManager.deletePersisted(detachedWallet);
+                        await this.lifecycleGuard.drain();
 
-                return detachedWallet;
+                        await this.walletManager.deletePersisted(
+                            detachedWallet,
+                        );
+
+                        return detachedWallet;
+                    },
+                );
             },
         );
 
@@ -628,11 +688,7 @@ export default class Client extends ClosableDomain {
 
     @EnsureActive
     public closeWallet(walletId: string): void {
-        const wallet: Wallet = this.getOpenWallet(walletId);
-
-        wallet.lock();
-
-        this.walletManager.remove(walletId);
+        this.walletManager.close(walletId);
         this.reservationAdapterManager.remove(walletId);
 
         this.emitWalletsChanged();
@@ -678,21 +734,35 @@ export default class Client extends ClosableDomain {
         accountName: string,
         password: string,
     ): Promise<ICreatedAccountData> {
+        const wallet: Wallet = this.getOpenWallet(
+            walletId,
+            "WalletManager.deriveAccount: unknown wallet id",
+        );
         const passwordProvider: SecretsProvider =
             this.createPasswordProvider(password);
 
         const createdAccountData: ICreatedAccountData =
-            await this.lifecycleGuard.track(() =>
-                this.walletManager.deriveAccount(
-                    walletId,
-                    accountName,
-                    passwordProvider,
-                ),
+            await this.lifecycleGuard.runAccountsUpdate(
+                wallet.getSigner().getId(),
+                async (isCurrent) => {
+                    const created: ICreatedAccountData =
+                        await this.walletManager.deriveAccount(
+                            walletId,
+                            accountName,
+                            passwordProvider,
+                        );
+
+                    if (isCurrent()) {
+                        await this.cacheInsensitiveAccountsData([
+                            created.account,
+                        ]);
+                    }
+
+                    return created;
+                },
             );
 
         this.emitAccountsChanged(walletId);
-
-        await this.cacheInsensitiveAccountsData([createdAccountData.account]);
 
         return createdAccountData;
     }
@@ -704,38 +774,47 @@ export default class Client extends ClosableDomain {
         walletId: string,
         accountId: string,
     ): Promise<Account> {
-        const removedAccount: Account = await this.walletManager.removeAccount(
+        const wallet: Wallet = this.getOpenWallet(
             walletId,
-            accountId,
+            "WalletManager.removeAccount: unknown wallet id",
         );
 
-        if (this.flags?.withInsensitiveCacheStorage) {
-            await InsensitiveCacheStorageManager.delete(
-                removedAccount.getId(),
-            ).catch(InsensitiveCacheStorageManager.reportUpdateFailure);
-        }
+        const removedAccount: Account = await this.lifecycleGuard.runAccountsUpdate(
+            wallet.getSigner().getId(),
+            async (isCurrent) => {
+                const removed: Account =
+                    await this.walletManager.removeAccount(walletId, accountId);
+
+                if (isCurrent() && this.flags?.withInsensitiveCacheStorage) {
+                    await InsensitiveCacheStorageManager.delete(
+                        removed.getId(),
+                    ).catch(
+                        InsensitiveCacheStorageManager.reportUpdateFailure,
+                    );
+                }
+
+                return removed;
+            },
+        );
 
         this.emitAccountsChanged(walletId);
 
         return removedAccount;
     }
 
-    @EnsureActive
-    @SharedStorageAccess
-    public async hideAccount(
-        walletId: string,
-        accountId: string,
-    ): Promise<Account> {
-        return this.updateAccountVisibility(walletId, accountId, true);
-    }
+    private async updateAccountVisibilityCache(
+        account: Account,
+        hidden: boolean,
+    ): Promise<void> {
+        if (hidden) {
+            await InsensitiveCacheStorageManager.delete(account.getId());
 
-    @EnsureActive
-    @SharedStorageAccess
-    public async unhideAccount(
-        walletId: string,
-        accountId: string,
-    ): Promise<Account> {
-        return this.updateAccountVisibility(walletId, accountId, false);
+            return;
+        }
+
+        await InsensitiveCacheStorageManager.save(
+            InsensitiveCacheStorageSerializer.serialize(account),
+        );
     }
 
     private async updateAccountVisibility(
@@ -747,13 +826,16 @@ export default class Client extends ClosableDomain {
 
         const account: Account = await this.lifecycleGuard.runAccountsUpdate(
             wallet.getSigner().getId(),
-            async () => {
+            async (isCurrent) => {
                 const updatedAccount: Account = hidden
                     ? await this.walletManager.hideAccount(walletId, accountId)
-                    : await this.walletManager.unhideAccount(walletId, accountId);
+                    : await this.walletManager.unhideAccount(
+                          walletId,
+                          accountId,
+                      );
 
                 if (
-                    this.walletManager.get(walletId) !== wallet ||
+                    !isCurrent() ||
                     !this.flags?.withInsensitiveCacheStorage
                 ) {
                     return updatedAccount;
@@ -781,19 +863,22 @@ export default class Client extends ClosableDomain {
         return account;
     }
 
-    private async updateAccountVisibilityCache(
-        account: Account,
-        hidden: boolean,
-    ): Promise<void> {
-        if (hidden) {
-            await InsensitiveCacheStorageManager.delete(account.getId());
+    @EnsureActive
+    @SharedStorageAccess
+    public async hideAccount(
+        walletId: string,
+        accountId: string,
+    ): Promise<Account> {
+        return this.updateAccountVisibility(walletId, accountId, true);
+    }
 
-            return;
-        }
-
-        await InsensitiveCacheStorageManager.save(
-            InsensitiveCacheStorageSerializer.serialize(account),
-        );
+    @EnsureActive
+    @SharedStorageAccess
+    public async unhideAccount(
+        walletId: string,
+        accountId: string,
+    ): Promise<Account> {
+        return this.updateAccountVisibility(walletId, accountId, false);
     }
 
     @EnsureActive
@@ -803,7 +888,15 @@ export default class Client extends ClosableDomain {
         accountId: string,
         name: string,
     ): Promise<void> {
-        await this.walletManager.renameAccount(walletId, accountId, name);
+        const wallet: Wallet = this.getOpenWallet(
+            walletId,
+            "WalletManager.renameAccount: unknown wallet id",
+        );
+
+        await this.lifecycleGuard.runAccountsUpdate(
+            wallet.getSigner().getId(),
+            () => this.walletManager.renameAccount(walletId, accountId, name),
+        );
 
         this.emitAccountsChanged(walletId);
     }
@@ -829,6 +922,8 @@ export default class Client extends ClosableDomain {
         const targetWallet: Wallet | null = this.walletManager.get(walletId);
 
         if (!targetWallet) {
+            this.walletOperationsGuard.ensureWalletNotBeingRemoved(walletId);
+
             throw new Error("Client.exportWalletKeyfile: unknown wallet id");
         }
 
@@ -908,29 +1003,37 @@ export default class Client extends ClosableDomain {
                 options,
             );
 
-        const accounts: Account[] = await this.lifecycleGuard.runAccountsUpdate(
+        const { accounts, wallet } = await this.lifecycleGuard.runAccountsUpdate(
             signerId,
-            () =>
-                WalletPersistenceService.createAccounts(
-                    signerId,
-                    payload.accounts,
-                    secretProvider,
-                ),
+            async (isCurrent) => {
+                await StorageManager.getSigner(signerId);
+
+                const imported: Account[] =
+                    await WalletPersistenceService.createAccounts(
+                        signerId,
+                        payload.accounts,
+                        secretProvider,
+                        () => this.walletManager.getBySignerId(signerId),
+                    );
+                const wallet: Wallet | null =
+                    this.walletManager.getBySignerId(signerId);
+
+                if (isCurrent()) {
+                    await this.cacheInsensitiveAccountsData(
+                        imported.filter(
+                            (account: Account) => !account.isHidden(),
+                        ),
+                    );
+                }
+
+                return { accounts: imported, wallet };
+            },
         );
 
-        const wallet: Wallet | null =
-            this.walletManager.getBySignerId(signerId);
-
-        if (wallet) {
-            wallet.addAccounts(accounts);
-
+        if (wallet && this.walletManager.get(wallet.getId()) === wallet) {
             this.emitAccountsChanged(wallet.getId());
             this.emitWalletsChanged();
         }
-
-        await this.cacheInsensitiveAccountsData(
-            accounts.filter((account: Account) => !account.isHidden()),
-        );
 
         return {
             signerId,
@@ -985,11 +1088,13 @@ export default class Client extends ClosableDomain {
     }
 
     @EnsureActive
-    public async getBalance(address: Address, options?: IReadOptions): Promise<bigint> {
+    public async getBalance(
+        address: Address,
+        options?: IReadOptions,
+    ): Promise<bigint> {
         const balance =
-            await ApiServiceRegistry.getInstance().assets.getBalance(
+            await ApiServiceRegistry.getInstance().assets.getNativeBalance(
                 address,
-                getNativeAsset(this.getCurrentNetwork().config),
                 options,
             );
 
@@ -1428,16 +1533,6 @@ export default class Client extends ClosableDomain {
             .getMaxPhloLimit();
     }
 
-    private getOpenWallet(walletId: string): Wallet {
-        const wallet: Wallet | null = this.walletManager.get(walletId);
-
-        if (!wallet) {
-            throw new Error(`Wallet ${walletId} is not open`);
-        }
-
-        return wallet;
-    }
-
     public getAccount(
         walletId: Wallet["id"],
         accountId: Account["id"],
@@ -1501,11 +1596,10 @@ export default class Client extends ClosableDomain {
         return this.reservationAdapterManager.runExclusiveNetworkAction(
             id,
             async () => {
-                const isConnectionChanged: boolean =
-                    isNetworkConnectionChanged(
-                        ApiClientManager.getInstance().getNetwork(id).config,
-                        update.config,
-                    );
+                const isConnectionChanged: boolean = isNetworkConnectionChanged(
+                    ApiClientManager.getInstance().getNetwork(id).config,
+                    update.config,
+                );
 
                 await NetworkManager.updateNetwork(id, update);
 
@@ -1522,25 +1616,38 @@ export default class Client extends ClosableDomain {
         );
     }
 
-    @EnsureActive
-    @SharedStorageAccess
-    public async removeNetwork(id: NetworkId): Promise<void> {
+    private removeNetworkInternal(id: NetworkId): Promise<INetworkRecord> {
         return this.reservationAdapterManager.runExclusiveNetworkAction(
             id,
             async () => {
-                await NetworkManager.removeNetwork(id);
+                const removed: INetworkRecord =
+                    await NetworkManager.removeNetwork(id);
 
                 this.emitNetworksChanged();
 
                 await this.reservationAdapterManager.removeNetworkReservations(
                     id,
                 );
+
+                return removed;
             },
         );
     }
 
-    private createPasswordProvider(password: string): SecretsProvider {
-        return new SecretsProvider(() => ({ password }));
+    // TODO(next-major): Remove this wrapper and rename removeNetworkWithResult to removeNetwork.
+    /** @deprecated Use {@link Client.removeNetworkWithResult} instead. */
+    @EnsureActive
+    @SharedStorageAccess
+    public async removeNetwork(id: NetworkId): Promise<void> {
+        await this.removeNetworkInternal(id);
+    }
+
+    @EnsureActive
+    @SharedStorageAccess
+    public async removeNetworkWithResult(
+        id: NetworkId,
+    ): Promise<INetworkRecord> {
+        return this.removeNetworkInternal(id);
     }
 
     private emitReservationsChanged(): void {
@@ -1562,26 +1669,5 @@ export default class Client extends ClosableDomain {
         isBusy: boolean,
     ): void {
         this.eventBus.emit(ClientEvent.NETWORK_BUSY_CHANGED, networkId, isBusy);
-    }
-
-    private emitAccountsChanged(walletId: string): void {
-        const wallet: Wallet | null = this.walletManager.get(walletId);
-
-        if (!wallet) {
-            return;
-        }
-
-        this.eventBus.emit(
-            ClientEvent.ACCOUNTS_CHANGED,
-            walletId,
-            wallet.getAccounts(),
-        );
-    }
-
-    private emitWalletsChanged(): void {
-        this.eventBus.emit(
-            ClientEvent.WALLETS_CHANGED,
-            this.walletManager.getAll(),
-        );
     }
 }

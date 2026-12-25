@@ -61,9 +61,13 @@ export enum CustomErrorCode {
 
 export enum WalletAction {
     OPEN = "OPEN",
+    // TODO(next-major): Remove DERIVE_ACCOUNT, use SAVE_ACCOUNTS for derivation and simplify the guard key.
+    /** @deprecated Use {@link WalletAction.SAVE_ACCOUNTS} instead. */
     DERIVE_ACCOUNT = "DERIVE_ACCOUNT",
     SAVE_ACCOUNTS = "SAVE_ACCOUNTS",
     SUBMIT_DEPLOY = "SUBMIT_DEPLOY",
+    EXPORT_KEYFILE = "EXPORT_KEYFILE",
+    UPDATE_WALLET = "UPDATE_WALLET",
 }
 
 export enum ReservationAction {

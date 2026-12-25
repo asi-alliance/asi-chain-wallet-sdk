@@ -44,30 +44,40 @@ import {
 } from "@utils/codec";
 import { isSameNetworkConfig } from "@utils/functions";
 import { isIntegerInRange } from "./primitives";
+import { validateUrl } from "./url";
 
 const { blake2bHex } = blakejs;
 
-const INVALID_ACCOUNT_NAME_CHARS: RegExp = /[<>:"/\\|?*]/;
-
 export const validateAccountName = (
     name: string,
-    maxLength: number = 30,
+    maxLength: number = MAX_KEYFILE_ACCOUNT_NAME_LENGTH,
 ): { isValid: boolean; error?: string } => {
-    if (!name || name.trim().length === 0) {
+    if (!isNonEmptyString(name)) {
         return { isValid: false, error: "Account name is required" };
     }
 
-    if (name.length > maxLength) {
+    const limit: number =
+        maxLength < MAX_KEYFILE_ACCOUNT_NAME_LENGTH
+            ? maxLength
+            : MAX_KEYFILE_ACCOUNT_NAME_LENGTH;
+
+    if (name.length > limit) {
         return {
             isValid: false,
-            error: `Account name must be ${maxLength} characters or less`,
+            error: `Account name must be ${limit} characters or less`,
         };
     }
 
-    if (INVALID_ACCOUNT_NAME_CHARS.test(name)) {
+    return { isValid: true };
+};
+
+export const validateWalletAccountCount = (
+    count: number,
+): { isValid: boolean; error?: string } => {
+    if (!isIntegerInRange(count, 0, MAX_KEYFILE_ACCOUNTS)) {
         return {
             isValid: false,
-            error: "Account name contains invalid characters",
+            error: `Wallet must contain ${MAX_KEYFILE_ACCOUNTS} accounts or less`,
         };
     }
 
@@ -164,39 +174,6 @@ export const validateAddress = (address: string): AddressValidationResult => {
 
 export const isAddress = (address: string): address is Address => {
     return validateAddress(address).isValid;
-};
-
-const ALLOWED_URL_PROTOCOLS: readonly string[] = ["http:", "https:"];
-
-export const validateUrl = (
-    url: string,
-): { isValid: boolean; error?: string } => {
-    const trimmed: string = url?.trim() ?? "";
-
-    if (trimmed.length === 0) {
-        return { isValid: false, error: "URL is required" };
-    }
-
-    let parsed: URL;
-
-    try {
-        parsed = new URL(trimmed);
-    } catch {
-        return { isValid: false, error: "URL is not valid" };
-    }
-
-    if (!ALLOWED_URL_PROTOCOLS.includes(parsed.protocol)) {
-        return {
-            isValid: false,
-            error: "URL must use http or https protocol",
-        };
-    }
-
-    if (parsed.hostname.length === 0) {
-        return { isValid: false, error: "URL must contain a host" };
-    }
-
-    return { isValid: true };
 };
 
 export const isValidUrl = (url: string): boolean => validateUrl(url).isValid;
@@ -622,15 +599,9 @@ const validateKeyfileAccount = (
     { name, index, hidden }: IKeyfileWalletAccount,
     walletType: WalletTypes,
 ): { isValid: boolean; error?: string } => {
-    if (!name.trim().length) {
-        return { isValid: false, error: "Keyfile account name is empty" };
-    }
-
-    if (name.length > MAX_KEYFILE_ACCOUNT_NAME_LENGTH) {
-        return {
-            isValid: false,
-            error: `Keyfile account name must be ${MAX_KEYFILE_ACCOUNT_NAME_LENGTH} characters or less`,
-        };
+    const nameValidation = validateAccountName(name);
+    if (!nameValidation.isValid) {
+        return nameValidation;
     }
 
     if (
@@ -656,7 +627,7 @@ export const validateWalletKeyfileAccounts = (
         return { isValid: false, error: "Keyfile has no valid accounts" };
     }
 
-    if (source.length > MAX_KEYFILE_ACCOUNTS) {
+    if (!validateWalletAccountCount(source.length).isValid) {
         return {
             isValid: false,
             error: `Keyfile must contain ${MAX_KEYFILE_ACCOUNTS} accounts or less`,
