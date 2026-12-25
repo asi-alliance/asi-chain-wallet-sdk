@@ -58,8 +58,15 @@ export default abstract class BaseHttpClient {
         url: string,
         body: unknown,
         options: IReadOptions = {},
+        config?: AxiosRequestConfig,
     ): Promise<T> {
-        const response = await this.request(url, () => this.client.post<T>(url, body), options);
+        const response = await this.request(
+            url,
+            () => this.client.post<T>(url, body, config),
+            options,
+            config,
+        );
+
         return response.data;
     }
 

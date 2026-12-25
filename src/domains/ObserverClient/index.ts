@@ -1,5 +1,6 @@
 import type { IReadOptions } from "@services/ReadRateLimiter";
 import BaseHttpClient from "@domains/BaseHttpClient";
+import HttpResponseParser from "@services/HttpResponseParser";
 import { buildUrl } from "@utils/index";
 
 export interface IBalanceResponse {
@@ -52,8 +53,15 @@ export default class ObserverClient extends BaseHttpClient {
         return this.get(path, view ? { params: { view } } : undefined);
     }
 
-    public submitExploratoryDeploy(body: unknown, options?: IReadOptions): Promise<any> {
-        return this.postRead("/api/explore-deploy", body, options);
+    public submitExploratoryDeploy(
+        body: unknown,
+        options?: IReadOptions,
+    ): Promise<any> {
+        return this.postRead("/api/explore-deploy", body, options, {
+            transformResponse: [
+                HttpResponseParser.parseExploratoryDeployResponse,
+            ],
+        });
     }
 
     public getDataAtNameByBlockHash(body: unknown, options?: IReadOptions): Promise<unknown> {

@@ -1,54 +1,74 @@
 import JsonTextScanner, {
-    IJsonNumberContext,
+    type IJsonPropertyNumberReplacer,
 } from "@services/JsonTextScanner";
 
 const REGEX_JSON_INTEGER: RegExp = /^-?\d+$/;
 
-const EXPR_DATA_KEY: string = "data";
-const INTEGER_EXPR_KEYS: ReadonlySet<string> = new Set([
-    "ExprInt",
-    "ExprBigInt",
-]);
-
 export default class HttpResponseParser {
-    private static quoteNonCanonicalInteger(
-        token: string,
-        context: IJsonNumberContext,
-    ): string {
-        const value: number = Number(token);
+    private static readonly exploreIntegerReplacer: IJsonPropertyNumberReplacer = {
+        paths: [
+            ["expr", null, "ExprInt", "data"],
+            ["expr", null, "ExprBigInt", "data"],
+        ],
+        replaceNumber: HttpResponseParser.quoteNonCanonicalSafeInteger,
+    };
 
-        if (REGEX_JSON_INTEGER.test(token)) {
-            return Number.isSafeInteger(value) ? token : `"${token}"`;
+    private static quoteUnsafeInteger(token: string): string {
+        if (
+            !REGEX_JSON_INTEGER.test(token) ||
+            Number.isSafeInteger(Number(token))
+        ) {
+            return token;
         }
 
-        // Balances are non-negative integers carried in ExprInt.data and
-        // ExprBigInt.data. A token such as 1.0 or 1e2 is not a canonical
-        // integer literal; quote it so amount validation receives the source
-        // text instead of a rounded Number. Floats and other numeric fields,
-        // such as ExprFloat.data and faultTolerance, keep their number type.
-        return context.key === EXPR_DATA_KEY &&
-            context.parentKey !== null &&
-            INTEGER_EXPR_KEYS.has(context.parentKey) &&
-            Number.isSafeInteger(value) &&
-            value >= 0
-            ? `"${token}"`
-            : token;
+        return `"${token}"`;
     }
 
-    public static parseWithBigIntegersAsStrings(data: unknown): unknown {
+    private static quoteNonCanonicalSafeInteger(token: string): string {
+        if (REGEX_JSON_INTEGER.test(token)) {
+            return token;
+        }
+
+        const value: number = Number(token);
+
+        return Number.isSafeInteger(value) && value >= 0 ? `"${token}"` : token;
+    }
+
+    private static parseResponse(
+        data: unknown,
+        propertyNumberReplacer?: IJsonPropertyNumberReplacer,
+    ): unknown {
         if (typeof data !== "string") {
             return data;
         }
 
         try {
-            return JSON.parse(
+            const parsed: unknown = propertyNumberReplacer
+                ? JSON.parse(data)
+                : undefined;
+            const transformed: string =
                 JsonTextScanner.replaceNumbersOutsideStrings(
                     data,
-                    HttpResponseParser.quoteNonCanonicalInteger,
-                ),
-            );
+                    HttpResponseParser.quoteUnsafeInteger,
+                    propertyNumberReplacer,
+                );
+
+            return propertyNumberReplacer && transformed === data
+                ? parsed
+                : JSON.parse(transformed);
         } catch {
             return data;
         }
+    }
+
+    public static parseWithBigIntegersAsStrings(data: unknown): unknown {
+        return HttpResponseParser.parseResponse(data);
+    }
+
+    public static parseExploratoryDeployResponse(data: unknown): unknown {
+        return HttpResponseParser.parseResponse(
+            data,
+            HttpResponseParser.exploreIntegerReplacer,
+        );
     }
 }

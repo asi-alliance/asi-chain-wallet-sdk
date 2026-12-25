@@ -111,10 +111,9 @@ const getBalance = (expr: unknown, asset: Asset): Promise<IBalanceData> => {
 };
 
 const parseExpr = (json: string): unknown => {
-    const response: IExploreResponse =
-        HttpResponseParser.parseWithBigIntegersAsStrings(
-            json,
-        ) as IExploreResponse;
+    const response: IExploreResponse = HttpResponseParser.parseExploratoryDeployResponse(
+        json,
+    ) as IExploreResponse;
 
     return response.expr;
 };
