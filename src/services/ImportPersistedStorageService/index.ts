@@ -32,6 +32,7 @@ import {
 } from "@services/StorageBootstrap";
 import SerialOperationQueue from "@services/SerialOperationQueue";
 import StorageAccessGuard from "@services/StorageAccessGuard";
+import StorageMetadataRepositoryRegistry from "@services/StorageMetadataRepositoryRegistry";
 import {
     getErrorMessage,
     TPersistedStorageDumpValidation,
@@ -313,8 +314,8 @@ export default class ImportPersistedStorageService {
             options,
         );
 
-        const metadataRepository: StorageMetadataStorageRepository =
-            StorageMetadataStorageRepository.getInstance(options);
+        const metadataRepository =
+            StorageMetadataRepositoryRegistry.forStorage(storage);
 
         let restoreStarted: boolean = false;
 

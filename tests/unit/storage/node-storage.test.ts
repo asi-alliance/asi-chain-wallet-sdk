@@ -13,8 +13,8 @@ import {
     StorageBusyError,
 } from "@domains/CustomError";
 import { CUSTOM_NETWORKS_DATA_KEY } from "@domains/CustomNetworksStorageRepository";
-import { StorageMetadataStorageRepository } from "@domains/StorageMetadataStorageRepository";
 import StorageAccessGuard from "@services/StorageAccessGuard";
+import StorageMetadataRepositoryRegistry from "@services/StorageMetadataRepositoryRegistry";
 import ImportPersistedStorageService from "@services/ImportPersistedStorageService";
 import { storageFabric } from "@fabrics/storage";
 import { createPersistedStorageDump } from "@fabrics/storageDump";
@@ -350,8 +350,7 @@ test(
         const { directory, createProcess } = await createProcessStorage(t);
         const storageOptions = { nodeStorageDir: directory };
         const storage = storageFabric(storageOptions);
-        const metadata =
-            StorageMetadataStorageRepository.getInstance(storageOptions);
+        const metadata = StorageMetadataRepositoryRegistry.forStorage(storage);
         const password = new SecretsProvider(() => ({ password: "backup-password" }));
         const recordId: string = "foreign-record";
         const { promise: marked, resolve: signalMarked } = createTestSignal();

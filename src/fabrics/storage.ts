@@ -15,13 +15,17 @@ export const storageAccessFabric = (
     return storage instanceof NodeStorage ? storage : null;
 };
 
+const selectStorage = (
+    options?: IStorageFabricOptions,
+): ITableService<ITableRecord> =>
+    typeof window !== "undefined"
+        ? BrowserStorage.getInstance()
+        : NodeStorage.getInstance(options?.nodeStorageDir);
+
 export const storageFabric = (
     options?: IStorageFabricOptions,
 ): ITableService<ITableRecord> => {
-    const storage: ITableService<ITableRecord> =
-        typeof window !== "undefined"
-            ? BrowserStorage.getInstance()
-            : NodeStorage.getInstance(options?.nodeStorageDir);
+    const storage = selectStorage(options);
 
     StorageAccessGuard.setDefaultScope(storageAccessFabric(storage));
 
@@ -32,7 +36,7 @@ export const persistedStorageFabric = (
     operation: StorageOperation,
     options?: IStorageFabricOptions,
 ): ITableService<ITableRecord> => {
-    const storage = storageFabric(options);
+    const storage = selectStorage(options);
     const directory = options?.nodeStorageDir;
 
     if (

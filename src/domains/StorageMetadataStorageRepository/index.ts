@@ -1,4 +1,4 @@
-import { ITableRecord } from "@domains/TableService";
+import { ITableRecord, ITableService } from "@domains/TableService";
 import { IStorageFabricOptions } from "@fabrics/storage";
 import { BaseStorageRepository } from "@domains/BaseStorageRepository";
 import { BASELINE_STORAGE_VERSION } from "@config/index";
@@ -19,8 +19,11 @@ export interface IStorageMetadataRecord extends ITableRecord {
 export class StorageMetadataStorageRepository extends BaseStorageRepository<IStorageMetadataRecord> {
     private static instance: StorageMetadataStorageRepository;
 
-    public constructor(options?: IStorageFabricOptions) {
-        super(STORAGE_METADATA_DATA_KEY, options);
+    public constructor(
+        options?: IStorageFabricOptions,
+        storage?: ITableService<ITableRecord>,
+    ) {
+        super(STORAGE_METADATA_DATA_KEY, options, storage);
     }
 
     public static getInstance(
