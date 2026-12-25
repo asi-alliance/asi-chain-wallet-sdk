@@ -11,24 +11,31 @@ import {
 import { getErrorMessage } from "@utils/index";
 import ReadWriteLock from "@services/ReadWriteLock";
 
+const DEFAULT_DATABASE_NAME = "AppDatabase";
+
 export default class BrowserStorage implements ITableService<ITableRecord> {
-    private static instance: BrowserStorage | null = null;
+    private static readonly instances = new Map<string, BrowserStorage>();
 
     private readonly name: string;
     private readonly connectionLock: ReadWriteLock = new ReadWriteLock();
     private storageInterface: IDBDatabase | null = null;
     private pendingConnection: Promise<IDBDatabase> | null = null;
 
-    public constructor(name: string = "AppDatabase") {
+    public constructor(name: string = DEFAULT_DATABASE_NAME) {
         this.name = name;
     }
 
-    public static getInstance(name?: string): BrowserStorage {
-        if (!BrowserStorage.instance) {
-            BrowserStorage.instance = new BrowserStorage(name);
+    public static getInstance(
+        name: string = DEFAULT_DATABASE_NAME,
+    ): BrowserStorage {
+        let instance = BrowserStorage.instances.get(name);
+
+        if (!instance) {
+            instance = new BrowserStorage(name);
+            BrowserStorage.instances.set(name, instance);
         }
 
-        return BrowserStorage.instance;
+        return instance;
     }
 
     private connect(open: () => Promise<IDBDatabase>): Promise<IDBDatabase> {
