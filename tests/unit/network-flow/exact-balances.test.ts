@@ -3,10 +3,13 @@ import assert from "node:assert/strict";
 
 import Asset, { DEFAULT_ASSET } from "@domains/Asset";
 import { BalanceUnavailableError } from "@domains/CustomError";
-import { INetworkRecord } from "@domains/Network";
+import { INetworkConfig, INetworkRecord } from "@domains/Network";
+import NodeApiAdapter from "@domains/NodeApiAdapter";
 import NodeApiProvider from "@domains/NodeApiProvider";
 import { NodeApiProfile } from "@domains/NodeApiProfile";
 import { Address } from "@domains/Wallet";
+import { createApiClients } from "@fabrics/apiClients";
+import { createNodeApiAdapter } from "@fabrics/nodeApiAdapter";
 import AssetsService, { IBalanceData } from "@services/AssetsService";
 import DeployService from "@services/DeployService";
 import HttpResponseParser from "@services/HttpResponseParser";
@@ -14,6 +17,7 @@ import KeysManager from "@services/KeysManager";
 import type { IReadOptions } from "@services/ReadRateLimiter";
 import WalletsService from "@services/Wallets";
 import { MAX_INT64, MAX_UINT256 } from "@utils/constants";
+import { IPrecisionNode, startPrecisionNode } from "./precisionNode";
 
 interface IExploreResponse {
     expr: unknown;
@@ -53,6 +57,9 @@ const INVALID_BALANCE_VALUES: unknown[] = [
 ];
 
 const NON_CANONICAL_RAW_BALANCES: string[] = [
+    "-0",
+    '"00"',
+    '"01"',
     "1.0",
     "100.0",
     "1e2",
@@ -227,24 +234,96 @@ test("balances preserve old and new HTTP integer representations in base units",
     }
 });
 
-test("non-canonical integer tokens in balance data are unavailable", async () => {
-    console.log("\n=== NON-CANONICAL BALANCE TOKENS ARE ERRORS ===");
+test("Scala and Rust validate raw HTTP balances and preserve exact integers", async (t) => {
+    console.log("\n=== EXACT HTTP BALANCES BY NODE PROFILE ===");
 
-    const asset: Asset = createAsset();
+    const node: IPrecisionNode = await startPrecisionNode(18);
+    t.after(() => node.close());
 
-    for (const raw of NON_CANONICAL_RAW_BALANCES) {
-        for (const tag of INTEGER_EXPR_TAGS) {
-            console.log(`    Rejecting ${tag} data:`, raw);
+    const cases = [
+        {
+            profile: NodeApiProfile.SCALA,
+            decimals: 8,
+            tag: "ExprInt",
+            wideBalance: BigInt(FIRST_UNSAFE_INTEGER),
+        },
+        {
+            profile: NodeApiProfile.RUST,
+            decimals: 18,
+            tag: "ExprBigInt",
+            wideBalance: MAX_UINT256,
+        },
+    ];
+    const invalidBalances: string[] = [
+        ...NON_CANONICAL_RAW_BALANCES,
+        (MAX_UINT256 + 1n).toString(),
+    ];
 
-            const expr: unknown = parseExpr(
-                `{"expr":[{"${tag}":{"data":${raw}}}]}`,
+    for (const { profile, decimals, tag, wideBalance } of cases) {
+        await t.test(profile, async () => {
+            const config: INetworkConfig = {
+                ...node.config,
+                nodeApiProfile: profile,
+                nativeTokenDecimals: decimals,
+            };
+            const api: NodeApiAdapter = createNodeApiAdapter(
+                profile,
+                createApiClients(config),
             );
+            const provider: NodeApiProvider = {
+                getApi: () => api,
+            } as unknown as NodeApiProvider;
+            const assetsService: AssetsService = new AssetsService(
+                new DeployService(provider),
+                provider,
+            );
+            const asset: Asset = createAsset(decimals);
+
+            for (const raw of invalidBalances) {
+                console.log(`    Rejecting ${tag} data:`, raw);
+
+                node.setRawExploreResponse(
+                    `{"expr":[{"${tag}":{"data":${raw}}}]}`,
+                );
+
+                await assert.rejects(
+                    assetsService.getBalance(address, asset),
+                    BalanceUnavailableError,
+                );
+            }
+
+            node.setRawExploreResponse(`{
+                "expr": [{ "${tag}": { "data": 42 } }, { "${tag}": { "data": 01.0 } }]
+            }`);
 
             await assert.rejects(
-                getBalance(expr, asset),
+                assetsService.getBalance(address, asset),
                 BalanceUnavailableError,
             );
-        }
+
+            const validBalances = [
+                { raw: "0", amount: 0n },
+                { raw: '"0"', amount: 0n },
+                { raw: wideBalance.toString(), amount: wideBalance },
+                {
+                    raw: JSON.stringify(wideBalance.toString()),
+                    amount: wideBalance,
+                },
+            ];
+
+            for (const { raw, amount } of validBalances) {
+                node.setRawExploreResponse(
+                    `{"expr":[{"${tag}":{"data":${raw}}}]}`,
+                );
+
+                const balance: IBalanceData = await assetsService.getBalance(
+                    address,
+                    asset,
+                );
+
+                assert.equal(balance.amount, amount);
+            }
+        });
     }
 });
 

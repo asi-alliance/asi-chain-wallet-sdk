@@ -3,7 +3,9 @@ import test from "node:test";
 import type { AxiosAdapter } from "axios";
 
 import type { TAxiosClientConfig } from "@domains/BaseHttpClient";
+import { DeployStatus, IDeployStatusResult } from "@domains/Deploy";
 import IndexerClient from "@domains/IndexerClient";
+import ScalaNodeApiAdapter from "@domains/NodeApiAdapter/Scala";
 import ObserverClient from "@domains/ObserverClient";
 import ValidatorClient from "@domains/ValidatorClient";
 import HttpResponseParser from "@services/HttpResponseParser";
@@ -156,12 +158,21 @@ test("exploratory parsing returns malformed JSON before replacing numbers", () =
 });
 
 test("only exploratory deploy requests opt into expression number parsing", async () => {
+    const rawExpressions: string = `[
+        { "ExprInt": { "data": 1e2 } },
+        { "ExprBigInt": { "data": ${NODE_BALANCE} } }
+    ]`;
     const rawResponse: string = `{
-        "expr": [{ "ExprInt": { "data": 1e2 } }, { "ExprBigInt": { "data": ${NODE_BALANCE} } }]
+        "expr": ${rawExpressions},
+        "blockHash": "example-block",
+        "faultTolerance": 0.9999934
+    }`;
+    const rawGraphqlResponse: string = `{
+        "data": { "expr": ${rawExpressions}, "transfers": [{ "amount_asi": 1.5 }] }
     }`;
     const adapter: AxiosAdapter = async (config) => ({
         config,
-        data: config.url === "" ? `{"data":${rawResponse}}` : rawResponse,
+        data: config.url === "" ? rawGraphqlResponse : rawResponse,
         status: 200,
         statusText: "OK",
         headers: {},
@@ -173,6 +184,15 @@ test("only exploratory deploy requests opt into expression number parsing", asyn
     const observer: ObserverClient = new ObserverClient(config);
     const validator: ValidatorClient = new ValidatorClient(config);
     const indexer: IndexerClient = new IndexerClient(config);
+    const scala: ScalaNodeApiAdapter = new ScalaNodeApiAdapter({
+        observer,
+        validator,
+        indexer,
+    });
+    const numericExpressions = [
+        { ExprInt: { data: 100 } },
+        { ExprBigInt: { data: NODE_BALANCE } },
+    ];
 
     const observerExplore: unknown = await observer.submitExploratoryDeploy(
         "Nil",
@@ -181,6 +201,9 @@ test("only exploratory deploy requests opt into expression number parsing", asyn
         term: "Nil",
     });
     const nodeResponse: unknown = await observer.getDeploy("example-deploy");
+    const scalaDeploy: IDeployStatusResult = await scala.getDeployStatus(
+        "example-deploy",
+    );
     const graphqlResponse: unknown = await indexer.getTransactionHistory(
         "address",
         "public-key",
@@ -191,15 +214,20 @@ test("only exploratory deploy requests opt into expression number parsing", asyn
             { ExprInt: { data: "1e2" } },
             { ExprBigInt: { data: NODE_BALANCE } },
         ],
+        blockHash: "example-block",
+        faultTolerance: 0.9999934,
     });
     assert.deepEqual(validatorExplore, observerExplore);
     assert.deepEqual(nodeResponse, {
-        expr: [
-            { ExprInt: { data: 100 } },
-            { ExprBigInt: { data: NODE_BALANCE } },
-        ],
+        expr: numericExpressions,
+        blockHash: "example-block",
+        faultTolerance: 0.9999934,
     });
-    assert.deepEqual(graphqlResponse, nodeResponse);
+    assert.equal(scalaDeploy.status, DeployStatus.FINALIZED);
+    assert.deepEqual(graphqlResponse, {
+        expr: numericExpressions,
+        transfers: [{ amount_asi: 1.5 }],
+    });
 });
 
 test("digits inside strings are left untouched, including after escaped quotes", () => {
