@@ -1,56 +1,113 @@
-import { IInsensitiveCacheRecord } from "@domains/InsensitiveCacheStorageRepository";
-import { InsensitiveCacheStorageRepository } from "@domains/InsensitiveCacheStorageRepository";
+import type Account from "@domains/Account";
+import {
+    IInsensitiveCacheRecord,
+    InsensitiveCacheStorageRepository,
+} from "@domains/InsensitiveCacheStorageRepository";
+import InsensitiveCacheRecoveryService from "@services/InsensitiveCacheRecovery";
+import KeyedReadWriteLock from "@services/KeyedReadWriteLock";
+import ReadWriteLock from "@services/ReadWriteLock";
 
 class InsensitiveCacheStorageManager {
+    private static readonly storageLock: ReadWriteLock = new ReadWriteLock();
+    private static readonly walletLocks: KeyedReadWriteLock =
+        new KeyedReadWriteLock();
+
     public static reportUpdateFailure(): void {
         console.error("Failed to update the insensitive account cache");
     }
 
-    public static init = async (): Promise<void> => {
-        await InsensitiveCacheStorageRepository.getInstance().initialize();
-    };
-
-    public static save = async (
-        record: IInsensitiveCacheRecord,
-    ): Promise<void> => {
-        await InsensitiveCacheStorageRepository.getInstance().saveRecord(
-            record,
+    public static init = (): Promise<void> =>
+        InsensitiveCacheStorageManager.storageLock.runExclusive(() =>
+            InsensitiveCacheStorageRepository.getInstance().initialize(),
         );
-    };
 
-    public static get = async (
+    public static save = (
+        record: IInsensitiveCacheRecord,
+    ): Promise<void> =>
+        InsensitiveCacheStorageManager.storageLock.runExclusive(() =>
+            InsensitiveCacheStorageRepository.getInstance().saveRecord(record),
+        );
+
+    public static get = (
         id: string,
-    ): Promise<IInsensitiveCacheRecord | null> => {
-        return InsensitiveCacheStorageRepository.getInstance().getRecord(id);
-    };
+    ): Promise<IInsensitiveCacheRecord | null> =>
+        InsensitiveCacheStorageManager.storageLock.runShared(() =>
+            InsensitiveCacheStorageRepository.getInstance().getRecord(id),
+        );
 
-    public static getAll = async (): Promise<IInsensitiveCacheRecord[]> => {
-        return InsensitiveCacheStorageRepository.getInstance().getAllRecords();
-    };
+    public static getAll = (): Promise<IInsensitiveCacheRecord[]> =>
+        InsensitiveCacheStorageManager.storageLock.runShared(() =>
+            InsensitiveCacheStorageRepository.getInstance().getAllRecords(),
+        );
 
-    public static update = async (
+    public static update = (
         id: string,
         updates: Partial<IInsensitiveCacheRecord>,
-    ): Promise<void> => {
-        await InsensitiveCacheStorageRepository.getInstance().updateRecord(
-            id,
-            updates,
+    ): Promise<void> =>
+        InsensitiveCacheStorageManager.storageLock.runExclusive(() =>
+            InsensitiveCacheStorageRepository.getInstance().updateRecord(
+                id,
+                updates,
+            ),
         );
-    };
 
-    public static delete = async (id: string): Promise<void> => {
-        await InsensitiveCacheStorageRepository.getInstance().deleteRecord(id);
-    };
+    public static delete = (id: string): Promise<void> =>
+        InsensitiveCacheStorageManager.storageLock.runExclusive(() =>
+            InsensitiveCacheStorageRepository.getInstance().deleteRecord(id),
+        );
 
-    public static deleteAll = async (ids: string[]): Promise<void> => {
-        for (const id of ids) {
-            await InsensitiveCacheStorageManager.delete(id);
-        }
-    };
+    public static deleteAll = (ids: string[]): Promise<void> =>
+        InsensitiveCacheStorageManager.storageLock.runExclusive(async () => {
+            const repository: InsensitiveCacheStorageRepository =
+                InsensitiveCacheStorageRepository.getInstance();
 
-    public static clear = async (): Promise<void> => {
-        await InsensitiveCacheStorageRepository.getInstance().clear();
-    };
+            for (const id of ids) {
+                await repository.deleteRecord(id);
+            }
+        });
+
+    public static recoverAccounts(
+        signerId: string,
+        accounts: Account[],
+    ): Promise<void> {
+        return InsensitiveCacheStorageManager.storageLock
+            .runShared(() =>
+                InsensitiveCacheStorageManager.walletLocks.runExclusive(
+                    signerId,
+                    () =>
+                        InsensitiveCacheRecoveryService.recoverAccounts(
+                            InsensitiveCacheStorageRepository.getInstance(),
+                            signerId,
+                            accounts,
+                            InsensitiveCacheStorageManager.reportUpdateFailure,
+                        ),
+                ),
+            )
+            .catch(InsensitiveCacheStorageManager.reportUpdateFailure);
+    }
+
+    public static recoverAndGetAll(
+        accounts: Account[],
+    ): Promise<IInsensitiveCacheRecord[]> {
+        return InsensitiveCacheStorageManager.storageLock.runExclusive(() =>
+            InsensitiveCacheRecoveryService.recoverAll(
+                InsensitiveCacheStorageRepository.getInstance(),
+                accounts,
+                InsensitiveCacheStorageManager.reportUpdateFailure,
+            ),
+        );
+    }
+
+    public static async recoverAll(): Promise<void> {
+        await InsensitiveCacheStorageManager.recoverAndGetAll([]).catch(
+            InsensitiveCacheStorageManager.reportUpdateFailure,
+        );
+    }
+
+    public static clear = (): Promise<void> =>
+        InsensitiveCacheStorageManager.storageLock.runExclusive(() =>
+            InsensitiveCacheStorageRepository.getInstance().clear(),
+        );
 
     public static close = (): void => {
         InsensitiveCacheStorageRepository.getInstance().close();
