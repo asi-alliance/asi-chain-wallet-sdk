@@ -16,7 +16,10 @@ import {
 import { SIGNERS_DATA_KEY } from "@domains/SignersStorageRepository";
 import { ACCOUNTS_DATA_KEY } from "@domains/AccountsStorageRepository";
 import { CUSTOM_NETWORKS_DATA_KEY } from "@domains/CustomNetworksStorageRepository";
-import { INSENSITIVE_CACHE_TABLE_KEY } from "@domains/InsensitiveCacheStorageRepository";
+import {
+    INSENSITIVE_CACHE_TABLE_KEY,
+    InsensitiveCacheStorageRepository,
+} from "@domains/InsensitiveCacheStorageRepository";
 import {
     PersistedStorageExportError,
     PersistedStorageImportError,
@@ -37,7 +40,6 @@ import ExportPersistedStorageService, {
 } from "@services/ExportPersistedStorageService";
 import CryptoService from "@services/Crypto";
 import ImportPersistedStorageService from "@services/ImportPersistedStorageService";
-import InsensitiveCacheStorageManager from "@services/InsensitiveCacheStorageManager";
 import StorageAccessGuard from "@services/StorageAccessGuard";
 import StorageBootstrap, {
     PERSISTED_STORAGE_TABLES,
@@ -657,13 +659,14 @@ export const runPersistedStorageDumpContract = (
     test("export refuses while a wallet cache write is pending", async (t) => {
         await clearTables(false);
         const client: Client = await createClient();
-        const save = InsensitiveCacheStorageManager.save;
+        const repository = InsensitiveCacheStorageRepository.getInstance();
+        const save = repository.saveRecord.bind(repository);
         const { promise: started, resolve: signalStarted } =
             Promise.withResolvers<void>();
         const { promise: gate, resolve: release } =
             Promise.withResolvers<void>();
 
-        t.mock.method(InsensitiveCacheStorageManager, "save", async (record) => {
+        t.mock.method(repository, "saveRecord", async (record) => {
             signalStarted();
             await gate;
             await save(record);

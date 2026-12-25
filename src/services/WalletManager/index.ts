@@ -1,4 +1,5 @@
 import Account, { IAccountRecord } from "@domains/Account";
+import type { IAccountStorageRecord } from "@domains/AccountsStorageRepository";
 import AccountOperationsGuardService from "@services/AccountOperationsGuard";
 import ItemManager from "@services/ItemManager";
 import KeyDerivationService from "@services/KeyDerivation";
@@ -7,6 +8,7 @@ import SecretsProvider from "@domains/SecretsProvider";
 import StorageManager, { IWalletStorageData } from "@services/StorageManager";
 import { WalletTypes } from "@domains/Signer";
 import {
+    UnknownAccountError,
     WalletAction,
     WalletOperationCancelledError,
 } from "@domains/CustomError";
@@ -269,10 +271,46 @@ export default class WalletManager extends ItemManager<Wallet> {
         );
     }
 
+    private async findAccountWithPersistedVisibility(
+        wallet: Wallet,
+        accountId: string,
+        hidden: boolean,
+    ): Promise<Account | null> {
+        const accounts: Account[] = hidden
+            ? wallet.getHiddenAccounts()
+            : wallet.getAccounts();
+        const account: Account | undefined = accounts.find(
+            (candidate: Account) => candidate.getId() === accountId,
+        );
+
+        if (!account || account.getIndex() === wallet.getRootAccountIndex()) {
+            return null;
+        }
+
+        const records: IAccountStorageRecord[] =
+            await StorageManager.getAccountsBySignerId(
+                wallet.getSigner().getId(),
+            );
+        const record: IAccountStorageRecord | undefined = records.find(
+            (candidate: IAccountStorageRecord) => candidate.id === accountId,
+        );
+
+        if (
+            !record ||
+            record.hidden !== hidden ||
+            record.fingerprint !== account.getFingerprint()
+        ) {
+            return null;
+        }
+
+        return account;
+    }
+
     private setAccountVisibility(
         wallet: Wallet,
         accountId: string,
         hidden: boolean,
+        allowAlreadyPersisted: boolean,
     ): Promise<Account> {
         const guard: AccountOperationsGuardService =
             AccountOperationsGuardService.getInstance();
@@ -284,11 +322,33 @@ export default class WalletManager extends ItemManager<Wallet> {
                     wallet.getId(),
                     accountId,
                     async () => {
-                        const account: Account =
-                            wallet.getAccountForVisibilityChange(
+                        let account: Account;
+                        try {
+                            account = wallet.getAccountForVisibilityChange(
                                 accountId,
                                 hidden,
                             );
+                        } catch (error: unknown) {
+                            if (
+                                !allowAlreadyPersisted ||
+                                !(error instanceof UnknownAccountError)
+                            ) {
+                                throw error;
+                            }
+
+                            const persistedAccount: Account | null =
+                                await this.findAccountWithPersistedVisibility(
+                                    wallet,
+                                    accountId,
+                                    hidden,
+                                );
+
+                            if (!persistedAccount) {
+                                throw error;
+                            }
+
+                            return persistedAccount;
+                        }
 
                         await StorageManager.updateAccount(accountId, {
                             hidden,
@@ -305,6 +365,7 @@ export default class WalletManager extends ItemManager<Wallet> {
     public async hideAccount(
         walletId: string,
         accountId: string,
+        allowAlreadyPersisted: boolean = false,
     ): Promise<Account> {
         const currentWallet: Wallet | null = this.get(walletId);
 
@@ -312,12 +373,18 @@ export default class WalletManager extends ItemManager<Wallet> {
             throw new Error("WalletManager.hideAccount: unknown wallet id");
         }
 
-        return this.setAccountVisibility(currentWallet, accountId, true);
+        return this.setAccountVisibility(
+            currentWallet,
+            accountId,
+            true,
+            allowAlreadyPersisted,
+        );
     }
 
     public async unhideAccount(
         walletId: string,
         accountId: string,
+        allowAlreadyPersisted: boolean = false,
     ): Promise<Account> {
         const currentWallet: Wallet | null = this.get(walletId);
 
@@ -325,7 +392,12 @@ export default class WalletManager extends ItemManager<Wallet> {
             throw new Error("WalletManager.unhideAccount: unknown wallet id");
         }
 
-        return this.setAccountVisibility(currentWallet, accountId, false);
+        return this.setAccountVisibility(
+            currentWallet,
+            accountId,
+            false,
+            allowAlreadyPersisted,
+        );
     }
 
     public async renameAccount(
