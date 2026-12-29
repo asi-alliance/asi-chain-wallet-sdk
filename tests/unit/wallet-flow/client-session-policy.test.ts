@@ -13,6 +13,9 @@ import KeysManager from "@services/KeysManager";
 import InsensitiveCacheStorageManager from "@services/InsensitiveCacheStorageManager";
 import StorageManager from "@services/StorageManager";
 import { IWalletKeyfile } from "@services/ExportKeyfileService";
+import WalletManager from "@services/WalletManager";
+
+import { createTestSignal } from "../utils/test-signal";
 
 const PASSWORD = "12345678";
 
@@ -58,8 +61,8 @@ type TAccountStorageMethod =
     | "deleteAccount";
 
 const holdStorageWrite = (t: TestContext, method: TAccountStorageMethod) => {
-    const started = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
+    const started = createTestSignal();
+    const release = createTestSignal();
     const write = StorageManager[method];
 
     t.mock.method(
@@ -98,7 +101,7 @@ const reopenDuringOperation = async (
 ): Promise<Wallet> => {
     const manager = client.getWalletManager();
     const open = manager.open.bind(manager);
-    const openingStarted = Promise.withResolvers<void>();
+    const openingStarted = createTestSignal();
     t.mock.method(manager, "open", (...args: Parameters<typeof open>) => {
         const opening: Promise<Wallet> = open(...args);
         openingStarted.resolve();
@@ -203,35 +206,48 @@ test("unhide should not repopulate the insensitive cache during clearPersistence
 
     await client.hideAccount(walletId, accountId);
 
-    let releaseWrite!: () => void;
-
-    const pendingWrite: Promise<void> = new Promise<void>((resolve) => {
-        releaseWrite = resolve;
-    });
-    const writeStarted = Promise.withResolvers<void>();
+    const { promise: writeStarted, resolve: signalWriteStarted } =
+        createTestSignal();
+    const { promise: pendingWrite, resolve: releaseWrite } = createTestSignal();
+    const { promise: walletsCleared, resolve: signalWalletsCleared } =
+        createTestSignal();
 
     const updateAccount = StorageManager.updateAccount;
     const write = t.mock.method(
         StorageManager,
         "updateAccount",
         async (...args: Parameters<typeof updateAccount>) => {
-            writeStarted.resolve();
+            signalWriteStarted();
             await pendingWrite;
             await updateAccount(...args);
         },
     );
     const saveCache = t.mock.method(InsensitiveCacheStorageManager, "save");
 
+    const walletManager: WalletManager = client.getWalletManager();
+    const clearWallets: () => void = walletManager.clear.bind(walletManager);
+
+    t.mock.method(walletManager, "clear", (): void => {
+        clearWallets();
+        signalWalletsCleared();
+    });
+
     const unhiding: Promise<void> = assert.rejects(
         client.unhideAccount(walletId, accountId),
         WalletOperationCancelledError,
     );
-    await waitForStep(writeStarted.promise, unhiding);
-    const clearing: Promise<void> = client.clearPersistence();
+    let clearing: Promise<void> | undefined;
 
-    releaseWrite();
+    try {
+        await waitForStep(writeStarted, unhiding);
 
-    await Promise.all([clearing, unhiding]);
+        clearing = client.clearPersistence();
+
+        await waitForStep(walletsCleared, clearing);
+    } finally {
+        releaseWrite();
+        await Promise.all([clearing, unhiding]);
+    }
 
     assert.equal(write.mock.callCount(), 1);
     assert.equal(saveCache.mock.callCount(), 0);
@@ -309,8 +325,8 @@ test("reopening waits for the visibility cache update after an account write", a
         "Second",
         PASSWORD,
     );
-    const started = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
+    const started = createTestSignal();
+    const release = createTestSignal();
     const deleteCache = InsensitiveCacheStorageManager.delete;
     t.mock.method(
         InsensitiveCacheStorageManager,
@@ -408,8 +424,8 @@ test("closing a wallet cancels derivation before the account is saved", async (t
         { mnemonic: client.generateMnemonic(), accountName: "Main" },
         PASSWORD,
     );
-    const started = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
+    const started = createTestSignal();
+    const release = createTestSignal();
     const derive = wallet.deriveAccount.bind(wallet);
     t.mock.method(
         wallet,
@@ -560,8 +576,8 @@ test("reopening restores persisted account data after a rejected write", async (
 
     const wallet: Wallet = await createWallet(client);
     const accountId: string = wallet.getAccounts()[0].getId();
-    const started = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
+    const started = createTestSignal();
+    const release = createTestSignal();
     const error = new Error("Account write rejected");
     t.mock.method(
         StorageManager,

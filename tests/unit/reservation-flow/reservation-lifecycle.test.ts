@@ -7,6 +7,7 @@ import Account from "@domains/Account";
 import StorageManager from "@services/StorageManager";
 import StorageAccessGuard from "@services/StorageAccessGuard";
 import TransactionReservationsManager from "@services/TransactionReservationsManager";
+import WalletManager from "@services/WalletManager";
 import ReservationAdapter from "@domains/ReservationAdapter";
 import { ITransactionReservation } from "@domains/Transaction";
 import { ITransactionReservationsStorageRecord } from "@domains/TransactionReservationsStorageRepository";
@@ -28,6 +29,7 @@ import {
     createHeldStep,
     startFakeNode,
 } from "./fakeNode";
+import { createTestSignal } from "../utils/test-signal";
 
 const PRIVATE_KEY_HEX =
     "7e4c2412f4694ea426d7f7adbfdfdec46fb0396b491d530a740cfa4761851d35";
@@ -313,11 +315,7 @@ test("a throwing verdict subscriber does not block the other subscriber or the r
     const networkId: NetworkId = client.getNetworks()[0].id;
     const events: string[] = [];
 
-    let markReleased!: () => void;
-
-    const released: Promise<void> = new Promise<void>((resolve) => {
-        markReleased = resolve;
-    });
+    const { promise: reported, resolve: markReported } = createTestSignal();
 
     fakeNode.setFinalizationStatus({ state: DeployStatus.REJECTED });
 
@@ -328,7 +326,6 @@ test("a throwing verdict subscriber does not block the other subscriber or the r
                 verdict: DeployVerdictError,
             ) => {
                 events.push(`onReleased:${verdict.state}`);
-                markReleased();
             },
             onFailed: (_reservation: ITransactionReservation, error: Error) => {
                 events.push(`onFailed:${error.constructor.name}`);
@@ -355,10 +352,11 @@ test("a throwing verdict subscriber does not block the other subscriber or the r
         },
         onError: (error: Error) => {
             events.push(`second:onError:${error.constructor.name}`);
+            markReported();
         },
     });
 
-    await released;
+    await reported;
 
     console.log("    Events:", events);
     console.log("    Tracked after verdict:", manager.getAll().length);
@@ -376,18 +374,14 @@ test("a throwing verdict subscriber does not block the other subscriber or the r
     await client.close();
 });
 
-test("onReleased reports a verdict release after the reservation leaves the storage", async () => {
-    console.log("\n=== ON RELEASED WAITS FOR THE STORAGE ===");
+test("onReleased and onError wait for the reservation to leave storage", async () => {
+    console.log("\n=== VERDICT NOTIFICATIONS WAIT FOR THE STORAGE ===");
 
     const client: Client = await createClient();
     const networkId: NetworkId = client.getNetworks()[0].id;
     const events: string[] = [];
 
-    let markReleased!: () => void;
-
-    const released: Promise<void> = new Promise<void>((resolve) => {
-        markReleased = resolve;
-    });
+    const { promise: reported, resolve: markReported } = createTestSignal();
 
     const deletion: IHeldStep = holdReservationDelete(events);
 
@@ -401,7 +395,12 @@ test("onReleased reports a verdict release after the reservation leaves the stor
                 verdict: DeployVerdictError,
             ) => {
                 events.push(`onReleased:${verdict.state}`);
-                markReleased();
+            },
+            watchCallbacks: {
+                onError: (error: Error) => {
+                    events.push(`onError:${error.constructor.name}`);
+                    markReported();
+                },
             },
             watchOptions: { intervalMs: WATCH_INTERVAL_MS },
         },
@@ -414,7 +413,7 @@ test("onReleased reports a verdict release after the reservation leaves the stor
 
     deletion.release();
 
-    await released;
+    await reported;
 
     console.log("    Events while deleting:", eventsWhileDeleting);
     console.log("    Events:", events);
@@ -424,6 +423,7 @@ test("onReleased reports a verdict release after the reservation leaves the stor
         "delete:started",
         "delete:finished",
         `onReleased:${DeployStatus.REJECTED}`,
+        "onError:DeployVerdictError",
     ]);
 
     adapter.dispose();
@@ -445,23 +445,22 @@ test("background release waits for exclusive storage access", async (t) => {
 
     await transfer.reached;
 
-    let markVerdict!: () => void;
-    const verdict: Promise<void> = new Promise((resolve) => {
-        markVerdict = resolve;
-    });
-
-    let markReleased!: () => void;
-    const released: Promise<void> = new Promise((resolve) => {
-        markReleased = resolve;
-    });
+    const { promise: verdict, resolve: markVerdict } = createTestSignal();
+    const { promise: reported, resolve: markReported } = createTestSignal();
+    const errors: Error[] = [];
 
     fakeNode.setFinalizationStatus({ state: DeployStatus.REJECTED });
 
     const adapter: ReservationAdapter = new ReservationAdapter(
         [createReservation(VERDICT_RESERVATION_ID, networkId)],
         {
-            watchCallbacks: { onVerdict: markVerdict },
-            onReleased: markReleased,
+            watchCallbacks: {
+                onVerdict: markVerdict,
+                onError: (error: Error) => {
+                    errors.push(error);
+                    markReported();
+                },
+            },
             watchOptions: { intervalMs: WATCH_INTERVAL_MS },
         },
     );
@@ -471,13 +470,16 @@ test("background release waits for exclusive storage access", async (t) => {
 
         assert.equal(adapter.getReservations().length, 1);
         assert.equal(deletion.mock.callCount(), 0);
+        assert.equal(errors.length, 0);
 
         transfer.release();
         await transferring;
-        await released;
+        await reported;
 
         assert.equal(adapter.getReservations().length, 0);
         assert.equal(deletion.mock.callCount(), 1);
+        assert.equal(errors.length, 1);
+        assert.ok(errors[0] instanceof DeployVerdictError);
     } finally {
         transfer.release();
         await transferring;
@@ -754,15 +756,30 @@ test("new operations are rejected while the persistence is being cleared", async
     await funded.client.close();
 });
 
-test("removing a wallet detaches it at once and deletes it after its in-flight submission", async () => {
+test("wallet removal waits for the in-flight submission after detaching the wallet", async (t) => {
     console.log("\n=== WALLET REMOVAL DURING A SUBMISSION ===");
 
     const funded: IFundedWallet = await createFundedWallet();
+
+    t.after(() => funded.client.close());
 
     const heldSubmit: IHeldStep = fakeNode.holdSubmitResponse();
     const transferring: Promise<unknown> = captureError(funded.transfer);
 
     await heldSubmit.reached;
+
+    const walletManager: WalletManager = funded.client.getWalletManager();
+    const removeWallet: WalletManager["remove"] =
+        walletManager.remove.bind(walletManager);
+    const { promise: detached, resolve: markDetached } = createTestSignal();
+
+    t.mock.method(walletManager, "remove", (id: string): Wallet => {
+        const wallet: Wallet = removeWallet(id);
+
+        markDetached();
+
+        return wallet;
+    });
 
     let isRemoved: boolean = false;
 
@@ -772,36 +789,37 @@ test("removing a wallet detaches it at once and deletes it after its in-flight s
             isRemoved = true;
         });
 
-    await nextTurn();
+    try {
+        await Promise.race([detached, removing]);
 
-    const isOpenWhileRemoving: boolean = funded.client.isWalletOpen(
-        funded.walletId,
-    );
-    const transferError: unknown = await captureError(funded.transfer);
-    const signersWhileRemoving: number = (await StorageManager.getSigners())
-        .length;
-    const isRemovedBeforeSettle: boolean = isRemoved;
+        const isOpenWhileRemoving: boolean = funded.client.isWalletOpen(
+            funded.walletId,
+        );
+        const transferError: unknown = await captureError(funded.transfer);
+        const signersWhileRemoving: number = (await StorageManager.getSigners())
+            .length;
 
-    heldSubmit.release();
+        console.log("    Open while removing:", isOpenWhileRemoving);
+        console.log(
+            "    Transfer error:",
+            (transferError as Error).constructor.name,
+        );
+        console.log("    Signers while removing:", signersWhileRemoving);
 
-    await transferring;
-    await removing;
+        assert.equal(isOpenWhileRemoving, false);
+        assert.ok(transferError instanceof OperationsSuspendedError);
+        assert.equal(signersWhileRemoving, 1);
+        assert.equal(isRemoved, false);
+    } finally {
+        heldSubmit.release();
+        await Promise.all([transferring, removing]);
+    }
 
     const storedReservations: ITransactionReservationsStorageRecord[] =
         await readStoredReservations(funded.signerId);
 
-    console.log("    Open while removing:", isOpenWhileRemoving);
-    console.log("    Transfer error:", (transferError as Error).constructor.name);
-    console.log("    Signers while removing:", signersWhileRemoving);
-
-    assert.equal(isOpenWhileRemoving, false);
-    assert.ok(transferError instanceof OperationsSuspendedError);
-    assert.equal(signersWhileRemoving, 1);
-    assert.equal(isRemovedBeforeSettle, false);
     assert.equal((await StorageManager.getSigners()).length, 0);
     assert.equal(storedReservations.length, 0);
-
-    await funded.client.close();
 });
 
 test("an external reservation cannot be moved to another account or network", async () => {

@@ -107,6 +107,15 @@ const waitConfirmed = (operation: IReservedOperationResult) =>
         operation.subscribe({ onConfirmed: resolve, onError: reject });
     });
 
+// Confirmation starts the background release, which can wait for the storage lock.
+const waitForRelease = async (client: Client, walletId: string) => {
+    const deadline = performance.now() + 5_000;
+    while ((await client.getReservations(walletId)).length) {
+        assert.ok(performance.now() < deadline, "Timed out waiting for reservation release");
+        await delay(5);
+    }
+};
+
 const assertSignature = (signed: SignedResult, key: Uint8Array) => {
     assert.equal(signed.deployer, encodeBase16(key));
     const data = SignerService.deployDataUint256ProtobufSerialize(signed.data);
@@ -299,7 +308,7 @@ test("a bond reads the canonical block on its original observer only once even a
     assert.deepEqual(await operation.getPosResult(), { success: true });
     assert.deepEqual(reads, [{ name: { UnforgDeploy: { data: operation.deployId } }, blockHash: "canonical" }]);
     client.setNetwork(rust.id);
-    assert.deepEqual(await client.getReservations(bond.walletId), []);
+    await waitForRelease(client, bond.walletId);
     assert.equal(node.getSubmittedDeploys().length, 1);
 });
 
@@ -323,7 +332,7 @@ test("a late withdrawal verdict preserves the rejection reason after fee-only re
     await confirmed;
     assert.deepEqual(reads, []);
     assert.deepEqual(await operation.getPosResult(), { success: false, reason });
-    assert.deepEqual(await client.getReservations(target.walletId), []);
+    await waitForRelease(client, target.walletId);
 });
 
 test("a finalized deploy cannot confirm withdrawal from an unfinalized block", async (t) => {
@@ -341,7 +350,7 @@ test("a finalized deploy cannot confirm withdrawal from an unfinalized block", a
     errored = true;
     await assert.rejects(operation.getPosResult(), PosResultUnavailableError);
     assert.deepEqual(reads, []);
-    assert.deepEqual(await client.getReservations(target.walletId), []);
+    await waitForRelease(client, target.walletId);
     canonical = true;
     assert.deepEqual(await operation.getPosResult(), { success: true });
     assert.equal(node.getSubmittedDeploys().length, 1);
@@ -360,7 +369,7 @@ test("a conflicting channel block invalidates the cached hash and allows a fresh
     });
     const operation = await client.withdrawValidator(target);
     await assert.rejects(operation.getPosResult(), PosResultUnavailableError);
-    assert.deepEqual(await client.getReservations(target.walletId), []);
+    await waitForRelease(client, target.walletId);
     canonical = true;
     const retry = operation.getPosResult();
     assert.equal(operation.getPosResult(), retry);
@@ -380,7 +389,7 @@ test("malformed execution metadata cannot produce a PoS verdict", async (t) => {
         const operation = await client.bondValidator(bond);
         await assert.rejects(operation.getPosResult(), PosResultUnavailableError);
         await assert.rejects(operation.getPosResult(), PosResultUnavailableError);
-        assert.deepEqual(await client.getReservations(bond.walletId), []);
+        await waitForRelease(client, bond.walletId);
     }
     assert.deepEqual(reads, []);
 });
@@ -426,7 +435,7 @@ test("contract results survive unsubscribe and a malformed reply can be read aga
     const waiting = operation.getPosResult();
     unsubscribe();
     await assert.rejects(waiting, { name: "PosResultUnavailableError", deployId: operation.deployId });
-    assert.deepEqual(await client.getReservations(target.walletId), []);
+    await waitForRelease(client, target.walletId);
     const polls = node.getDeployStatusReadCount();
     assert.deepEqual(await operation.getPosResult(), { success: true });
     assert.equal(confirmed.mock.callCount(), 0);
@@ -454,7 +463,7 @@ test("HTTP 429 on the deploy channel pauses subsequent reads but never holds the
         });
     }
     assert.equal(reads.length, 1);
-    assert.deepEqual(await client.getReservations(bond.walletId), []);
+    await waitForRelease(client, bond.walletId);
     assert.equal(node.getSubmittedDeploys().length, 1);
 });
 
@@ -474,7 +483,7 @@ test("HTTP timeout after confirmation allows another result read", async (t) => 
     t.mock.method(ApiClientManager.getInstance(), "getObserverClient", () => observer);
     const operation = await client.withdrawValidator(target);
     await assert.rejects(operation.getPosResult(), PosResultUnavailableError);
-    assert.deepEqual(await client.getReservations(target.walletId), []);
+    await waitForRelease(client, target.walletId);
     timeout = false;
     assert.deepEqual(await operation.getPosResult(), { success: true });
     assert.equal(node.getSubmittedDeploys().length, 1);
@@ -509,7 +518,7 @@ test("execution errors are distinct from PoS rejections even for a late caller",
         await assert.rejects(operation.getPosResult(), DeployExecutionError);
     }
     assert.deepEqual(reads, []);
-    assert.deepEqual(await client.getReservations(target.walletId), []);
+    await waitForRelease(client, target.walletId);
 });
 
 test("terminal observer failure rejects getPosResult with the existing verdict", async (t) => {
@@ -524,6 +533,47 @@ test("terminal observer failure rejects getPosResult with the existing verdict",
     });
     assert.deepEqual(reads, []);
     assert.deepEqual(await client.getReservations(bond.walletId), []);
+});
+
+const holdVerdictDeletion = async (t: TestContext) => {
+    const { client, target, stored } = await setup(t, {
+        getDeploy: () => ({ blockHash: "failed", finalizationState: DeployStatus.FAILED }),
+    });
+    const deletion = createHeldStep();
+    const remove = StorageManager.deleteTransactionReservation.bind(StorageManager);
+    const deletionMock = t.mock.method(StorageManager, "deleteTransactionReservation", async (id: string) => {
+        await deletion.wait();
+        return remove(id);
+    });
+    const operation = await client.withdrawValidator(target);
+    await deletion.reached;
+    t.after(deletion.release);
+    return { client, target, stored, operation, deletion, finished: deletionMock.mock.calls[0].result };
+};
+
+test("a late PoS waiter receives the verdict only after storage deletion", { timeout: 5000 }, async (t) => {
+    const { operation, stored, deletion } = await holdVerdictDeletion(t);
+    let reported = false;
+    const waiting = assert.rejects(operation.getPosResult(), DeployVerdictError).then(() => {
+        reported = true;
+    });
+    try {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        assert.equal(reported, false);
+    } finally {
+        deletion.release();
+    }
+    await waiting;
+    assert.deepEqual(await stored(), []);
+});
+
+test("closing a wallet settles PoS waiters during verdict deletion", { timeout: 5000 }, async (t) => {
+    const { operation, client, target, deletion, finished } = await holdVerdictDeletion(t);
+    const waiting = assert.rejects(operation.getPosResult(), DomainClosedError);
+    client.closeWallet(target.walletId);
+    deletion.release();
+    await finished;
+    await waiting;
 });
 
 test("a monitor timeout keeps the full bond and never reads a different deploy's channel", async (t) => {
