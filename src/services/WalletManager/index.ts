@@ -1,9 +1,13 @@
 import Account, { IAccountRecord } from "@domains/Account";
 import AccountOperationsGuardService from "@services/AccountOperationsGuard";
+import ExportKeyfileService, {
+    IWalletKeyfile,
+} from "@services/ExportKeyfileService";
 import ItemManager from "@services/ItemManager";
 import KeyDerivationService from "@services/KeyDerivation";
 import Wallet, { IImportKeyfileWalletPayload } from "@domains/Wallet";
 import SecretsProvider from "@domains/SecretsProvider";
+import StorageAccessGuard from "@services/StorageAccessGuard";
 import StorageManager, { IWalletStorageData } from "@services/StorageManager";
 import { ISignerRecord, WalletTypes } from "@domains/Signer";
 import { ICreatedAccountData } from "@services/AccountManager";
@@ -127,6 +131,39 @@ export default class WalletManager extends ItemManager<Wallet> {
             this.getAll().find(
                 (wallet: Wallet) => wallet.getSigner().getId() === signerId,
             ) ?? null
+        );
+    }
+
+    public async exportWalletKeyfile(
+        walletId: string,
+        passwordProvider: SecretsProvider,
+    ): Promise<IWalletKeyfile> {
+        const wallet: Wallet | null = this.get(walletId);
+
+        if (!wallet) {
+            WalletManager.operationsGuard.ensureWalletNotBeingRemoved(walletId);
+
+            throw new Error(
+                "WalletManager.exportWalletKeyfile: unknown wallet id",
+            );
+        }
+
+        const signerId: string = wallet.getSigner().getId();
+
+        return WalletManager.operationsGuard.runWalletExport(
+            signerId,
+            async () => {
+                const signerRecord: ISignerRecord =
+                    await StorageAccessGuard.runShared(() =>
+                        StorageManager.getSigner(signerId),
+                    );
+
+                return ExportKeyfileService.exportWalletKeyfile(
+                    wallet,
+                    passwordProvider,
+                    signerRecord.nextDerivationIndex,
+                );
+            },
         );
     }
 

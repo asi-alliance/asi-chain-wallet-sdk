@@ -907,3 +907,40 @@ test("restore normalizes legacy and stored HD derivation indexes", async () => {
     assert.equal(account.getIndex(), 9);
     assert.equal(emptyWallet.getNextDerivationIndex(), 10);
 });
+
+test("restore reserves the root index only when a legacy wallet has no counter", async () => {
+    const original: Wallet = await Wallet.createHD(
+        {
+            pathOptions: { index: 9 },
+            accountOptions: { name: "Earlier account", index: 3 },
+        },
+        hdSecretProvider,
+    );
+    const signerRecord: ISignerRecord = createSignerRecord(original);
+    const accountRecords: IAccountRecord[] = createAccountRecords(original);
+
+    assert.deepEqual(getIndexes(original.getAccounts()), [3]);
+    assert.equal(original.getNextDerivationIndex(), 9);
+
+    const cases = [
+        { nextDerivationIndex: undefined, expected: 10 },
+        { nextDerivationIndex: 9, expected: 9 },
+    ];
+
+    for (const { nextDerivationIndex, expected } of cases) {
+        const wallet: Wallet = await Wallet.restore(
+            {
+                signerRecord: { ...signerRecord, nextDerivationIndex },
+                accountRecords,
+            },
+            passwordProvider,
+        );
+
+        const { account } = await wallet.deriveAccount(
+            { name: "After restore" },
+            passwordProvider,
+        );
+
+        assert.equal(account.getIndex(), expected);
+    }
+});

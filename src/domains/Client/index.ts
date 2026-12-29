@@ -918,8 +918,8 @@ export default class Client extends ClosableDomain {
             throw new Error("Client.exportWalletKeyfile: unknown wallet id");
         }
 
-        return ExportKeyfileService.exportWalletKeyfile(
-            targetWallet,
+        return this.walletManager.exportWalletKeyfile(
+            walletId,
             this.createPasswordProvider(password),
         );
     }

@@ -601,13 +601,24 @@ export default class Wallet {
             accountsMap.set(account.getId(), account);
         }
 
+        let nextDerivationIndex: number | undefined =
+            signerRecord.nextDerivationIndex;
+
+        if (
+            nextDerivationIndex === undefined &&
+            rootIndex !== undefined &&
+            accountsMap.size > 0
+        ) {
+            nextDerivationIndex = rootIndex + 1;
+        }
+
         return new Wallet({
             id: walletId,
             type: signerRecord.type,
             signer,
             accounts: accountsMap,
             rootIndex,
-            nextDerivationIndex: signerRecord.nextDerivationIndex,
+            nextDerivationIndex,
         });
     }
 

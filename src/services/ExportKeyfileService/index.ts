@@ -18,7 +18,10 @@ import KeyfileSerializer, {
     IKeyfileWallet,
 } from "@services/KeyfileSerializer";
 import WalletOperationGuardService from "@services/WalletOperationGuard";
-import { getErrorMessage } from "@utils/index";
+import {
+    getErrorMessage,
+    validateWalletKeyfileDerivationIndex,
+} from "@utils/index";
 
 export interface IKeyfileEnvelope {
     version: number;
@@ -58,6 +61,7 @@ export default class ExportKeyfileService {
     public static async exportWalletKeyfile(
         wallet: Wallet,
         passwordProvider: SecretsProvider,
+        persistedNextDerivationIndex?: number,
     ): Promise<IWalletKeyfile> {
         return WalletOperationGuardService.getInstance().runWalletExport(
             wallet.getSigner().getId(),
@@ -68,12 +72,24 @@ export default class ExportKeyfileService {
                     );
                 }
 
+                const { isValid, error } = validateWalletKeyfileDerivationIndex(
+                    persistedNextDerivationIndex,
+                    wallet.getType(),
+                );
+
+                if (!isValid) {
+                    throw new InvalidKeyfileError(
+                        `Wallet keyfile cannot be created: ${error}`,
+                    );
+                }
+
                 let serializedWallet: IKeyfileWallet;
 
                 try {
                     serializedWallet = await KeyfileSerializer.serializeWallet(
                         wallet,
                         passwordProvider,
+                        persistedNextDerivationIndex,
                     );
                 } catch (error: unknown) {
                     throw new InvalidKeyfileError(
