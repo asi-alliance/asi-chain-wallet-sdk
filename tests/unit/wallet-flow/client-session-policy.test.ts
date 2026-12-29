@@ -2,10 +2,11 @@ import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
 
-import { RequirePassword } from "@config/index";
+import { DEFAULT_DRAIN_TIMEOUT_MS, RequirePassword } from "@config/index";
 import Account from "@domains/Account";
 import Client from "@domains/Client";
 import {
+    StorageBusyError,
     UnknownAccountError,
     WalletOperationCancelledError,
 } from "@domains/CustomError";
@@ -115,6 +116,28 @@ const waitForStep = (
             assert.fail("Operation completed before the held step"),
         ),
     ]);
+
+const assertClearPersistenceBusy = async (
+    t: TestContext,
+    client: Client,
+): Promise<void> => {
+    const clear = t.mock.method(StorageManager, "clear");
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+
+    try {
+        const clearing = assert.rejects(
+            () => client.clearPersistence(),
+            StorageBusyError,
+        );
+        t.mock.timers.tick(DEFAULT_DRAIN_TIMEOUT_MS);
+
+        await clearing;
+        assert.equal(clear.mock.callCount(), 0);
+    } finally {
+        t.mock.timers.reset();
+        clear.mock.restore();
+    }
+};
 
 const reopenDuringOperation = async (
     t: TestContext,
@@ -675,7 +698,7 @@ test("clearing the cache waits for an in-flight recovery write", async (t) => {
     assert.deepEqual(await InsensitiveCacheStorageManager.getAll(), []);
 });
 
-test("clearPersistence waits for a new wallet's in-flight cache write", async (t) => {
+test("clearPersistence can retry after a new wallet's in-flight cache write", async (t) => {
     const client: Client = await createClient(0, undefined, true);
     t.after(() => client.close());
 
@@ -684,22 +707,22 @@ test("clearPersistence waits for a new wallet's in-flight cache write", async (t
         createWallet(client),
         WalletOperationCancelledError,
     );
-    let clearing: Promise<void>;
 
     try {
         await waitForStep(write.started, creating);
-        clearing = client.clearPersistence();
+        await assertClearPersistenceBusy(t, client);
     } finally {
         write.release();
+        await creating;
     }
 
-    await Promise.all([clearing, creating]);
+    await client.clearPersistence();
 
     assert.deepEqual(await StorageManager.getAccounts(), []);
     assert.deepEqual(await InsensitiveCacheStorageManager.getAll(), []);
 });
 
-test("unhide should not repopulate the insensitive cache during clearPersistence", async (t) => {
+test("unhide does not repopulate the insensitive cache after clearPersistence cancels it", async (t) => {
     const client: Client = await createClient(0, undefined, true);
 
     t.after(() => client.close());
@@ -721,8 +744,6 @@ test("unhide should not repopulate the insensitive cache during clearPersistence
     const { promise: writeStarted, resolve: signalWriteStarted } =
         createTestSignal();
     const { promise: pendingWrite, resolve: releaseWrite } = createTestSignal();
-    const { promise: walletsCleared, resolve: signalWalletsCleared } =
-        createTestSignal();
 
     const updateAccount = StorageManager.updateAccount;
     const write = t.mock.method(
@@ -739,34 +760,24 @@ test("unhide should not repopulate the insensitive cache during clearPersistence
         "saveRecord",
     );
 
-    const walletManager: WalletManager = client.getWalletManager();
-    const clearWallets: () => void = walletManager.clear.bind(walletManager);
-
-    t.mock.method(walletManager, "clear", (): void => {
-        clearWallets();
-        signalWalletsCleared();
-    });
-
     const unhiding: Promise<void> = assert.rejects(
         client.unhideAccount(walletId, accountId),
         WalletOperationCancelledError,
     );
-    let clearing: Promise<void> | undefined;
 
     try {
         await waitForStep(writeStarted, unhiding);
-
-        clearing = client.clearPersistence();
-
-        await waitForStep(walletsCleared, clearing);
+        await assertClearPersistenceBusy(t, client);
     } finally {
         releaseWrite();
-        await Promise.all([clearing, unhiding]);
+        await unhiding;
     }
 
     assert.equal(write.mock.callCount(), 1);
     assert.equal(saveCache.mock.callCount(), 0);
-    assert.deepEqual(await client.getInsensitiveAccountsData(), []);
+    await client.clearPersistence();
+    assert.deepEqual(await StorageManager.getAccounts(), []);
+    assert.deepEqual(await InsensitiveCacheStorageManager.getAll(), []);
 });
 
 for (const hidden of [true, false]) {
