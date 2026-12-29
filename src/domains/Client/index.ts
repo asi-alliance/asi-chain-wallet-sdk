@@ -281,10 +281,9 @@ export default class Client extends ClosableDomain {
             await Client.closingRuntime;
         }
 
+        const storage = storageFabric(options.storageOptions);
         Client.runtimeUsers++;
         try {
-            const storage = storageFabric(options.storageOptions);
-
             return await StorageAccessGuard.runShared(
                 () => Client.createWithStorage(options),
                 storageAccessFabric(storage),

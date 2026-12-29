@@ -41,8 +41,24 @@ import {
 } from "@utils/index";
 
 export default class ImportPersistedStorageService {
-    private static readonly importQueue: SerialOperationQueue =
-        new SerialOperationQueue();
+    private static readonly importQueues = new WeakMap<
+        ITableService<ITableRecord>,
+        SerialOperationQueue
+    >();
+
+    private static getImportQueue(
+        storage: ITableService<ITableRecord>,
+    ): SerialOperationQueue {
+        const queues = ImportPersistedStorageService.importQueues;
+        let queue = queues.get(storage);
+
+        if (!queue) {
+            queue = new SerialOperationQueue();
+            queues.set(storage, queue);
+        }
+
+        return queue;
+    }
 
     public static fromJSON(source: string): unknown {
         try {
@@ -320,7 +336,7 @@ export default class ImportPersistedStorageService {
         let restoreStarted: boolean = false;
 
         try {
-            await ImportPersistedStorageService.importQueue.run(() =>
+            await ImportPersistedStorageService.getImportQueue(storage).run(() =>
                 StorageAccessGuard.runExclusive(
                     () => {
                         restoreStarted = true;

@@ -17,6 +17,7 @@ import { ITableRecord, ITableService } from "@domains/TableService";
 import {
     IStorageFabricOptions,
     persistedStorageFabric,
+    runtimeStorageFabric,
     storageAccessFabric,
 } from "@fabrics/storage";
 import StorageManager from "@services/StorageManager";
@@ -118,10 +119,7 @@ class StorageBootstrap {
     public static async init(
         options: IStorageBootstrapOptions = {},
     ): Promise<void> {
-        const storage = persistedStorageFabric(
-            StorageOperation.OPEN_DATABASE,
-            options.storageOptions,
-        );
+        const storage = runtimeStorageFabric(options.storageOptions);
 
         await StorageAccessGuard.runShared(
             () => StorageBootstrap.initialize(options),
