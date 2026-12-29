@@ -1,5 +1,5 @@
 import { INetworkConfig, NetworkId, NetworkName } from "@domains/Network";
-import { ITableRecord } from "@domains/TableService";
+import { ITableRecord, ITableService } from "@domains/TableService";
 import { IStorageFabricOptions } from "@fabrics/storage";
 import { BaseStorageRepository } from "@domains/BaseStorageRepository";
 
@@ -16,8 +16,11 @@ export interface ICustomNetworkStorageRecord extends ITableRecord {
 export class CustomNetworksStorageRepository extends BaseStorageRepository<ICustomNetworkStorageRecord> {
     private static instance: CustomNetworksStorageRepository;
 
-    public constructor(options?: IStorageFabricOptions) {
-        super(CUSTOM_NETWORKS_DATA_KEY, options);
+    public constructor(
+        options?: IStorageFabricOptions,
+        storage?: ITableService<ITableRecord>,
+    ) {
+        super(CUSTOM_NETWORKS_DATA_KEY, options, storage);
     }
 
     public static getInstance(

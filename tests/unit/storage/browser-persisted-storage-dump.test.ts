@@ -154,3 +154,52 @@ test("cache records stay in their selected IndexedDB database", async (t) => {
     );
     assert.deepEqual(await InsensitiveCacheStorageManager.get(record.id), record);
 });
+
+test("StorageManager isolates writes and clears by database", async (t) => {
+    const source = { storage: BrowserStorage.getInstance("manager-source") };
+    const target = { storage: BrowserStorage.getInstance("manager-target") };
+    const sourceNetwork = {
+        id: "shared-network-id",
+        name: "Source network",
+        config: CUSTOM_NETWORK_CONFIG,
+        isDefault: false,
+    };
+    const targetNetwork = { ...sourceNetwork, name: "Target network" };
+    const defaultNetworks = await StorageManager.getCustomNetworks();
+
+    t.after(() => {
+        StorageManager.close(target);
+        StorageManager.close(source);
+    });
+
+    await StorageManager.init(source);
+    await StorageManager.init(target);
+    await StorageManager.saveCustomNetwork(sourceNetwork, source);
+    await StorageManager.saveCustomNetwork(targetNetwork, target);
+
+    assert.deepEqual(
+        (await StorageManager.getCustomNetworks(source)).map(({ name }) => name),
+        [sourceNetwork.name],
+    );
+    assert.deepEqual(
+        (await StorageManager.getCustomNetworks(target)).map(({ name }) => name),
+        [targetNetwork.name],
+    );
+    assert.deepEqual(
+        await StorageManager.getCustomNetworks(),
+        defaultNetworks,
+    );
+
+    StorageManager.close(target);
+
+    assert.equal(source.storage.isInitialized(), true);
+    assert.equal(target.storage.isInitialized(), false);
+
+    await StorageManager.clear(target);
+
+    assert.deepEqual(await StorageManager.getCustomNetworks(target), []);
+    assert.deepEqual(
+        (await StorageManager.getCustomNetworks(source)).map(({ name }) => name),
+        [sourceNetwork.name],
+    );
+});

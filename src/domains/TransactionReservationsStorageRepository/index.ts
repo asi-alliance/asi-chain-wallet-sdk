@@ -1,5 +1,5 @@
 import { NetworkId } from "@domains/Network";
-import { ITableRecord } from "@domains/TableService";
+import { ITableRecord, ITableService } from "@domains/TableService";
 import { IStorageFabricOptions } from "@fabrics/storage";
 import { BaseStorageRepository } from "@domains/BaseStorageRepository";
 import { EncryptedData } from "@services/Crypto";
@@ -18,8 +18,11 @@ export interface ITransactionReservationsStorageRecord extends ITableRecord {
 export class TransactionReservationsStorageRepository extends BaseStorageRepository<ITransactionReservationsStorageRecord> {
     private static instance: TransactionReservationsStorageRepository;
 
-    public constructor(options?: IStorageFabricOptions) {
-        super(TRANSACTION_RESERVATIONS_DATA_KEY, options);
+    public constructor(
+        options?: IStorageFabricOptions,
+        storage?: ITableService<ITableRecord>,
+    ) {
+        super(TRANSACTION_RESERVATIONS_DATA_KEY, options, storage);
     }
 
     public static getInstance(

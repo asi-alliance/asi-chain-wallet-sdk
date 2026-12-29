@@ -1,7 +1,7 @@
 import { IStorageFabricOptions } from "@fabrics/storage";
 import { BaseStorageRepository } from "@domains/BaseStorageRepository";
 import { EncryptedData } from "@services/Crypto";
-import { ITableRecord } from "@domains/TableService";
+import { ITableRecord, ITableService } from "@domains/TableService";
 import { WalletTypes } from "@domains/Signer";
 
 const SIGNERS_DATA_KEY: string = "SIGNERS";
@@ -29,8 +29,11 @@ export interface ISignerStorageRecord extends ITableRecord {
 export class SignersStorageRepository extends BaseStorageRepository<ISignerStorageRecord> {
     private static instance: SignersStorageRepository;
 
-    public constructor(options?: IStorageFabricOptions) {
-        super(SIGNERS_DATA_KEY, options);
+    public constructor(
+        options?: IStorageFabricOptions,
+        storage?: ITableService<ITableRecord>,
+    ) {
+        super(SIGNERS_DATA_KEY, options, storage);
     }
 
     public static getInstance(
