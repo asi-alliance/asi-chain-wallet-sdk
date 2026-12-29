@@ -20,7 +20,7 @@ import Signer, { TSigningContext, WalletTypes } from "@domains/Signer";
 import DeployService from "@services/DeployService";
 import BlockService from "@services/BlockService";
 import NodeApiAdapter from "@domains/NodeApiAdapter";
-import { createDeployPhlo, getDefaultPhloLimit, IDeployPhlo } from "@fabrics/deployPhlo";
+import { createDeployPhlo, getDefaultPhloLimit, getDeployDefaults, IDeployPhlo } from "@fabrics/deployPhlo";
 
 const { blake2bHex } = blakejs;
 
@@ -82,26 +82,27 @@ export default class TransactionService {
     }
 
     public async signDeploy(
-        {
+        payload: IDeployPayload,
+        beforeSigning?: TBeforeDeploySigning,
+    ): Promise<SignedResult> {
+        const {
             walletType,
             account,
             signer,
             term,
-            phloLimit,
+            phloLimit: requestedLimit,
             phloPrice,
             shardId,
             passwordProvider,
-        }: IDeployPayload,
-        beforeSigning?: TBeforeDeploySigning,
-        defaultPhloLimit?: number,
-    ): Promise<SignedResult> {
+        } = payload;
+        const defaults = getDeployDefaults(payload);
         const api: NodeApiAdapter = this.nodeApiProvider.getApi();
         const { minPhloPrice, maxPhloLimit, shardId: signingShard } =
             await this.nodeApiProvider.getNetworkSession().getSigningParameters(shardId);
 
-        if (phloLimit === undefined) {
-            phloLimit = getDefaultPhloLimit(maxPhloLimit, defaultPhloLimit);
-        }
+        const phloLimit = requestedLimit === undefined
+            ? getDefaultPhloLimit(maxPhloLimit, defaults?.phloLimit)
+            : requestedLimit;
 
         ensureValid(
             validateDeployPayload(

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { parsePosResult } from "@domains/Deploy/posResult";
+import { parsePosResult } from "@services/ValidatorOperation/posResult";
 
 const BOND_SUCCESS_RESPONSE: unknown = {
     expr: [{ ExprTuple: { data: [{ ExprBool: { data: true } }] } }],

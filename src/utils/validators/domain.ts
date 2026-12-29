@@ -338,6 +338,29 @@ export const ensureValid = (
     }
 };
 
+export const validatePositiveUint256 = (
+    value: unknown,
+    label: string = "Amount",
+): { isValid: boolean; error?: string } => {
+    if (typeof value !== "bigint") {
+        return { isValid: false, error: `${label} must be a bigint` };
+    }
+    if (value <= 0n) {
+        return { isValid: false, error: `${label} must be greater than zero` };
+    }
+    if (!isUint256(value)) {
+        return { isValid: false, error: `${label} exceeds uint256` };
+    }
+    return { isValid: true };
+};
+
+export const validateValidatorOperationKind = (
+    kind: unknown,
+): { isValid: boolean; error?: string } =>
+    kind === "bond" || kind === "withdraw"
+        ? { isValid: true }
+        : { isValid: false, error: "Unknown validator operation" };
+
 export const validatePositiveAmount = (
     amount: bigint,
 ): { isValid: boolean; error?: string } => {

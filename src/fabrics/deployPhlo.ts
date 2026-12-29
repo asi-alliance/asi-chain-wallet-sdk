@@ -8,6 +8,16 @@ export interface IDeployPhlo {
     maxPhloCharge: bigint;
 }
 
+// Wallet copies deploy details when building the signing payload. Keep internal
+// defaults separate from caller-supplied fields and serialized deploy data.
+export const DEPLOY_DEFAULTS = Symbol("deployDefaults");
+
+export interface IPreparedDeploy extends TDeployDetails {
+    [DEPLOY_DEFAULTS]?: { phloLimit: number };
+}
+
+export const getDeployDefaults = (details: IPreparedDeploy) => details[DEPLOY_DEFAULTS];
+
 export const getDefaultPhloLimit = (
     maxPhloLimit: bigint | null,
     defaultLimit: number = DEFAULT_PHLO_LIMIT,

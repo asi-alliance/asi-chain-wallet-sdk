@@ -579,7 +579,6 @@ export default class Wallet {
         payload: TDeployDetails,
         passwordProvider?: SecretsProvider,
         beforeSigning?: TBeforeDeploySigning,
-        defaultPhloLimit?: number,
     ): Promise<SignedResult> {
         return this.runAccountOperation(accountId, (account: Account) =>
             ApiClientManager.getInstance().runNetworkOperation(() =>
@@ -592,7 +591,6 @@ export default class Wallet {
                         passwordProvider,
                     },
                     beforeSigning,
-                    defaultPhloLimit,
                 ),
             ),
         );

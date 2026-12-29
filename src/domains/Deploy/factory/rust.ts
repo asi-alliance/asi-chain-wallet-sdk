@@ -1,6 +1,7 @@
 import { Address } from "@domains/Wallet";
 import { MAX_INT64 } from "@utils/constants";
 import { isUint256 } from "@utils/guards";
+import { ensureValid, validatePositiveUint256 } from "@utils/validators";
 import { escapeRholangString } from "./index";
 
 export const createRustCheckBalanceDeploy = (address: Address): string => {
@@ -100,22 +101,8 @@ const createRustPoSDeploy = (call: string): string => `
     }
 `;
 
-export const ensureValidBondStake = (stake: unknown): void => {
-    if (typeof stake !== "bigint") {
-        throw new Error("Bond stake must be a bigint");
-    }
-
-    if (stake <= 0n) {
-        throw new Error("Bond stake must be greater than zero");
-    }
-
-    if (!isUint256(stake)) {
-        throw new Error("Bond stake exceeds uint256");
-    }
-};
-
 export const createRustBondDeploy = (stake: bigint): string => {
-    ensureValidBondStake(stake);
+    ensureValid(validatePositiveUint256(stake, "Bond stake"), { context: "createRustBondDeploy" });
 
     return createRustPoSDeploy(
         `@PoS!("bond", *deployerId, ${stake}n, *resultCh)`,

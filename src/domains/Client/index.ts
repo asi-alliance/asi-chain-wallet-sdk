@@ -32,9 +32,8 @@ import {
 import Wallet, { Address } from "@domains/Wallet";
 import Account from "@domains/Account";
 import { PhloPrice } from "@domains/Deploy";
-import { ensureValidBondStake } from "@domains/Deploy/factory/rust";
 import ClientLifecycleGuard from "@services/ClientLifecycleGuard";
-import { ensureValidatorProfile } from "@services/ValidatorOperation";
+import ValidatorOperation from "@services/ValidatorOperation";
 import ClosableDomain from "@domains/ClosableDomain";
 import SecretsProvider from "@domains/SecretsProvider";
 import type { ISignerRecord } from "@domains/Signer";
@@ -1427,10 +1426,7 @@ export default class Client extends ClosableDomain {
     ): Promise<IValidatorOperationResult> {
         return ApiClientManager.getInstance().runNetworkOperation(
             () => StorageAccessGuard.runShared(async () => {
-                ensureValidatorProfile(this.getCurrentNetwork().config.nodeApiProfile);
-                if (details.kind === "bond") {
-                    ensureValidBondStake(details.stake);
-                }
+                ValidatorOperation.validate(details);
                 return this.withDeploySession(
                     details.kind === "bond" ? "bondValidator" : "withdrawValidator",
                     walletId,

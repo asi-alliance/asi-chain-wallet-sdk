@@ -23,6 +23,8 @@ import {
     ObserverClient,
     PosResultUnavailableError,
     ReservationActionInProgressError,
+    ReservationAdapter,
+    TValidatorDeployDetails,
     StorageBusyError,
     UnknownAccountError,
     UnsupportedValidatorOperationError,
@@ -35,7 +37,7 @@ import StorageManager from "@services/StorageManager";
 import { encodeBase16, MAX_UINT256 } from "@utils/index";
 import { DEFAULT_PHLO_LIMIT, RequirePassword } from "@config/index";
 import { DeployWatchCancelledError, IDeployConfirmedResult } from "@services/DeployStatusPoller";
-import { createPosResultReader } from "@services/ValidatorOperation";
+import PosResultReader from "@services/ValidatorOperation/PosResultReader";
 import { createHeldStep, FAKE_NETWORK, sendJson, startFakeNode } from "./fakeNode";
 
 const ASI = 10n ** 18n;
@@ -141,6 +143,8 @@ const configurePolling = (t: TestContext, timeoutMs?: number) => {
 test("bond reserves the exact stake and signed fee before submission and restores both after restart", async (t) => {
     const { node, client, target, bond, account, stored, signerId, createClient } = await setup(t);
     const { walletId, accountId } = target;
+    const session = ApiClientManager.getInstance().getNetworkSession();
+    const parameters = t.mock.method(session, "getSigningParameters");
     const held = node.holdSubmitResponse();
     const request = { ...bond, term: "Nil", deployer: "ignored", kind: "withdraw" };
     const pending = client.bondValidator(request);
@@ -160,6 +164,7 @@ test("bond reserves the exact stake and signed fee before submission and restore
     assertSignature(signed, account.getPublicKey());
     assert.equal(signed.data.term, createRustBondDeploy(STAKE));
     assert.equal(signed.data.phloPrice, PRICE.toString());
+    assert.equal(parameters.mock.callCount(), 1);
     assert.equal(signed.data.phloLimit, 10_000_000);
     assert.equal(signed.data.shardId, "test");
     assert.equal(await client.getAvailableBalance(walletId, accountId), 99n * ASI);
@@ -211,6 +216,30 @@ test("validator signing enforces the profile, account, session, uint256 total an
     assert.deepEqual(await stored(), []);
     await client.bondValidator(bond, PASSWORD);
     assert.equal(await client.getAvailableBalance(target.walletId, target.accountId), 0n);
+});
+
+test("direct adapter calls reject invalid validator operations before signing", async (t) => {
+    const { client, wallet, target, node, stored } = await setup(t);
+    const adapter = new ReservationAdapter([]);
+    t.after(() => adapter.dispose());
+    const sign = t.mock.method(wallet, "signDeploy");
+
+    await assert.rejects(
+        adapter.deployValidator(wallet, target.accountId, { kind: "unknown" } as unknown as TValidatorDeployDetails),
+        /Unknown validator operation/,
+    );
+    await assert.rejects(
+        adapter.deployValidator(wallet, target.accountId, { kind: "bond", stake: 0n }),
+        /Bond stake/,
+    );
+    client.setNetwork(client.getNetworks()[1].id);
+    await assert.rejects(
+        adapter.deployValidator(wallet, target.accountId, { kind: "withdraw" }),
+        UnsupportedValidatorOperationError,
+    );
+    assert.equal(sign.mock.callCount(), 0);
+    assert.deepEqual(node.getSubmittedDeploys(), []);
+    assert.deepEqual(await stored(), []);
 });
 
 test("the every-signature policy authorizes a single validator operation without retaining the session", async (t) => {
@@ -457,9 +486,9 @@ test("a confirmation without a hash must recheck the same finalized deploy on th
     const { reads } = await setup(t, {
         getDeploy: (deployId) => ({ deployId, finalizationState, blockHash: "canonical" }),
     });
-    const read = createPosResultReader(
+    const { getPosResult: read } = new PosResultReader(
         ApiClientManager.getInstance().getObserverClient(),
-        async () => ({ deployId: "abcd" }),
+        async () => ({ deployId: "abcd", execution: "ok" }),
         new AbortController().signal,
     );
     await assert.rejects(read(), PosResultUnavailableError);

@@ -7,11 +7,9 @@ import { NodeApiProfile } from "@domains/NodeApiProfile";
 import { DeployStatus, IDeployStatusResult } from "@domains/Deploy";
 import TransactionReservationFabric from "@fabrics/transactionReservation";
 import {
-    DeployExecutionError,
     DeployTimeoutError,
     DeployVerdictError,
     DomainClosedError,
-    PosResultUnavailableError,
 } from "@domains/CustomError";
 import { ITransactionReservation } from "@domains/Transaction";
 import DeployStatusPoller, {
@@ -40,6 +38,10 @@ export interface ITransactionReservationsManagerOptions {
     ) => void;
     watchCallbacks?: IDeployWatchCallbacks;
     watchOptions?: IDeployWatchOptions;
+}
+
+export interface IDeployExecutionResult extends IDeployConfirmedResult {
+    execution: "ok" | "failed" | "unavailable";
 }
 
 interface Subscription {
@@ -239,49 +241,6 @@ export default class TransactionReservationsManager
         }
     }
 
-    public subscribe(
-        reservationId: string,
-        callbacks: IDeployWatchCallbacks,
-        tracked?: ITransactionReservation,
-    ): () => void {
-        return this.attach(reservationId, { callbacks }, tracked);
-    }
-
-    public waitForExecution(tracked: ITransactionReservation): Promise<IDeployConfirmedResult> {
-        return new Promise((resolve, reject) => {
-            let finalized: Extract<IDeployStatusResult, { status: DeployStatus.FINALIZED }> | undefined;
-            this.attach(tracked.id, {
-                callbacks: {
-                    onSnapshot: ({ result }) => {
-                        finalized = result.status === DeployStatus.FINALIZED ? result : undefined;
-                    },
-                    onConfirmed: (result) => {
-                        if (finalized?.executionUnavailable) {
-                            reject(new PosResultUnavailableError(result.deployId));
-                        } else if (finalized?.executionFailed) {
-                            reject(new DeployExecutionError(result.deployId));
-                        } else {
-                            resolve(result);
-                        }
-                    },
-                    onError: reject,
-                },
-                cancel: () => {
-                    if (!this.active) {
-                        reject(new DomainClosedError(this.constructor.name));
-                    } else if (Date.now() >= tracked.expirationTime) {
-                        reject(new DeployTimeoutError(
-                            tracked.details.deployId,
-                            tracked.expirationTime - tracked.details.timestamp.getTime(),
-                        ));
-                    } else {
-                        reject(new DeployWatchCancelledError());
-                    }
-                },
-            }, tracked);
-        });
-    }
-
     private attach(
         reservationId: string,
         subscription: Subscription,
@@ -345,6 +304,45 @@ export default class TransactionReservationsManager
         }
 
         return () => { subscribers.delete(subscription); };
+    }
+
+    public subscribe(
+        reservationId: string,
+        callbacks: IDeployWatchCallbacks,
+        tracked?: ITransactionReservation,
+    ): () => void {
+        return this.attach(reservationId, { callbacks }, tracked);
+    }
+
+    public waitForExecution(tracked: ITransactionReservation): Promise<IDeployExecutionResult> {
+        return new Promise((resolve, reject) => {
+            let execution: IDeployExecutionResult["execution"] = "unavailable";
+            this.attach(tracked.id, {
+                callbacks: {
+                    onSnapshot: ({ result }) => {
+                        if (result.status !== DeployStatus.FINALIZED || result.executionUnavailable) {
+                            execution = "unavailable";
+                        } else {
+                            execution = result.executionFailed ? "failed" : "ok";
+                        }
+                    },
+                    onConfirmed: (result) => resolve({ ...result, execution }),
+                    onError: reject,
+                },
+                cancel: () => {
+                    if (!this.active) {
+                        reject(new DomainClosedError(this.constructor.name));
+                    } else if (Date.now() >= tracked.expirationTime) {
+                        reject(new DeployTimeoutError(
+                            tracked.details.deployId,
+                            tracked.expirationTime - tracked.details.timestamp.getTime(),
+                        ));
+                    } else {
+                        reject(new DeployWatchCancelledError());
+                    }
+                },
+            }, tracked);
+        });
     }
 
     public getByAccountId(
