@@ -41,6 +41,7 @@ import type { ISignerRecord } from "@domains/Signer";
 import ReservationAdapter, {
     IReservedOperationResult,
     IValidatorOperationResult,
+    TValidatorDeployDetails,
 } from "@domains/ReservationAdapter";
 import {
     ITransactionReservation,
@@ -1377,22 +1378,67 @@ export default class Client extends ClosableDomain {
         );
     }
 
+    private async withDeploySession<T extends IReservedOperationResult>(
+        method: "deploy" | "bondValidator" | "withdrawValidator",
+        walletId: string,
+        password: string | undefined,
+        submit: (adapter: ReservationAdapter, wallet: Wallet, provider?: SecretsProvider) => Promise<T>,
+    ): Promise<T> {
+        const wallet = this.getOpenWallet(walletId);
+        const provider = password !== undefined ? this.createPasswordProvider(password) : undefined;
+        await this.ensureSession(wallet, provider);
+
+        const adapter = this.reservationAdapterManager.get(walletId);
+        if (!adapter) {
+            throw new Error(`Client.${method}: Not found reservation adapter`);
+        }
+
+        return submit(adapter, wallet, provider);
+    }
+
+    @EnsureActive
+    @TrackOperation
     public deploy(
-        {
-            walletId,
-            accountId,
-            term,
-            phloLimit,
-            phloPrice,
-            shardId,
-        }: IDeployRequest,
+        { walletId, accountId, term, phloLimit, phloPrice, shardId }: IDeployRequest,
         password?: string,
     ): Promise<IReservedOperationResult> {
-        return this.runReservedDeploy(
-            { method: "deploy", walletId },
-            password,
-            (adapter, wallet, provider) =>
-                adapter.deploy(wallet, accountId, { term, phloLimit, phloPrice, shardId }, provider),
+        const manager = ApiClientManager.getInstance();
+        const session = manager.getNetworkSession();
+        return StorageAccessGuard.runShared(async () => {
+            if (manager.getNetworkSession() !== session) {
+                throw new Error("Client.deploy: Network changed while waiting for storage access");
+            }
+            return manager.runNetworkOperation(
+                () => this.withDeploySession("deploy", walletId, password, (adapter, wallet, provider) =>
+                    adapter.deploy(wallet, accountId, { term, phloLimit, phloPrice, shardId }, provider),
+                ),
+                { onBusyChanged: this.emitNetworkBusyChanged.bind(this) },
+            );
+        });
+    }
+
+    @EnsureActive
+    @TrackOperation
+    private runValidatorDeploy(
+        walletId: string,
+        accountId: string,
+        details: TValidatorDeployDetails,
+        password?: string,
+    ): Promise<IValidatorOperationResult> {
+        return ApiClientManager.getInstance().runNetworkOperation(
+            () => StorageAccessGuard.runShared(async () => {
+                ensureValidatorProfile(this.getCurrentNetwork().config.nodeApiProfile);
+                if (details.kind === "bond") {
+                    ensureValidBondStake(details.stake);
+                }
+                return this.withDeploySession(
+                    details.kind === "bond" ? "bondValidator" : "withdrawValidator",
+                    walletId,
+                    password,
+                    (adapter, wallet, provider) => adapter.deployValidator(wallet, accountId, details, provider),
+                );
+            }),
+            { onBusyChanged: this.emitNetworkBusyChanged.bind(this) },
         );
     }
 
@@ -1400,12 +1446,8 @@ export default class Client extends ClosableDomain {
         { walletId, accountId, stake, phloLimit, phloPrice, shardId }: IBondValidatorRequest,
         password?: string,
     ): Promise<IValidatorOperationResult> {
-        return this.runReservedDeploy(
-            { method: "bondValidator", walletId, stake },
-            password,
-            (adapter, wallet, provider) => adapter.deployValidator(
-                wallet, accountId, { kind: "bond", stake, phloLimit, phloPrice, shardId }, provider,
-            ),
+        return this.runValidatorDeploy(
+            walletId, accountId, { kind: "bond", stake, phloLimit, phloPrice, shardId }, password,
         );
     }
 
@@ -1413,54 +1455,8 @@ export default class Client extends ClosableDomain {
         { walletId, accountId, phloLimit, phloPrice, shardId }: IWithdrawValidatorRequest,
         password?: string,
     ): Promise<IValidatorOperationResult> {
-        return this.runReservedDeploy(
-            { method: "withdrawValidator", walletId },
-            password,
-            (adapter, wallet, provider) => adapter.deployValidator(
-                wallet, accountId, { kind: "withdraw", phloLimit, phloPrice, shardId }, provider,
-            ),
-        );
-    }
-
-    @EnsureActive
-    @TrackOperation
-    private runReservedDeploy<T extends IReservedOperationResult>(
-        request:
-            | { method: "deploy" | "withdrawValidator"; walletId: string }
-            | { method: "bondValidator"; walletId: string; stake: bigint },
-        password: string | undefined,
-        submit: (adapter: ReservationAdapter, wallet: Wallet, provider?: SecretsProvider) => Promise<T>,
-    ): Promise<T> {
-        return ApiClientManager.getInstance().runNetworkOperation(
-            () => StorageAccessGuard.runShared(async () => {
-                const { method, walletId } = request;
-                if (method !== "deploy") {
-                    ensureValidatorProfile(this.getCurrentNetwork().config.nodeApiProfile);
-                }
-                if (method === "bondValidator") {
-                    ensureValidBondStake(request.stake);
-                }
-                const wallet: Wallet = this.getOpenWallet(walletId);
-
-                const passwordProvider: SecretsProvider | undefined =
-                    password !== undefined
-                        ? this.createPasswordProvider(password)
-                        : undefined;
-
-                await this.ensureSession(wallet, passwordProvider);
-
-                const reservationAdapter: ReservationAdapter | null =
-                    this.reservationAdapterManager.get(walletId);
-
-                if (!reservationAdapter) {
-                    throw new Error(
-                        `Client.${method}: Not found reservation adapter`,
-                    );
-                }
-
-                return submit(reservationAdapter, wallet, passwordProvider);
-            }),
-            { onBusyChanged: this.emitNetworkBusyChanged.bind(this) },
+        return this.runValidatorDeploy(
+            walletId, accountId, { kind: "withdraw", phloLimit, phloPrice, shardId }, password,
         );
     }
 

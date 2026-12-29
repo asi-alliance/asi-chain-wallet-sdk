@@ -7,12 +7,17 @@ import {
 } from "@domains/CustomError";
 import { DeployStatus } from "@domains/Deploy";
 import { parsePosResult, TPosResult, UnverifiedPosBlockError } from "@domains/Deploy/posResult";
+import { matchesObserverDeployId } from "@domains/NodeApiAdapter/deployId";
 import { getExecutionStatus } from "@domains/NodeApiAdapter/Rust";
 import { NodeApiProfile } from "@domains/NodeApiProfile";
 import ObserverClient, { IDataAtNameByBlockHashBody } from "@domains/ObserverClient";
 import type { IDeployConfirmedResult } from "@services/DeployStatusPoller";
 import { ReadRateLimitError } from "@services/ReadRateLimiter";
+import { HTTP_NOT_FOUND_STATUS } from "@utils/constants";
+import { getErrorResponse } from "@utils/functions";
 import { isDeployVerdictStatus, isNonEmptyString, isRecord } from "@utils/guards";
+
+const HTTP_GONE_STATUS = 410;
 
 export const ensureValidatorProfile = (profile: NodeApiProfile): void => {
     if (profile !== NodeApiProfile.RUST) {
@@ -26,7 +31,7 @@ const getFinalizedBlockHash = async (
     signal: AbortSignal,
 ): Promise<string> => {
     const deploy = await observer.getDeploy(deployId, signal);
-    if (!isRecord(deploy) || (deploy.deployId !== undefined && deploy.deployId !== deployId)) {
+    if (!isRecord(deploy) || !matchesObserverDeployId(deploy.deployId, deployId)) {
         throw new PosResultUnavailableError(deployId);
     }
     if (isDeployVerdictStatus(deploy.finalizationState)) {
@@ -65,7 +70,11 @@ export const createPosResultReader = (
         } catch (error) {
             if (signal.aborted) throw new DomainClosedError("ReservationAdapter");
             if (error instanceof DeployExecutionError || error instanceof DeployVerdictError) throw error;
-            if (error instanceof UnverifiedPosBlockError) confirmed = { deployId };
+            const status = getErrorResponse(error)?.status;
+            if (error instanceof UnverifiedPosBlockError ||
+                status === HTTP_NOT_FOUND_STATUS || status === HTTP_GONE_STATUS) {
+                confirmed = { deployId };
+            }
             throw new PosResultUnavailableError(
                 deployId,
                 error instanceof ReadRateLimitError ? error : undefined,

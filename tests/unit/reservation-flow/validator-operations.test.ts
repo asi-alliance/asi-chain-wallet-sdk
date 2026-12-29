@@ -23,10 +23,12 @@ import {
     ObserverClient,
     PosResultUnavailableError,
     ReservationActionInProgressError,
+    StorageBusyError,
     UnknownAccountError,
     UnsupportedValidatorOperationError,
     WalletLockedError,
 } from "@domains/index";
+import { ClientEvent } from "@services/ClientEventBus";
 import SignerService, { SignedResult } from "@services/Signer";
 import StorageAccessGuard from "@services/StorageAccessGuard";
 import StorageManager from "@services/StorageManager";
@@ -258,6 +260,38 @@ test("validator calls respect network precision, caps, explicit shard and wide p
     assert.equal(reservations[1].nativeTokenDecimals, 8);
 });
 
+test("an ordinary deploy refused by storage does not announce network activity", async (t) => {
+    const { client, target, node } = await setup(t);
+    const busy = t.mock.fn();
+    client.getEventBus().on(ClientEvent.NETWORK_BUSY_CHANGED, busy);
+    await StorageAccessGuard.runExclusive(async () => {
+        await assert.rejects(client.deploy({ ...target, term: "Nil" }), StorageBusyError);
+    });
+    assert.equal(busy.mock.callCount(), 0);
+    assert.equal(node.getSubmittedDeploys().length, 0);
+});
+
+test("an ordinary deploy cannot follow a network switch while waiting for storage", async (t) => {
+    const { client, target, node } = await setup(t);
+    const [, other] = client.getNetworks();
+    const held = createHeldStep();
+    const runShared = StorageAccessGuard.runShared.bind(StorageAccessGuard);
+    t.mock.method(StorageAccessGuard, "runShared", async (operation: () => Promise<unknown>) => {
+        await held.wait();
+        return runShared(operation);
+    }, { times: 1 });
+
+    const pending = client.deploy({ ...target, term: "Nil" });
+    await held.reached;
+    try {
+        client.setNetwork(other.id);
+    } finally {
+        held.release();
+    }
+    await assert.rejects(pending, /Network changed/);
+    assert.equal(node.getSubmittedDeploys().length, 0);
+});
+
 test("the signing network is busy while the validator operation waits for storage access", async (t) => {
     const { client, bond, node } = await setup(t);
     const [, other] = client.getNetworks();
@@ -379,6 +413,30 @@ test("a conflicting channel block invalidates the cached hash and allows a fresh
     })));
     assert.equal(node.getSubmittedDeploys().length, 1);
 });
+
+for (const status of [404, 410]) {
+    test(`HTTP ${status} invalidates the PoS block and retry rechecks the same deploy`, async (t) => {
+        let missing = true;
+        const { client, target, node, reads } = await setup(t, {
+            getDeploy: (deployId) => ({
+                ...FINALIZED, deployId: deployId.toUpperCase(), blockHash: missing ? "old" : "canonical",
+            }),
+            reply: (response) => {
+                if (!missing) return sendJson(response, ACCEPTED);
+                response.writeHead(status);
+                response.end();
+            },
+        });
+        const operation = await client.withdrawValidator(target);
+        await assert.rejects(operation.getPosResult(), PosResultUnavailableError);
+        missing = false;
+        assert.deepEqual(await operation.getPosResult(), { success: true });
+        assert.deepEqual(reads, ["old", "canonical"].map((blockHash) => ({
+            blockHash, name: { UnforgDeploy: { data: operation.deployId } },
+        })));
+        assert.equal(node.getSubmittedDeploys().length, 1);
+    });
+}
 
 test("malformed execution metadata cannot produce a PoS verdict", async (t) => {
     let metadata: object = {};

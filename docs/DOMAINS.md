@@ -448,6 +448,10 @@ deploy-watch callbacks to that reservation. Both also run inside
 `ApiClientManager.runNetworkOperation`, which marks the network busy for the
 duration and reports it through `onNetworkBusyChanged`.
 
+An ordinary `deploy` acquires storage access before marking the network busy.
+If the network session changes while it waits for storage, the call fails
+before signing.
+
 The reservation is written to storage **before** the deploy is submitted, and the
 `deployId` is the local deploy signature, known before the node answers. A crash
 or a reload while the request is in flight therefore cannot lose the lock on the
@@ -597,7 +601,8 @@ requires the channel response to include the requested `block.blockHash`.
 If either response marks the block as unfinalized, the hash is missing or
 different, or execution metadata is malformed, `getPosResult()` rejects with
 `PosResultUnavailableError`. The next call checks the deploy again on the
-original observer before reading the channel.
+original observer before reading the channel. The same retry rule applies
+when the channel read returns HTTP 404 (missing block) or 410 (pruned state).
 
 | Outcome | `getPosResult()` |
 | --- | --- |
