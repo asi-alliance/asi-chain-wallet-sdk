@@ -7,7 +7,6 @@ import {
 import {
     PersistedStorageExportError,
     StorageBusyError,
-    StorageOperation,
     UnknownErrorReason,
 } from "@domains/CustomError";
 import SecretsProvider from "@domains/SecretsProvider";
@@ -150,10 +149,7 @@ export default class ExportPersistedStorageService {
         }
 
         try {
-            const storage = persistedStorageFabric(
-                StorageOperation.OPEN_DATABASE,
-                options,
-            );
+            const storage = persistedStorageFabric(options);
 
             return await StorageAccessGuard.runExclusive(
                 () =>

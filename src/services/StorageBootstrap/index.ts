@@ -146,10 +146,7 @@ class StorageBootstrap {
     public static clear = async (
         storageOptions?: IStorageFabricOptions,
     ): Promise<void> => {
-        const storage = persistedStorageFabric(
-            StorageOperation.CLEAR_DATABASE,
-            storageOptions,
-        );
+        const storage = persistedStorageFabric(storageOptions);
 
         await StorageAccessGuard.runExclusive(
             async () => {

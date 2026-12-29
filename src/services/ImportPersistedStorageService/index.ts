@@ -10,7 +10,6 @@ import {
     PersistedStorageImportRejectedError,
     PersistedStorageImportRejection,
     StorageBusyError,
-    StorageOperation,
     UnknownErrorReason,
     UnsupportedEncryptionVersionError,
 } from "@domains/CustomError";
@@ -325,10 +324,7 @@ export default class ImportPersistedStorageService {
                 passwordProvider,
             );
 
-        const storage = persistedStorageFabric(
-            StorageOperation.OPEN_DATABASE,
-            options,
-        );
+        const storage = persistedStorageFabric(options);
 
         const metadataRepository =
             StorageMetadataRepositoryRegistry.forStorage(storage);

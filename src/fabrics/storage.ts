@@ -22,7 +22,7 @@ export const storageAccessFabric = (
     return storage instanceof NodeStorage ? storage : null;
 };
 
-const selectStorage = (
+export const persistedStorageFabric = (
     options?: IStorageFabricOptions,
 ): ITableService<ITableRecord> =>
     typeof window !== "undefined"
@@ -46,7 +46,7 @@ export const runtimeStorageFabric = (
         );
     }
 
-    return selectStorage(options);
+    return persistedStorageFabric(options);
 };
 
 export const storageFabric = (
@@ -55,28 +55,6 @@ export const storageFabric = (
     const storage = runtimeStorageFabric(options);
 
     StorageAccessGuard.setDefaultScope(storageAccessFabric(storage));
-
-    return storage;
-};
-
-export const persistedStorageFabric = (
-    operation: StorageOperation,
-    options?: IStorageFabricOptions,
-): ITableService<ITableRecord> => {
-    const storage = selectStorage(options);
-    const directory = options?.nodeStorageDir;
-
-    if (
-        storage instanceof NodeStorage &&
-        directory !== undefined &&
-        !storage.usesDirectory(directory)
-    ) {
-        throw new StorageOperationError(
-            operation,
-            directory,
-            "NodeStorage is already bound to another directory",
-        );
-    }
 
     return storage;
 };
