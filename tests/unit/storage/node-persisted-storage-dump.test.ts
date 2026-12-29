@@ -28,7 +28,7 @@ const storageOptions = {
 
 runPersistedStorageDumpContract(test, storageOptions);
 
-test("import uses the destination directory for records and metadata", async () => {
+test("import and clear affect only the destination directory", async () => {
     const database = storageFabric(storageOptions);
     const metadata =
         StorageMetadataStorageRepository.getInstance(storageOptions);
@@ -87,6 +87,20 @@ test("import uses the destination directory for records and metadata", async () 
         assert.deepEqual(
             await target.getById(CUSTOM_NETWORKS_DATA_KEY, network.id),
             sourceRecord,
+        );
+
+        await StorageBootstrap.clear(targetOptions);
+
+        assert.equal(
+            await target.getById(CUSTOM_NETWORKS_DATA_KEY, network.id),
+            null,
+        );
+        assert.equal(
+            await target.getById(
+                STORAGE_METADATA_DATA_KEY,
+                STORAGE_SCHEMA_RECORD_ID,
+            ),
+            null,
         );
         assert.deepEqual(
             await database.getById(CUSTOM_NETWORKS_DATA_KEY, network.id),
