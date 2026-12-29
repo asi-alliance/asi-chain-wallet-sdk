@@ -10,9 +10,9 @@ import type {
     TValidatorDeployDetails,
 } from "@domains/ReservationAdapter";
 import { DEPLOY_DEFAULTS, IPreparedDeploy } from "@fabrics/deployPhlo";
+import PosResultReader from "@services/PosResultReader";
 import type { IDeployExecutionResult } from "@services/TransactionReservationsManager";
 import { ensureValid, validatePositiveUint256, validateValidatorOperationKind } from "@utils/validators";
-import PosResultReader from "./PosResultReader";
 
 export default class ValidatorOperation {
     public readonly stake: bigint;

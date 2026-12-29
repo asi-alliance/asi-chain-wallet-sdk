@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { parsePosResult } from "@services/ValidatorOperation/posResult";
+import PosResultReader from "@services/PosResultReader";
 
 const yes = { ExprBool: { data: true } };
 const no = { ExprBool: { data: false } };
@@ -18,22 +18,22 @@ for (const [name, entry] of [
 ] as const) {
     test(`pos result reads ${name} only at the requested final block`, () => {
         const accepted = { expr: [entry], block: { blockHash: "final" } };
-        assert.deepEqual(parsePosResult(accepted, "final"), { success: true });
-        assert.throws(() => parsePosResult({ ...accepted, error: "failed" }, "final"));
-        assert.throws(() => parsePosResult(accepted, "fork"));
-        assert.throws(() => parsePosResult({ expr: [entry, tuple(no, reason)] }));
+        assert.deepEqual(PosResultReader.parse(accepted, "final"), { success: true });
+        assert.throws(() => PosResultReader.parse({ ...accepted, error: "failed" }, "final"));
+        assert.throws(() => PosResultReader.parse(accepted, "fork"));
+        assert.throws(() => PosResultReader.parse({ expr: [entry, tuple(no, reason)] }));
         for (const isFinalized of [false, null, "true", 1]) {
             const block = { ...accepted.block, isFinalized };
-            assert.throws(() => parsePosResult({ ...accepted, block }, "final"));
+            assert.throws(() => PosResultReader.parse({ ...accepted, block }, "final"));
         }
     });
 }
 
 test("a positive verdict requires a block hash when a block is requested", () => {
     const accepted = { expr: [tuple(yes)] };
-    assert.deepEqual(parsePosResult({ ...accepted, block: { blockNumber: 76302 } }), { success: true });
-    assert.throws(() => parsePosResult(accepted, "final"));
-    assert.throws(() => parsePosResult({ ...accepted, block: {} }, "final"));
+    assert.deepEqual(PosResultReader.parse({ ...accepted, block: { blockNumber: 76302 } }), { success: true });
+    assert.throws(() => PosResultReader.parse(accepted, "final"));
+    assert.throws(() => PosResultReader.parse({ ...accepted, block: {} }, "final"));
 });
 
 test("pos result reads a failed verdict with its reason", () => {
@@ -50,23 +50,23 @@ test("pos result reads a failed verdict with its reason", () => {
         ],
     };
 
-    assert.deepEqual(parsePosResult(response), {
+    assert.deepEqual(PosResultReader.parse(response), {
         success: false,
         reason: "Bond is less than minimum!",
     });
 });
 
 test("pos result throws on responses without a verdict", () => {
-    assert.throws(() => parsePosResult(undefined), /missing/);
-    assert.throws(() => parsePosResult({ expr: [] }), /missing/);
+    assert.throws(() => PosResultReader.parse(undefined), /missing/);
+    assert.throws(() => PosResultReader.parse({ expr: [] }), /missing/);
     assert.throws(
-        () => parsePosResult({ expr: [{ ExprTuple: { data: [{}] } }] }),
+        () => PosResultReader.parse({ expr: [{ ExprTuple: { data: [{}] } }] }),
         /no boolean verdict/,
     );
 });
 
 test("pos result preserves a negative verdict without a reason", () => {
-    assert.deepEqual(parsePosResult({
+    assert.deepEqual(PosResultReader.parse({
         expr: [{ ExprTuple: { data: [{ ExprBool: { data: false } }] } }],
     }), { success: false });
 });
@@ -95,6 +95,6 @@ test("pos result refuses malformed and conflicting channel entries", () => {
         [tuple({ ...yes, ...reason })],
         [tuple({ ExprBool: { data: "true" } })],
     ]) {
-        assert.throws(() => parsePosResult({ expr }));
+        assert.throws(() => PosResultReader.parse({ expr }));
     }
 });

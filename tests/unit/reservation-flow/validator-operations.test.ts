@@ -37,7 +37,7 @@ import StorageManager from "@services/StorageManager";
 import { encodeBase16, MAX_UINT256 } from "@utils/index";
 import { DEFAULT_PHLO_LIMIT, RequirePassword } from "@config/index";
 import { DeployWatchCancelledError, IDeployConfirmedResult } from "@services/DeployStatusPoller";
-import PosResultReader from "@services/ValidatorOperation/PosResultReader";
+import PosResultReader from "@services/PosResultReader";
 import { createHeldStep, FAKE_NETWORK, sendJson, startFakeNode } from "./fakeNode";
 
 const ASI = 10n ** 18n;

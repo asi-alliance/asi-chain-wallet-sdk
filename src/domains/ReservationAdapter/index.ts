@@ -25,7 +25,6 @@ import {
     SUBMISSION_SETTLE_TIMEOUT_MS,
 } from "@config/index";
 import { NodeApiProfile } from "@domains/NodeApiProfile";
-import type { TPosResult } from "@domains/Deploy/posResult";
 import ValidatorOperation from "@services/ValidatorOperation";
 import { IDeployWatchCallbacks } from "@services/DeployStatusPoller";
 import { IBalanceData } from "@services/AssetsService";
@@ -68,6 +67,10 @@ export interface IReservedOperationResult {
     deployId: string;
     subscribe: (callbacks: IDeployWatchCallbacks) => () => void;
 }
+
+export type TPosResult =
+    | { readonly success: true }
+    | { readonly success: false; readonly reason?: string };
 
 export interface IValidatorOperationResult extends IReservedOperationResult {
     getPosResult(): Promise<TPosResult>;
