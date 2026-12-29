@@ -15,6 +15,7 @@ import {
 } from "@domains/Network";
 import { IStorageFabricOptions } from "@fabrics/storage";
 import StorageManager from "@services/StorageManager";
+import StorageAccessGuard from "@services/StorageAccessGuard";
 import StorageBootstrap from "@services/StorageBootstrap";
 import NetworkManager from "@services/NetworkManager";
 import ApiClientManager from "@domains/ApiClientManager";
@@ -376,13 +377,14 @@ export default class Client extends ClosableDomain {
     }
 
     @EnsureActive
-    @SharedStorageAccess
     public async clearPersistence(): Promise<void> {
         await this.lifecycleGuard.runExclusive(async () => {
             await this.resetAndDrainRuntimeState();
 
-            await StorageManager.clear();
-            await InsensitiveCacheStorageManager.clear();
+            await StorageAccessGuard.runExclusive(async () => {
+                await StorageManager.clear();
+                await InsensitiveCacheStorageManager.clear();
+            });
         });
 
         this.emitWalletsChanged();
