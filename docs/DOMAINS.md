@@ -596,6 +596,13 @@ confirmation or without a subscriber. It reads the deploy channel at the
 finalized block's post-state on the original observer, even after a network
 switch. Concurrent calls share one read and completed verdicts are cached.
 
+The observer can return a single boolean `true` in the result tuple or a
+two-element tuple `(true, _)`. The SDK accepts an empty object, an `ExprString`
+or an integer (`ExprInt` or `ExprBigInt`) in the second position. A string is
+a rejection reason only when the verdict is `false`. Multiple channel entries,
+a second verdict or an invalid payload cause `PosResultUnavailableError`.
+The SDK leaves the result uncached so the caller can retry the read.
+
 Deploy finalization can precede finalization of the reported block. The SDK
 requires the channel response to include the requested `block.blockHash`.
 If either response marks the block as unfinalized, the hash is missing or

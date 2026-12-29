@@ -3,29 +3,37 @@ import assert from "node:assert/strict";
 
 import { parsePosResult } from "@services/ValidatorOperation/posResult";
 
-const BOND_SUCCESS_RESPONSE: unknown = {
-    expr: [{ ExprTuple: { data: [{ ExprBool: { data: true } }] } }],
-    block: { blockNumber: 76302 },
-};
+const yes = { ExprBool: { data: true } };
+const no = { ExprBool: { data: false } };
+const reason = { ExprString: { data: "rejected" } };
+const tuple = (...data: unknown[]) => ({ ExprTuple: { data } });
 
-test("pos result reads a successful bond verdict", () => {
-    assert.deepEqual(parsePosResult(BOND_SUCCESS_RESPONSE), {
-        success: true,
+for (const [name, entry] of [
+    ["one-element success", tuple(yes)],
+    ["success with an empty second element", tuple(yes, {})],
+    ["success with a string payload", tuple(yes, { ExprString: { data: "ok" } })],
+    ["success with a numeric payload", tuple(yes, { ExprInt: { data: 1 } })],
+    ["success with a wide integer payload", tuple(yes, { ExprInt: { data: "9007199254740993" } })],
+    ["success with a big integer payload", tuple(yes, { ExprBigInt: { data: "1000000000000000000000" } })],
+] as const) {
+    test(`pos result reads ${name} only at the requested final block`, () => {
+        const accepted = { expr: [entry], block: { blockHash: "final" } };
+        assert.deepEqual(parsePosResult(accepted, "final"), { success: true });
+        assert.throws(() => parsePosResult({ ...accepted, error: "failed" }, "final"));
+        assert.throws(() => parsePosResult(accepted, "fork"));
+        assert.throws(() => parsePosResult({ expr: [entry, tuple(no, reason)] }));
+        for (const isFinalized of [false, null, "true", 1]) {
+            const block = { ...accepted.block, isFinalized };
+            assert.throws(() => parsePosResult({ ...accepted, block }, "final"));
+        }
     });
-});
+}
 
-test("a positive verdict cannot override a conflicting block hash or node error", () => {
-    const accepted = { expr: [{ ExprTuple: { data: [{ ExprBool: { data: true } }] } }] };
-    assert.throws(() => parsePosResult({ ...accepted, error: "failed" }));
+test("a positive verdict requires a block hash when a block is requested", () => {
+    const accepted = { expr: [tuple(yes)] };
+    assert.deepEqual(parsePosResult({ ...accepted, block: { blockNumber: 76302 } }), { success: true });
     assert.throws(() => parsePosResult(accepted, "final"));
     assert.throws(() => parsePosResult({ ...accepted, block: {} }, "final"));
-    for (const isFinalized of [false, null, "true", 1]) {
-        assert.throws(() => parsePosResult({ ...accepted, block: { blockHash: "final", isFinalized } }, "final"));
-    }
-    assert.throws(() => parsePosResult({ ...accepted, block: { blockHash: "fork" } }, "final"));
-    assert.deepEqual(parsePosResult({ ...accepted, block: { blockHash: "final" } }, "final"), {
-        success: true,
-    });
 });
 
 test("pos result reads a failed verdict with its reason", () => {
@@ -64,15 +72,24 @@ test("pos result preserves a negative verdict without a reason", () => {
 });
 
 test("pos result refuses malformed and conflicting channel entries", () => {
-    const yes = { ExprBool: { data: true } };
-    const no = { ExprBool: { data: false } };
-    const reason = { ExprString: { data: "rejected" } };
-    const tuple = (...data: unknown[]) => ({ ExprTuple: { data } });
-
     for (const expr of [
-        [tuple(yes), tuple(no, reason)],
         [tuple(yes, no)],
-        [tuple(yes, reason)],
+        [tuple(yes, tuple(no, reason))],
+        [tuple(yes, {}, reason)],
+        [tuple(yes, { ...no, ...reason })],
+        [tuple(yes, { ExprString: { data: 42 } })],
+        [tuple(yes, { ExprInt: {} })],
+        [tuple(yes, { ExprInt: { data: null } })],
+        [tuple(yes, { ExprInt: { data: 1.5 } })],
+        [tuple(yes, { ExprInt: { data: false } })],
+        [tuple(yes, { ExprBigInt: { data: "1e2" } })],
+        [tuple(yes, { ExprBigInt: { data: {} } })],
+        [tuple(yes, { ExprUnexpected: { data: 42 } })],
+        [tuple(yes, { error: "failed" })],
+        [tuple(yes, 123)],
+        [tuple(yes, null)],
+        [tuple(yes, [])],
+        [tuple(no, {})],
         [tuple(no, 123)],
         [tuple(no, reason, yes)],
         [tuple({ ...yes, ...reason })],

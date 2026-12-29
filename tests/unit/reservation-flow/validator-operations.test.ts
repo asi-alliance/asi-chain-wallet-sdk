@@ -375,6 +375,42 @@ test("a bond reads the canonical block on its original observer only once even a
     assert.equal(node.getSubmittedDeploys().length, 1);
 });
 
+test("withdrawal reads and caches a two-element PoS success without resubmitting", async (t) => {
+    const { client, target, node, reads } = await setup(t, {
+        getDeploy: () => FINALIZED,
+        reply: (response) => sendJson(response, {
+            block: BLOCK,
+            expr: [{ ExprTuple: { data: [{ ExprBool: { data: true } }, {}] } }],
+        }),
+    });
+    const operation = await client.withdrawValidator(target);
+    assert.deepEqual(await operation.getPosResult(), { success: true });
+    await waitForRelease(client, target.walletId);
+    assert.deepEqual(await operation.getPosResult(), { success: true });
+    assert.equal(reads.length, 1);
+    assert.equal(node.getSubmittedDeploys().length, 1);
+});
+
+test("invalid success payloads allow a fresh PoS read without resubmitting", async (t) => {
+    const payloads = [{ ExprInt: { data: null } }, { ExprUnexpected: { data: 42 } }];
+    const { client, target, node, reads } = await setup(t, {
+        getDeploy: () => FINALIZED,
+        reply: (response) => {
+            const payload = payloads.shift();
+            const data = payload
+                ? [{ ExprBool: { data: true } }, payload]
+                : [{ ExprBool: { data: false } }, { ExprString: { data: "User is not bonded" } }];
+            sendJson(response, { block: BLOCK, expr: [{ ExprTuple: { data } }] });
+        },
+    });
+    const operation = await client.withdrawValidator(target);
+    await assert.rejects(operation.getPosResult(), PosResultUnavailableError);
+    await assert.rejects(operation.getPosResult(), PosResultUnavailableError);
+    assert.deepEqual(await operation.getPosResult(), { success: false, reason: "User is not bonded" });
+    assert.equal(reads.length, 3);
+    assert.equal(node.getSubmittedDeploys().length, 1);
+});
+
 test("a late withdrawal verdict preserves the rejection reason after fee-only release", async (t) => {
     const reason = "User is not bonded";
     const held = createHeldStep();
