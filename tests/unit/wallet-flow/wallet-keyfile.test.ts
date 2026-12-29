@@ -464,6 +464,49 @@ test("legacy hd keyfile restores every account and derives above the highest ind
     assert.equal(account.getIndex(), 3);
 });
 
+test("legacy hd keyfile import skips the missing root index", async () => {
+    const client: Client = await createClient();
+    const wallet: Wallet = await Wallet.createHD(
+        {
+            pathOptions: { index: 9 },
+            accountOptions: { name: "Earlier account", index: 3 },
+        },
+        hdSecretProvider,
+    );
+    const keyfile: IWalletKeyfile = await exportKeyfile(wallet);
+    const legacyKeyfile: IWalletKeyfile = {
+        ...keyfile,
+        encryptedAccounts: await encryptKeyfileAccounts(
+            await readKeyfileAccounts(keyfile),
+        ),
+    };
+
+    const cases = [
+        { source: legacyKeyfile, expectedIndex: 10 },
+        { source: keyfile, expectedIndex: 9 },
+    ];
+
+    for (const { source, expectedIndex } of cases) {
+        const imported: Wallet = await client.importWalletKeyfile(
+            source,
+            PASSWORD,
+        );
+
+        assert.deepEqual(accountIndexes(imported.getAccounts()), [3]);
+        assert.equal(imported.getNextDerivationIndex(), expectedIndex);
+
+        const { account } = await client.deriveAccount(
+            imported.getId(),
+            "After import",
+            PASSWORD,
+        );
+
+        assert.equal(account.getIndex(), expectedIndex);
+
+        await client.removeWallet(imported.getId());
+    }
+});
+
 test("hd keyfile restores hidden addresses and resumes derivation after reopening", async () => {
     const walletManager = new WalletManager();
 
