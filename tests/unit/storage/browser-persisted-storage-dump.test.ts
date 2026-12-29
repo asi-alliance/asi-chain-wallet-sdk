@@ -6,10 +6,13 @@ import { PERSISTED_STORAGE_LOCK_NAME } from "@config/index";
 import BrowserStorage from "@domains/BrowserStorage";
 import { StorageBusyError, StorageOperationError } from "@domains/CustomError";
 import { CUSTOM_NETWORKS_DATA_KEY } from "@domains/CustomNetworksStorageRepository";
+import { InsensitiveCacheStorageRepository } from "@domains/InsensitiveCacheStorageRepository";
 import SecretsProvider from "@domains/SecretsProvider";
 import { storageAccessFabric } from "@fabrics/storage";
 import ExportPersistedStorageService from "@services/ExportPersistedStorageService";
 import ImportPersistedStorageService from "@services/ImportPersistedStorageService";
+import InsensitiveCacheRepositoryRegistry from "@services/InsensitiveCacheRepositoryRegistry";
+import InsensitiveCacheStorageManager from "@services/InsensitiveCacheStorageManager";
 import StorageAccessGuard from "@services/StorageAccessGuard";
 import StorageBootstrap from "@services/StorageBootstrap";
 import StorageManager from "@services/StorageManager";
@@ -101,4 +104,53 @@ test("named IndexedDB databases keep their dumps and locks separate", async () =
         await target.close();
         await source.close();
     }
+});
+
+test("cache records stay in their selected IndexedDB database", async (t) => {
+    const defaultOptions = { storage: BrowserStorage.getInstance() };
+    const namedStorage = BrowserStorage.getInstance("cache-isolation");
+    const namedOptions = { storage: namedStorage };
+    const record = {
+        id: "shared-cache-id",
+        address: "default-address",
+        publicKey: "default-public-key",
+        createdAt: 1,
+        updatedAt: 1,
+    };
+    const namedRecord = {
+        ...record,
+        address: "named-address",
+        publicKey: "named-public-key",
+    };
+
+    t.after(async () => {
+        await InsensitiveCacheStorageManager.delete(record.id);
+        await namedStorage.close();
+    });
+
+    await Promise.all([
+        InsensitiveCacheStorageManager.save(record),
+        InsensitiveCacheStorageManager.save(namedRecord, namedOptions),
+    ]);
+
+    assert.strictEqual(
+        InsensitiveCacheStorageRepository.getInstance(),
+        InsensitiveCacheRepositoryRegistry.forStorage(defaultOptions.storage),
+    );
+    assert.deepEqual(
+        await InsensitiveCacheStorageManager.get(record.id, defaultOptions),
+        record,
+    );
+    assert.deepEqual(
+        await InsensitiveCacheStorageManager.get(record.id, namedOptions),
+        namedRecord,
+    );
+
+    await InsensitiveCacheStorageManager.clear(namedOptions);
+
+    assert.equal(
+        await InsensitiveCacheStorageManager.get(record.id, namedOptions),
+        null,
+    );
+    assert.deepEqual(await InsensitiveCacheStorageManager.get(record.id), record);
 });

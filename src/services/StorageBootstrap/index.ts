@@ -13,7 +13,11 @@ import {
     StorageOperation,
     StorageOperationError,
 } from "@domains/CustomError";
-import { ITableRecord, ITableService } from "@domains/TableService";
+import type {
+    IStorageOperationOptions,
+    ITableRecord,
+    ITableService,
+} from "@domains/TableService";
 import {
     IStorageFabricOptions,
     persistedStorageFabric,
@@ -72,7 +76,7 @@ export const clearPersistedStorageTables = async (
     }
 };
 
-export interface IStorageBootstrapOptions {
+export interface IStorageBootstrapOptions extends IStorageOperationOptions {
     storageOptions?: IStorageFabricOptions;
     withInsensitiveCacheStorage?: boolean;
 }
@@ -91,8 +95,11 @@ class StorageBootstrap {
 
     private static async initialize({
         storageOptions,
+        storage,
         withInsensitiveCacheStorage,
-    }: IStorageBootstrapOptions): Promise<void> {
+    }: IStorageBootstrapOptions & {
+        storage: ITableService<ITableRecord>;
+    }): Promise<void> {
         const metadataRepository: StorageMetadataStorageRepository =
             StorageMetadataStorageRepository.getInstance(storageOptions);
 
@@ -110,7 +117,7 @@ class StorageBootstrap {
         await StorageManager.init(storageOptions);
 
         if (withInsensitiveCacheStorage) {
-            await InsensitiveCacheStorageManager.init();
+            await InsensitiveCacheStorageManager.init({ storage });
         }
 
         await runner.run();
@@ -119,10 +126,19 @@ class StorageBootstrap {
     public static async init(
         options: IStorageBootstrapOptions = {},
     ): Promise<void> {
-        const storage = runtimeStorageFabric(options.storageOptions);
+        const selectedStorage = runtimeStorageFabric(options.storageOptions);
+        const storage = options.storage ?? selectedStorage;
+
+        if (storage !== selectedStorage) {
+            throw new StorageOperationError(
+                StorageOperation.OPEN_DATABASE,
+                "storage",
+                "the supplied driver does not match the storage options",
+            );
+        }
 
         await StorageAccessGuard.runShared(
-            () => StorageBootstrap.initialize(options),
+            () => StorageBootstrap.initialize({ ...options, storage }),
             storageAccessFabric(storage),
         );
     }

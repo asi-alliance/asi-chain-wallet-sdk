@@ -18,6 +18,7 @@ import {
     storageAccessFabric,
     storageFabric,
 } from "@fabrics/storage";
+import type { ITableRecord, ITableService } from "@domains/TableService";
 import StorageManager from "@services/StorageManager";
 import StorageBootstrap from "@services/StorageBootstrap";
 import StorageAccessGuard from "@services/StorageAccessGuard";
@@ -194,6 +195,7 @@ export interface ICreateClientOptions {
 }
 
 interface IClientOptions {
+    storage: ITableService<ITableRecord>;
     walletsMap?: Map<string, Wallet>;
     reservationAdaptersMap?: Map<string, ReservationAdapter>;
     eventDispatcher?: IClientEventDispatcher;
@@ -205,6 +207,7 @@ interface IClientOptions {
 export default class Client extends ClosableDomain {
     private static closingRuntime?: Promise<void>;
     private static runtimeUsers = 0;
+    private readonly storage: ITableService<ITableRecord>;
     private readonly deployWatches = new Set<IDeployWatchHandle>();
     private readonly walletManager: WalletManager;
     private readonly walletOperationsGuard: WalletOperationGuardService =
@@ -217,6 +220,7 @@ export default class Client extends ClosableDomain {
     private readonly lifecycleGuard: ClientLifecycleGuard;
 
     private constructor({
+        storage,
         walletsMap,
         reservationAdaptersMap,
         eventDispatcher,
@@ -226,6 +230,7 @@ export default class Client extends ClosableDomain {
     }: IClientOptions) {
         super();
 
+        this.storage = storage;
         this.walletManager = new WalletManager(walletsMap);
         this.eventBus = new ClientEventBus(onListenerError);
         this.reservationAdapterManager = new ReservationAdapterManager({
@@ -250,18 +255,22 @@ export default class Client extends ClosableDomain {
         }
     }
 
-    private static async createWithStorage({
-        networksConfig,
-        defaultNetwork,
-        readRateLimitKey,
-        storageOptions,
-        eventDispatcher,
-        onListenerError,
-        flags,
-        security,
-    }: ICreateClientOptions): Promise<Client> {
+    private static async createWithStorage(
+        storage: ITableService<ITableRecord>,
+        {
+            networksConfig,
+            defaultNetwork,
+            readRateLimitKey,
+            storageOptions,
+            eventDispatcher,
+            onListenerError,
+            flags,
+            security,
+        }: ICreateClientOptions,
+    ): Promise<Client> {
         await StorageBootstrap.init({
             storageOptions,
+            storage,
             withInsensitiveCacheStorage: flags?.withInsensitiveCacheStorage,
         });
 
@@ -269,6 +278,7 @@ export default class Client extends ClosableDomain {
         ApiServiceRegistry.getInstance();
 
         return new Client({
+            storage,
             eventDispatcher,
             onListenerError,
             flags,
@@ -285,11 +295,11 @@ export default class Client extends ClosableDomain {
         Client.runtimeUsers++;
         try {
             return await StorageAccessGuard.runShared(
-                () => Client.createWithStorage(options),
+                () => Client.createWithStorage(storage, options),
                 storageAccessFabric(storage),
             );
         } catch (error) {
-            Client.releaseRuntime();
+            Client.releaseRuntime(storage);
             throw error;
         }
     }
@@ -367,7 +377,7 @@ export default class Client extends ClosableDomain {
     @EnsureActive
     @EnsureWithInsensitiveCacheStorage
     public getInsensitiveAccountsData(): Promise<IInsensitiveCacheRecord[]> {
-        return InsensitiveCacheStorageManager.getAll();
+        return InsensitiveCacheStorageManager.getAll({ storage: this.storage });
     }
 
     @EnsureActive
@@ -384,13 +394,13 @@ export default class Client extends ClosableDomain {
             await this.resetAndDrainRuntimeState();
 
             await StorageManager.clear();
-            await InsensitiveCacheStorageManager.clear();
+            await InsensitiveCacheStorageManager.clear({ storage: this.storage });
         });
 
         this.emitWalletsChanged();
     }
 
-    private static releaseRuntime(): void {
+    private static releaseRuntime(storage: ITableService<ITableRecord>): void {
         Client.runtimeUsers--;
         const manager = ApiClientManager.getInstance();
         if (Client.runtimeUsers || !manager.isReady()) {
@@ -399,7 +409,7 @@ export default class Client extends ClosableDomain {
 
         try {
             StorageManager.close();
-            InsensitiveCacheStorageManager.close();
+            InsensitiveCacheStorageManager.close({ storage });
             StorageBootstrap.close();
         } finally {
             manager.close();
@@ -423,7 +433,7 @@ export default class Client extends ClosableDomain {
         } finally {
             await previous;
             try {
-                Client.releaseRuntime();
+                Client.releaseRuntime(this.storage);
             } finally {
                 if (Client.closingRuntime === closing) {
                     Client.closingRuntime = undefined;
@@ -455,6 +465,7 @@ export default class Client extends ClosableDomain {
                 try {
                     await InsensitiveCacheStorageManager.save(
                         InsensitiveCacheStorageSerializer.serialize(account),
+                        { storage: this.storage },
                     );
                 } catch {
                     InsensitiveCacheStorageManager.reportUpdateFailure();
@@ -595,6 +606,7 @@ export default class Client extends ClosableDomain {
         if (this.flags?.withInsensitiveCacheStorage) {
             await InsensitiveCacheStorageManager.deleteAll(
                 Array.from(removedWallet.getAccountsMap().keys()),
+                { storage: this.storage },
             ).catch(InsensitiveCacheStorageManager.reportUpdateFailure);
         }
 
@@ -787,6 +799,7 @@ export default class Client extends ClosableDomain {
                 if (isCurrent() && this.flags?.withInsensitiveCacheStorage) {
                     await InsensitiveCacheStorageManager.delete(
                         removed.getId(),
+                        { storage: this.storage },
                     ).catch(
                         InsensitiveCacheStorageManager.reportUpdateFailure,
                     );
@@ -806,13 +819,16 @@ export default class Client extends ClosableDomain {
         hidden: boolean,
     ): Promise<void> {
         if (hidden) {
-            await InsensitiveCacheStorageManager.delete(account.getId());
+            await InsensitiveCacheStorageManager.delete(account.getId(), {
+                storage: this.storage,
+            });
 
             return;
         }
 
         await InsensitiveCacheStorageManager.save(
             InsensitiveCacheStorageSerializer.serialize(account),
+            { storage: this.storage },
         );
     }
 
