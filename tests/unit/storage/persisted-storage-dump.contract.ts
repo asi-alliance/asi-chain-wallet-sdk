@@ -16,7 +16,10 @@ import {
 import { SIGNERS_DATA_KEY } from "@domains/SignersStorageRepository";
 import { ACCOUNTS_DATA_KEY } from "@domains/AccountsStorageRepository";
 import { CUSTOM_NETWORKS_DATA_KEY } from "@domains/CustomNetworksStorageRepository";
-import { INSENSITIVE_CACHE_TABLE_KEY } from "@domains/InsensitiveCacheStorageRepository";
+import {
+    INSENSITIVE_CACHE_TABLE_KEY,
+    InsensitiveCacheStorageRepository,
+} from "@domains/InsensitiveCacheStorageRepository";
 import {
     PersistedStorageExportError,
     PersistedStorageImportError,
@@ -37,8 +40,8 @@ import ExportPersistedStorageService, {
 } from "@services/ExportPersistedStorageService";
 import CryptoService from "@services/Crypto";
 import ImportPersistedStorageService from "@services/ImportPersistedStorageService";
-import InsensitiveCacheStorageManager from "@services/InsensitiveCacheStorageManager";
 import StorageAccessGuard from "@services/StorageAccessGuard";
+import StorageManager from "@services/StorageManager";
 import StorageBootstrap, {
     PERSISTED_STORAGE_TABLES,
 } from "@services/StorageBootstrap";
@@ -54,6 +57,7 @@ import {
     NETWORKS_CONFIG,
     SCALA_NETWORK,
 } from "../network-flow/networks";
+import { createTestSignal } from "../utils/test-signal";
 
 const WALLET_PASSWORD: string = "wallet-password";
 const BACKUP_PASSWORD: string = "backup-password";
@@ -657,13 +661,12 @@ export const runPersistedStorageDumpContract = (
     test("export refuses while a wallet cache write is pending", async (t) => {
         await clearTables(false);
         const client: Client = await createClient();
-        const save = InsensitiveCacheStorageManager.save;
-        const { promise: started, resolve: signalStarted } =
-            Promise.withResolvers<void>();
-        const { promise: gate, resolve: release } =
-            Promise.withResolvers<void>();
+        const repository = InsensitiveCacheStorageRepository.getInstance();
+        const save = repository.saveRecord.bind(repository);
+        const { promise: started, resolve: signalStarted } = createTestSignal();
+        const { promise: gate, resolve: release } = createTestSignal();
 
-        t.mock.method(InsensitiveCacheStorageManager, "save", async (record) => {
+        t.mock.method(repository, "saveRecord", async (record) => {
             signalStarted();
             await gate;
             await save(record);
@@ -694,6 +697,72 @@ export const runPersistedStorageDumpContract = (
                 createPasswordProvider(BACKUP_PASSWORD),
             );
         assert.equal(tables[INSENSITIVE_CACHE_TABLE_KEY].length, 1);
+    });
+
+    test("client clear refuses during another client's cache recovery and can retry before import", async (t) => {
+        await clearTables(false);
+
+        const reader: Client = await createClient();
+        t.after(() => reader.close());
+
+        const clearer: Client = await createClient();
+        t.after(() => clearer.close());
+
+        await reader.createPrivateKeyWallet(
+            { privateKey: reader.generatePrivateKey(), accountName: "Cached" },
+            WALLET_PASSWORD,
+        );
+        const dump: IPersistedStorageDump = await exportStorage();
+
+        const repository = InsensitiveCacheStorageRepository.getInstance();
+        const read = repository.getAllRecords.bind(repository);
+        const started = createTestSignal();
+        const release = createTestSignal();
+        t.mock.method(
+            repository,
+            "getAllRecords",
+            async () => {
+                started.resolve();
+                await release.promise;
+
+                return read();
+            },
+            { times: 1 },
+        );
+        const clear = t.mock.method(StorageManager, "clear", async () => {
+            assert.fail("Primary storage clear started during cache recovery");
+        });
+
+        const reading = reader.getInsensitiveAccountsData();
+
+        try {
+            await Promise.race([
+                started.promise,
+                reading.then(() =>
+                    assert.fail("Cache recovery was not paused"),
+                ),
+            ]);
+
+            await assert.rejects(
+                () => clearer.clearPersistence(),
+                StorageBusyError,
+            );
+            assert.equal(clear.mock.callCount(), 0);
+        } finally {
+            clear.mock.restore();
+            release.resolve();
+            await reading;
+        }
+
+        await clearer.clearPersistence();
+
+        assert.equal(await countRecords(ACCOUNTS_DATA_KEY), 0);
+        assert.equal(await countRecords(INSENSITIVE_CACHE_TABLE_KEY), 0);
+
+        await importStorage(dump);
+
+        assert.equal(await countRecords(ACCOUNTS_DATA_KEY), 1);
+        assert.equal(await countRecords(INSENSITIVE_CACHE_TABLE_KEY), 1);
     });
 
     test("client writes refuse while a storage transfer runs", async () => {

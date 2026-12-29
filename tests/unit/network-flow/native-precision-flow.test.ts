@@ -10,10 +10,12 @@ import {
 } from "@config/index";
 import Account from "@domains/Account";
 import ApiClientManager from "@domains/ApiClientManager";
+import Asset, { DEFAULT_ASSET, getNativeAsset } from "@domains/Asset";
 import Client, { TTransactionReservationRequest } from "@domains/Client";
 import { INetworkRecord, IPersistedNetworkRecord } from "@domains/Network";
 import NodeApiAdapter from "@domains/NodeApiAdapter";
 import NodeApiProvider from "@domains/NodeApiProvider";
+import { NodeApiProfile } from "@domains/NodeApiProfile";
 import ReservationAdapter, {
     IReservedOperationResult,
 } from "@domains/ReservationAdapter";
@@ -25,6 +27,7 @@ import {
 import Wallet from "@domains/Wallet";
 import { TCreateTransactionReservationPayload } from "@fabrics/transactionReservation";
 import AccountDataService from "@services/AccountDataService";
+import type { IBalanceData } from "@services/AssetsService";
 import { SignedResult } from "@services/Signer";
 import StorageManager from "@services/StorageManager";
 import { IPrecisionNode, startPrecisionNode } from "./precisionNode";
@@ -244,6 +247,104 @@ test("selected precision reaches facade, balances and fees", async () => {
     console.log("    Precision read from the node status:", isStatusRequested);
 
     assert.equal(isStatusRequested, false);
+});
+
+test("account and reservation balances use the native asset of the selected network", async () => {
+    console.log("\n=== NATIVE ASSET BALANCES FOLLOW THE NETWORK ===");
+
+    const { wallet, account }: IFundedWallet = await createFundedWallet();
+    const nativeAssetId: string = DEFAULT_ASSET.getId();
+    const scalaNetwork: INetworkRecord = await client.addNetwork("Scala", {
+        ...native8Node.config,
+        nodeApiProfile: NodeApiProfile.SCALA,
+    });
+    const token: Asset = new Asset({
+        id: "token",
+        name: "Custom token",
+        decimals: 4,
+        contractAddress: "rho:id:token",
+    });
+    const reservationAdapter: ReservationAdapter = new ReservationAdapter([]);
+
+    try {
+        const legacyNativeBalance: IBalanceData = await account.getBalance();
+
+        assert.equal(legacyNativeBalance.amount, NATIVE_18_BALANCE);
+        assert.equal(legacyNativeBalance.asset.getId(), nativeAssetId);
+        assert.equal(
+            legacyNativeBalance.asset.getDecimals(),
+            NATIVE_18_DECIMALS,
+        );
+
+        account.registerAsset(token);
+        account.setPrimaryAsset(token.getId());
+
+        const legacyTokenBalance: IBalanceData = await account.getBalance();
+
+        assert.equal(legacyTokenBalance.amount, NATIVE_18_BALANCE);
+        assert.equal(legacyTokenBalance.asset, token);
+
+        await reservationAdapter.add(
+            wallet,
+            {
+                kind: "transfer",
+                deployId: EXTERNAL_DEPLOY_ID,
+                networkId: NATIVE_18_NETWORK,
+                account,
+                pendingAmount: EXTERNAL_PENDING_AMOUNT,
+                gasCost: GAS_COST,
+                details: { to: account.getAddress(), amount: EXTERNAL_AMOUNT },
+            },
+            undefined,
+            true,
+        );
+
+        const native18Balance: IBalanceData = await account.getNativeBalance();
+        const native18Available: IBalanceData =
+            await reservationAdapter.getBalance(account);
+
+        assert.equal(native18Balance.amount, NATIVE_18_BALANCE);
+        assert.equal(native18Balance.asset.getId(), nativeAssetId);
+        assert.equal(native18Balance.asset.getDecimals(), NATIVE_18_DECIMALS);
+        assert.equal(
+            native18Available.amount,
+            NATIVE_18_BALANCE - EXTERNAL_PENDING_AMOUNT,
+        );
+        assert.equal(native18Available.asset.getId(), nativeAssetId);
+        assert.equal(native18Available.asset.getDecimals(), NATIVE_18_DECIMALS);
+
+        const selectedNativeAsset: Asset = getNativeAsset(
+            client.getCurrentNetwork().config,
+        );
+
+        account.registerAsset(selectedNativeAsset);
+        account.setPrimaryAsset(selectedNativeAsset.getId());
+
+        client.setNetwork(scalaNetwork.id);
+
+        const native8Balance: IBalanceData = await account.getNativeBalance();
+        const native8Available: IBalanceData =
+            await reservationAdapter.getBalance(account);
+
+        assert.equal(native8Balance.amount, NATIVE_8_BALANCE);
+        assert.equal(native8Balance.asset.getId(), nativeAssetId);
+        assert.equal(native8Balance.asset.getDecimals(), NATIVE_8_DECIMALS);
+        assert.equal(native8Available.amount, NATIVE_8_BALANCE);
+        assert.equal(native8Available.asset.getId(), nativeAssetId);
+        assert.equal(native8Available.asset.getDecimals(), NATIVE_8_DECIMALS);
+
+        const restoredLegacyBalance: IBalanceData = await account.getBalance();
+
+        assert.equal(restoredLegacyBalance.amount, NATIVE_8_BALANCE);
+        assert.equal(
+            restoredLegacyBalance.asset.getDecimals(),
+            NATIVE_8_DECIMALS,
+        );
+        assert.equal(account.getAsset(token.getId()), token);
+        assert.equal(account.getAsset(nativeAssetId), selectedNativeAsset);
+    } finally {
+        reservationAdapter.dispose();
+    }
 });
 
 test("wide transfer term, available balance and pending history retain every atomic unit", async () => {

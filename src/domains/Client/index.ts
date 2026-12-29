@@ -13,8 +13,13 @@ import {
     NetworkName,
     TNetworksConfig,
 } from "@domains/Network";
-import { IStorageFabricOptions } from "@fabrics/storage";
+import {
+    IStorageFabricOptions,
+    storageAccessFabric,
+    storageFabric,
+} from "@fabrics/storage";
 import StorageManager from "@services/StorageManager";
+import StorageAccessGuard from "@services/StorageAccessGuard";
 import StorageBootstrap from "@services/StorageBootstrap";
 import NetworkManager from "@services/NetworkManager";
 import ApiClientManager from "@domains/ApiClientManager";
@@ -67,7 +72,6 @@ import { Pagination } from "@services/GraphqlParser/queryOptions";
 import { ICreatedAccountData } from "@services/AccountManager";
 import ReservationAdapterManager from "@services/ReservationAdapterManager";
 import InsensitiveCacheStorageManager from "@services/InsensitiveCacheStorageManager";
-import InsensitiveCacheStorageSerializer from "@services/InsensitiveCacheStorageSerializer";
 import { IInsensitiveCacheRecord } from "@domains/InsensitiveCacheStorageRepository";
 import {
     EnsureActive,
@@ -245,21 +249,6 @@ export default class Client extends ClosableDomain {
         }
     }
 
-    public static async create(options: ICreateClientOptions): Promise<Client> {
-        while (Client.closingRuntime) {
-            await Client.closingRuntime;
-        }
-
-        Client.runtimeUsers++;
-        try {
-            return await Client.createWithStorage(options);
-        } catch (error) {
-            Client.releaseRuntime();
-            throw error;
-        }
-    }
-
-    @SharedStorageAccess
     private static async createWithStorage({
         networksConfig,
         defaultNetwork,
@@ -284,6 +273,25 @@ export default class Client extends ClosableDomain {
             flags,
             security,
         });
+    }
+
+    public static async create(options: ICreateClientOptions): Promise<Client> {
+        while (Client.closingRuntime) {
+            await Client.closingRuntime;
+        }
+
+        Client.runtimeUsers++;
+        try {
+            const storage = storageFabric(options.storageOptions);
+
+            return await StorageAccessGuard.runShared(
+                () => Client.createWithStorage(options),
+                storageAccessFabric(storage),
+            );
+        } catch (error) {
+            Client.releaseRuntime();
+            throw error;
+        }
     }
 
     private shouldHoldSession(): boolean {
@@ -358,8 +366,15 @@ export default class Client extends ClosableDomain {
 
     @EnsureActive
     @EnsureWithInsensitiveCacheStorage
+    @TrackOperation
+    @SharedStorageAccess
     public getInsensitiveAccountsData(): Promise<IInsensitiveCacheRecord[]> {
-        return InsensitiveCacheStorageManager.getAll();
+        return InsensitiveCacheStorageManager.recoverAndGetAll(
+            this.walletManager.getAll().flatMap((wallet: Wallet) => [
+                ...wallet.getAccounts(),
+                ...wallet.getHiddenAccounts(),
+            ]),
+        );
     }
 
     @EnsureActive
@@ -370,13 +385,14 @@ export default class Client extends ClosableDomain {
     }
 
     @EnsureActive
-    @SharedStorageAccess
     public async clearPersistence(): Promise<void> {
         await this.lifecycleGuard.runExclusive(async () => {
             await this.resetAndDrainRuntimeState();
 
-            await StorageManager.clear();
-            await InsensitiveCacheStorageManager.clear();
+            await StorageAccessGuard.runExclusive(async () => {
+                await StorageManager.clear();
+                await InsensitiveCacheStorageManager.clear();
+            });
         });
 
         this.emitWalletsChanged();
@@ -435,23 +451,24 @@ export default class Client extends ClosableDomain {
         return KeysManager.generateKeyPair().privateKey;
     }
 
-    private async cacheInsensitiveAccountsData(
+    private async recoverInsensitiveAccountsData(
+        signerId: string,
         accounts: Account[],
     ): Promise<void> {
         if (!this.flags?.withInsensitiveCacheStorage) {
             return;
         }
 
-        await Promise.all(
-            accounts.map(async (account: Account) => {
-                try {
-                    await InsensitiveCacheStorageManager.save(
-                        InsensitiveCacheStorageSerializer.serialize(account),
-                    );
-                } catch {
-                    InsensitiveCacheStorageManager.reportUpdateFailure();
-                }
-            }),
+        await InsensitiveCacheStorageManager.recoverAccounts(
+            signerId,
+            accounts,
+        );
+    }
+
+    private async recoverWalletCache(wallet: Wallet): Promise<void> {
+        await this.recoverInsensitiveAccountsData(
+            wallet.getSigner().getId(),
+            [...wallet.getAccounts(), ...wallet.getHiddenAccounts()],
         );
     }
 
@@ -495,16 +512,17 @@ export default class Client extends ClosableDomain {
                     { accountName, index },
                     secretProvider,
                 ),
-            (createdWallet: Wallet) =>
-                this.reservationAdapterManager.create(
+            async (createdWallet: Wallet) => {
+                await this.reservationAdapterManager.create(
                     createdWallet,
                     secretProvider,
-                ),
+                );
+
+                await this.recoverWalletCache(createdWallet);
+            },
         );
 
         this.emitWalletsChanged();
-
-        await this.cacheInsensitiveAccountsData(wallet.getAccounts());
 
         return wallet;
     }
@@ -532,16 +550,17 @@ export default class Client extends ClosableDomain {
                     accountName,
                     secretProvider,
                 ),
-            (createdWallet: Wallet) =>
-                this.reservationAdapterManager.create(
+            async (createdWallet: Wallet) => {
+                await this.reservationAdapterManager.create(
                     createdWallet,
                     secretProvider,
-                ),
+                );
+
+                await this.recoverWalletCache(createdWallet);
+            },
         );
 
         this.emitWalletsChanged();
-
-        await this.cacheInsensitiveAccountsData(wallet.getAccounts());
 
         return wallet;
     }
@@ -578,17 +597,15 @@ export default class Client extends ClosableDomain {
                             detachedWallet,
                         );
 
+                        if (this.flags?.withInsensitiveCacheStorage) {
+                            await InsensitiveCacheStorageManager.recoverAll();
+                        }
+
                         return detachedWallet;
                     },
                 );
             },
         );
-
-        if (this.flags?.withInsensitiveCacheStorage) {
-            await InsensitiveCacheStorageManager.deleteAll(
-                Array.from(removedWallet.getAccountsMap().keys()),
-            ).catch(InsensitiveCacheStorageManager.reportUpdateFailure);
-        }
 
         this.emitWalletsChanged();
 
@@ -662,6 +679,8 @@ export default class Client extends ClosableDomain {
                     openedWallet,
                     passwordProvider,
                 );
+
+                await this.recoverWalletCache(openedWallet);
             },
         );
 
@@ -744,9 +763,10 @@ export default class Client extends ClosableDomain {
                         );
 
                     if (isCurrent()) {
-                        await this.cacheInsensitiveAccountsData([
-                            created.account,
-                        ]);
+                        await this.recoverInsensitiveAccountsData(
+                            wallet.getSigner().getId(),
+                            [created.account],
+                        );
                     }
 
                     return created;
@@ -776,11 +796,10 @@ export default class Client extends ClosableDomain {
                 const removed: Account =
                     await this.walletManager.removeAccount(walletId, accountId);
 
-                if (isCurrent() && this.flags?.withInsensitiveCacheStorage) {
-                    await InsensitiveCacheStorageManager.delete(
-                        removed.getId(),
-                    ).catch(
-                        InsensitiveCacheStorageManager.reportUpdateFailure,
+                if (isCurrent()) {
+                    await this.recoverInsensitiveAccountsData(
+                        wallet.getSigner().getId(),
+                        [removed],
                     );
                 }
 
@@ -793,56 +812,35 @@ export default class Client extends ClosableDomain {
         return removedAccount;
     }
 
-    private async updateAccountVisibilityCache(
-        account: Account,
-        hidden: boolean,
-    ): Promise<void> {
-        if (hidden) {
-            await InsensitiveCacheStorageManager.delete(account.getId());
-
-            return;
-        }
-
-        await InsensitiveCacheStorageManager.save(
-            InsensitiveCacheStorageSerializer.serialize(account),
-        );
-    }
-
     private async updateAccountVisibility(
         walletId: string,
         accountId: string,
         hidden: boolean,
     ): Promise<Account> {
         const wallet: Wallet = this.getOpenWallet(walletId);
+        const allowAlreadyPersisted: boolean =
+            this.flags?.withInsensitiveCacheStorage ?? false;
 
         const account: Account = await this.lifecycleGuard.runAccountsUpdate(
             wallet.getSigner().getId(),
             async (isCurrent) => {
                 const updatedAccount: Account = hidden
-                    ? await this.walletManager.hideAccount(walletId, accountId)
+                    ? await this.walletManager.hideAccount(
+                          walletId,
+                          accountId,
+                          allowAlreadyPersisted,
+                      )
                     : await this.walletManager.unhideAccount(
                           walletId,
                           accountId,
+                          allowAlreadyPersisted,
                       );
 
-                if (
-                    !isCurrent() ||
-                    !this.flags?.withInsensitiveCacheStorage
-                ) {
-                    return updatedAccount;
-                }
-
-                try {
-                    await this.updateAccountVisibilityCache(
-                        updatedAccount,
-                        hidden,
+                if (isCurrent()) {
+                    await this.recoverInsensitiveAccountsData(
+                        wallet.getSigner().getId(),
+                        [updatedAccount],
                     );
-                } catch (error: unknown) {
-                    if (this.walletManager.get(walletId) === wallet) {
-                        this.emitAccountsChanged(walletId);
-                    }
-
-                    throw error;
                 }
 
                 return updatedAccount;
@@ -963,15 +961,17 @@ export default class Client extends ClosableDomain {
 
         const wallet: Wallet = await this.lifecycleGuard.runWalletPublication(
             () => this.walletManager.importKeyfile(payload, passwordProvider),
-            (importedWallet: Wallet) =>
-                this.reservationAdapterManager.create(
+            async (importedWallet: Wallet) => {
+                await this.reservationAdapterManager.create(
                     importedWallet,
                     passwordProvider,
-                ),
+                );
+
+                await this.recoverWalletCache(importedWallet);
+            },
         );
 
         this.emitWalletsChanged();
-        await this.cacheInsensitiveAccountsData(wallet.getAccounts());
 
         return wallet;
     }
@@ -1009,10 +1009,9 @@ export default class Client extends ClosableDomain {
                     this.walletManager.getBySignerId(signerId);
 
                 if (isCurrent()) {
-                    await this.cacheInsensitiveAccountsData(
-                        imported.filter(
-                            (account: Account) => !account.isHidden(),
-                        ),
+                    await this.recoverInsensitiveAccountsData(
+                        signerId,
+                        imported,
                     );
                 }
 
@@ -1078,11 +1077,13 @@ export default class Client extends ClosableDomain {
     }
 
     @EnsureActive
-    public async getBalance(address: Address, options?: IReadOptions): Promise<bigint> {
+    public async getBalance(
+        address: Address,
+        options?: IReadOptions,
+    ): Promise<bigint> {
         const balance =
-            await ApiServiceRegistry.getInstance().assets.getBalance(
+            await ApiServiceRegistry.getInstance().assets.getNativeBalance(
                 address,
-                getNativeAsset(this.getCurrentNetwork().config),
                 options,
             );
 

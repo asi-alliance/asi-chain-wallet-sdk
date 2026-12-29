@@ -9,12 +9,17 @@ import {
     PersistedStorageImportError,
     PersistedStorageImportRejectedError,
     PersistedStorageImportRejection,
+    StorageBusyError,
     StorageOperation,
     UnknownErrorReason,
     UnsupportedEncryptionVersionError,
 } from "@domains/CustomError";
 import SecretsProvider from "@domains/SecretsProvider";
-import { IStorageFabricOptions, persistedStorageFabric } from "@fabrics/storage";
+import {
+    IStorageFabricOptions,
+    persistedStorageFabric,
+    storageAccessFabric,
+} from "@fabrics/storage";
 import CryptoService from "@services/Crypto";
 import {
     IPersistedStorageDump,
@@ -247,6 +252,48 @@ export default class ImportPersistedStorageService {
         }
     }
 
+    private static async restoreStorage(
+        storage: ITableService<ITableRecord>,
+        metadataRepository: StorageMetadataStorageRepository,
+        tables: TPersistedStorageTables,
+        schemaVersion: number,
+    ): Promise<void> {
+        await ImportPersistedStorageService.runImportStep(
+            async () => {
+                await storage.init();
+
+                if (await metadataRepository.isImportInProgress()) {
+                    await clearPersistedStorageTables(storage);
+                }
+
+                await ImportPersistedStorageService.assertStorageIsEmpty(storage);
+            },
+            async () => [],
+        );
+
+        const writtenIdsByTable: Map<string, string[]> = new Map();
+
+        await ImportPersistedStorageService.runImportStep(
+            async () => {
+                await metadataRepository.markImportInProgress();
+
+                await ImportPersistedStorageService.writeTables(
+                    storage,
+                    tables,
+                    writtenIdsByTable,
+                );
+
+                await metadataRepository.restoreVersion(schemaVersion);
+            },
+            () =>
+                ImportPersistedStorageService.rollbackImport(
+                    storage,
+                    writtenIdsByTable,
+                    metadataRepository,
+                ),
+        );
+    }
+
     public static async importPersistedStorage(
         source: unknown,
         passwordProvider: SecretsProvider,
@@ -269,47 +316,34 @@ export default class ImportPersistedStorageService {
         const metadataRepository: StorageMetadataStorageRepository =
             StorageMetadataStorageRepository.getInstance(options);
 
-        await ImportPersistedStorageService.importQueue.run(() =>
-            StorageAccessGuard.runExclusive(async () => {
-                await ImportPersistedStorageService.runImportStep(
-                    async () => {
-                        await storage.init();
+        let restoreStarted: boolean = false;
 
-                        if (await metadataRepository.isImportInProgress()) {
-                            await clearPersistedStorageTables(storage);
-                        }
+        try {
+            await ImportPersistedStorageService.importQueue.run(() =>
+                StorageAccessGuard.runExclusive(
+                    () => {
+                        restoreStarted = true;
 
-                        await ImportPersistedStorageService.assertStorageIsEmpty(
+                        return ImportPersistedStorageService.restoreStorage(
                             storage,
-                        );
-                    },
-                    async () => [],
-                );
-
-                const writtenIdsByTable: Map<string, string[]> = new Map();
-
-                await ImportPersistedStorageService.runImportStep(
-                    async () => {
-                        await metadataRepository.markImportInProgress();
-
-                        await ImportPersistedStorageService.writeTables(
-                            storage,
+                            metadataRepository,
                             tables,
-                            writtenIdsByTable,
-                        );
-
-                        await metadataRepository.restoreVersion(
                             dump.schemaVersion,
                         );
                     },
-                    () =>
-                        ImportPersistedStorageService.rollbackImport(
-                            storage,
-                            writtenIdsByTable,
-                            metadataRepository,
-                        ),
-                );
-            }),
-        );
+                    storageAccessFabric(storage),
+                ),
+            );
+        } catch (error: unknown) {
+            if (restoreStarted || error instanceof StorageBusyError) {
+                throw error;
+            }
+
+            throw new PersistedStorageImportError(
+                getErrorMessage(error, UnknownErrorReason.STORAGE),
+                error,
+                [],
+            );
+        }
     }
 }
