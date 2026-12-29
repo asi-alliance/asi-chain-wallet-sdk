@@ -482,9 +482,10 @@ test("a node refusal releases the bond while a lost acknowledgement keeps the fu
 });
 
 test("contract results survive unsubscribe and a malformed reply can be read again without submitting", async (t) => {
+    const held = createHeldStep();
     let replies = 0;
     const { client, target, node, reads } = await setup(t, {
-        getDeploy: () => FINALIZED,
+        getDeploy: async () => { await held.wait(); return FINALIZED; },
         reply: (response) => sendJson(response, ++replies === 1 ? { block: BLOCK, expr: [] } : ACCEPTED),
     });
     const operation = await client.withdrawValidator(target);
@@ -492,6 +493,7 @@ test("contract results survive unsubscribe and a malformed reply can be read aga
     const unsubscribe = operation.subscribe({ onConfirmed: confirmed });
     const waiting = operation.getPosResult();
     unsubscribe();
+    held.release();
     await assert.rejects(waiting, { name: "PosResultUnavailableError", deployId: operation.deployId });
     await waitForRelease(client, target.walletId);
     const polls = node.getDeployStatusReadCount();
