@@ -2,17 +2,30 @@ import BrowserStorage from "@domains/BrowserStorage";
 import NodeStorage from "@domains/NodeStorage";
 import { ITableRecord, ITableService } from "@domains/TableService";
 import { StorageOperation, StorageOperationError } from "@domains/CustomError";
+import StorageAccessGuard from "@services/StorageAccessGuard";
+import type { IStorageAccessScope } from "@services/StorageAccessGuard";
 
 export interface IStorageFabricOptions {
     nodeStorageDir?: string;
 }
 
+export const storageAccessFabric = (
+    storage: ITableService<ITableRecord>,
+): IStorageAccessScope | null => {
+    return storage instanceof NodeStorage ? storage : null;
+};
+
 export const storageFabric = (
     options?: IStorageFabricOptions,
 ): ITableService<ITableRecord> => {
-    return typeof window !== "undefined"
-        ? BrowserStorage.getInstance()
-        : NodeStorage.getInstance(options?.nodeStorageDir);
+    const storage: ITableService<ITableRecord> =
+        typeof window !== "undefined"
+            ? BrowserStorage.getInstance()
+            : NodeStorage.getInstance(options?.nodeStorageDir);
+
+    StorageAccessGuard.setDefaultScope(storageAccessFabric(storage));
+
+    return storage;
 };
 
 export const persistedStorageFabric = (

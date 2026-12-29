@@ -57,6 +57,7 @@ import {
     NETWORKS_CONFIG,
     SCALA_NETWORK,
 } from "../network-flow/networks";
+import { createTestSignal } from "../utils/test-signal";
 
 const WALLET_PASSWORD: string = "wallet-password";
 const BACKUP_PASSWORD: string = "backup-password";
@@ -662,10 +663,8 @@ export const runPersistedStorageDumpContract = (
         const client: Client = await createClient();
         const repository = InsensitiveCacheStorageRepository.getInstance();
         const save = repository.saveRecord.bind(repository);
-        const { promise: started, resolve: signalStarted } =
-            Promise.withResolvers<void>();
-        const { promise: gate, resolve: release } =
-            Promise.withResolvers<void>();
+        const { promise: started, resolve: signalStarted } = createTestSignal();
+        const { promise: gate, resolve: release } = createTestSignal();
 
         t.mock.method(repository, "saveRecord", async (record) => {
             signalStarted();
@@ -717,8 +716,8 @@ export const runPersistedStorageDumpContract = (
 
         const repository = InsensitiveCacheStorageRepository.getInstance();
         const read = repository.getAllRecords.bind(repository);
-        const started = Promise.withResolvers<void>();
-        const release = Promise.withResolvers<void>();
+        const started = createTestSignal();
+        const release = createTestSignal();
         t.mock.method(
             repository,
             "getAllRecords",

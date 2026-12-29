@@ -6,11 +6,16 @@ import {
 } from "@domains/StorageMetadataStorageRepository";
 import {
     PersistedStorageExportError,
+    StorageBusyError,
     StorageOperation,
     UnknownErrorReason,
 } from "@domains/CustomError";
 import SecretsProvider from "@domains/SecretsProvider";
-import { IStorageFabricOptions, persistedStorageFabric } from "@fabrics/storage";
+import {
+    IStorageFabricOptions,
+    persistedStorageFabric,
+    storageAccessFabric,
+} from "@fabrics/storage";
 import { createPersistedStorageDump } from "@fabrics/storageDump";
 import { EncryptedData } from "@services/Crypto";
 import { PERSISTED_STORAGE_TABLES } from "@services/StorageBootstrap";
@@ -100,13 +105,8 @@ export default class ExportPersistedStorageService {
 
     private static async readDump(
         passwordProvider: SecretsProvider,
-        options?: IStorageFabricOptions,
+        storage: ITableService<ITableRecord>,
     ): Promise<IPersistedStorageDump> {
-        const storage = persistedStorageFabric(
-            StorageOperation.OPEN_DATABASE,
-            options,
-        );
-
         await storage.init();
 
         const tableNames: string[] = await storage.getTableNames();
@@ -149,22 +149,32 @@ export default class ExportPersistedStorageService {
             );
         }
 
-        return StorageAccessGuard.runExclusive(async () => {
-            try {
-                return await ExportPersistedStorageService.readDump(
-                    passwordProvider,
-                    options,
-                );
-            } catch (error: unknown) {
-                if (error instanceof PersistedStorageExportError) {
-                    throw error;
-                }
+        try {
+            const storage = persistedStorageFabric(
+                StorageOperation.OPEN_DATABASE,
+                options,
+            );
 
-                throw new PersistedStorageExportError(
-                    getErrorMessage(error, UnknownErrorReason.STORAGE),
-                    error,
-                );
+            return await StorageAccessGuard.runExclusive(
+                () =>
+                    ExportPersistedStorageService.readDump(
+                        passwordProvider,
+                        storage,
+                    ),
+                storageAccessFabric(storage),
+            );
+        } catch (error: unknown) {
+            if (
+                error instanceof PersistedStorageExportError ||
+                error instanceof StorageBusyError
+            ) {
+                throw error;
             }
-        });
+
+            throw new PersistedStorageExportError(
+                getErrorMessage(error, UnknownErrorReason.STORAGE),
+                error,
+            );
+        }
     }
 }
