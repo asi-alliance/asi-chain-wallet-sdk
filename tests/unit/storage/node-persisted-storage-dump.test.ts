@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile, rm, writeFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import storage from "node-persist";
 
 import { StorageBusyError } from "@domains/CustomError";
@@ -36,6 +37,12 @@ test("import uses the destination directory for records and metadata", async () 
         nodeStorageDir: ".tmp/persisted-storage-dump-target",
     };
     const target = NodeStorage.getInstance(targetOptions.nodeStorageDir);
+    assert.notEqual(database, target);
+    assert.equal(
+        NodeStorage.getInstance(resolve(storageOptions.nodeStorageDir)),
+        database,
+    );
+
     await StorageBootstrap.clear(storageOptions);
     await StorageBootstrap.clear(targetOptions);
 

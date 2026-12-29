@@ -1,5 +1,5 @@
 import { ITableRecord, ITableService } from "@domains/TableService";
-import { IStorageFabricOptions } from "@fabrics/storage";
+import { IStorageFabricOptions, runtimeStorageFabric } from "@fabrics/storage";
 import { BaseStorageRepository } from "@domains/BaseStorageRepository";
 import { BASELINE_STORAGE_VERSION } from "@config/index";
 
@@ -29,9 +29,11 @@ export class StorageMetadataStorageRepository extends BaseStorageRepository<ISto
     public static getInstance(
         options?: IStorageFabricOptions,
     ): StorageMetadataStorageRepository {
+        const storage = runtimeStorageFabric(options);
+
         if (!StorageMetadataStorageRepository.instance) {
             StorageMetadataStorageRepository.instance =
-                new StorageMetadataStorageRepository(options);
+                new StorageMetadataStorageRepository(undefined, storage);
         }
         return StorageMetadataStorageRepository.instance;
     }

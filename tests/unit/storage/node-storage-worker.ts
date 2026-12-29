@@ -137,10 +137,13 @@ const run = async (): Promise<void> => {
             await storage.insert(tableName, { id, name: id });
             break;
         case "shared-insert":
-            await StorageAccessGuard.runSharedWhenAvailable(async () => {
-                await report("acquired");
-                await storage.insert(tableName, { id, name: id });
-            });
+            await StorageAccessGuard.runSharedWhenAvailable(
+                async () => {
+                    await report("acquired");
+                    await storage.insert(tableName, { id, name: id });
+                },
+                storage,
+            );
             break;
         case "hold-create-table":
             holdRegistryRead(storage);

@@ -1,4 +1,4 @@
-import { IStorageFabricOptions } from "@fabrics/storage";
+import { IStorageFabricOptions, runtimeStorageFabric } from "@fabrics/storage";
 import { BaseStorageRepository } from "@domains/BaseStorageRepository";
 import { EncryptedData } from "@services/Crypto";
 import { ITableRecord, ITableService } from "@domains/TableService";
@@ -39,9 +39,12 @@ export class SignersStorageRepository extends BaseStorageRepository<ISignerStora
     public static getInstance(
         options?: IStorageFabricOptions,
     ): SignersStorageRepository {
+        const storage = runtimeStorageFabric(options);
+
         if (!SignersStorageRepository.instance) {
             SignersStorageRepository.instance = new SignersStorageRepository(
-                options,
+                undefined,
+                storage,
             );
         }
         return SignersStorageRepository.instance;

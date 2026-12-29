@@ -13,11 +13,7 @@ import {
     StorageOperation,
     StorageOperationError,
 } from "@domains/CustomError";
-import type {
-    IStorageOperationOptions,
-    ITableRecord,
-    ITableService,
-} from "@domains/TableService";
+import { ITableRecord, ITableService } from "@domains/TableService";
 import {
     IStorageFabricOptions,
     persistedStorageFabric,
@@ -76,30 +72,16 @@ export const clearPersistedStorageTables = async (
     }
 };
 
-export interface IStorageBootstrapOptions extends IStorageOperationOptions {
+export interface IStorageBootstrapOptions {
     storageOptions?: IStorageFabricOptions;
     withInsensitiveCacheStorage?: boolean;
 }
 
 class StorageBootstrap {
-    private static createMigrationRunner = (): StorageMigrationRunner => {
-        const metadataRepository: StorageMetadataStorageRepository =
-            StorageMetadataStorageRepository.getInstance();
-
-        return new StorageMigrationRunner({
-            storage: metadataRepository.getRawDB(),
-            metadataRepository,
-            tables: MIGRATABLE_TABLES,
-        });
-    };
-
     private static async initialize({
         storageOptions,
-        storage,
         withInsensitiveCacheStorage,
-    }: IStorageBootstrapOptions & {
-        storage: ITableService<ITableRecord>;
-    }): Promise<void> {
+    }: IStorageBootstrapOptions): Promise<void> {
         const metadataRepository: StorageMetadataStorageRepository =
             StorageMetadataStorageRepository.getInstance(storageOptions);
 
@@ -109,15 +91,18 @@ class StorageBootstrap {
             throw new PersistedStorageImportInterruptedError();
         }
 
-        const runner: StorageMigrationRunner =
-            StorageBootstrap.createMigrationRunner();
+        const runner = new StorageMigrationRunner({
+            storage: metadataRepository.getRawDB(),
+            metadataRepository,
+            tables: MIGRATABLE_TABLES,
+        });
 
         await runner.assertCompatible();
 
         await StorageManager.init(storageOptions);
 
         if (withInsensitiveCacheStorage) {
-            await InsensitiveCacheStorageManager.init({ storage });
+            await InsensitiveCacheStorageManager.init();
         }
 
         await runner.run();
@@ -126,19 +111,10 @@ class StorageBootstrap {
     public static async init(
         options: IStorageBootstrapOptions = {},
     ): Promise<void> {
-        const selectedStorage = runtimeStorageFabric(options.storageOptions);
-        const storage = options.storage ?? selectedStorage;
-
-        if (storage !== selectedStorage) {
-            throw new StorageOperationError(
-                StorageOperation.OPEN_DATABASE,
-                "storage",
-                "the supplied driver does not match the storage options",
-            );
-        }
+        const storage = runtimeStorageFabric(options.storageOptions);
 
         await StorageAccessGuard.runShared(
-            () => StorageBootstrap.initialize({ ...options, storage }),
+            () => StorageBootstrap.initialize(options),
             storageAccessFabric(storage),
         );
     }

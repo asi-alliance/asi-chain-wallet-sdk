@@ -3,22 +3,21 @@ import "fake-indexeddb/auto";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { PERSISTED_STORAGE_LOCK_NAME } from "@config/index";
+import { AccountsStorageRepository } from "@domains/AccountsStorageRepository";
 import BrowserStorage from "@domains/BrowserStorage";
+import Client from "@domains/Client";
 import { StorageBusyError, StorageOperationError } from "@domains/CustomError";
 import { CUSTOM_NETWORKS_DATA_KEY } from "@domains/CustomNetworksStorageRepository";
-import { InsensitiveCacheStorageRepository } from "@domains/InsensitiveCacheStorageRepository";
 import SecretsProvider from "@domains/SecretsProvider";
 import { storageAccessFabric } from "@fabrics/storage";
 import ExportPersistedStorageService from "@services/ExportPersistedStorageService";
 import ImportPersistedStorageService from "@services/ImportPersistedStorageService";
-import InsensitiveCacheRepositoryRegistry from "@services/InsensitiveCacheRepositoryRegistry";
-import InsensitiveCacheStorageManager from "@services/InsensitiveCacheStorageManager";
 import StorageAccessGuard from "@services/StorageAccessGuard";
 import StorageBootstrap from "@services/StorageBootstrap";
 import StorageManager from "@services/StorageManager";
 import StorageMetadataRepositoryRegistry from "@services/StorageMetadataRepositoryRegistry";
 
-import { CUSTOM_NETWORK_CONFIG } from "../network-flow/networks";
+import { CUSTOM_NETWORK_CONFIG, NETWORKS_CONFIG } from "../network-flow/networks";
 import { runPersistedStorageDumpContract } from "./persisted-storage-dump.contract";
 
 Object.defineProperty(globalThis, "window", {
@@ -26,13 +25,17 @@ Object.defineProperty(globalThis, "window", {
     configurable: true,
 });
 
-runPersistedStorageDumpContract(test, {});
+const walletStorageOptions = { browserStorageName: "wallet-runtime" };
+
+runPersistedStorageDumpContract(test, walletStorageOptions);
 
 test("named IndexedDB databases keep their dumps and locks separate", async () => {
     const sourceOptions = { browserStorageName: "dump-source" };
     const targetOptions = { browserStorageName: "dump-target" };
     const source = BrowserStorage.getInstance(sourceOptions.browserStorageName);
     const target = BrowserStorage.getInstance(targetOptions.browserStorageName);
+    const sourceAccounts = new AccountsStorageRepository(sourceOptions);
+    const targetAccounts = new AccountsStorageRepository(undefined, target);
     const sourceMetadata = StorageMetadataRepositoryRegistry.forStorage(source);
     const targetMetadata = StorageMetadataRepositoryRegistry.forStorage(target);
     const password = new SecretsProvider(() => ({ password: "backup-password" }));
@@ -45,6 +48,19 @@ test("named IndexedDB databases keep their dumps and locks separate", async () =
     assert.equal(
         BrowserStorage.getInstance().getStorageLockName(),
         PERSISTED_STORAGE_LOCK_NAME,
+    );
+    assert.notEqual(source, target);
+    assert.equal(sourceAccounts.getRawDB(), source);
+    assert.equal(targetAccounts.getRawDB(), target);
+    await assert.rejects(
+        () =>
+            Client.create({
+                networksConfig: NETWORKS_CONFIG,
+                storageOptions: sourceOptions,
+            }),
+        (error: unknown) =>
+            error instanceof StorageOperationError &&
+            error.target === sourceOptions.browserStorageName,
     );
     await assert.rejects(
         () => StorageBootstrap.init({ storageOptions: sourceOptions }),
@@ -104,102 +120,4 @@ test("named IndexedDB databases keep their dumps and locks separate", async () =
         await target.close();
         await source.close();
     }
-});
-
-test("cache records stay in their selected IndexedDB database", async (t) => {
-    const defaultOptions = { storage: BrowserStorage.getInstance() };
-    const namedStorage = BrowserStorage.getInstance("cache-isolation");
-    const namedOptions = { storage: namedStorage };
-    const record = {
-        id: "shared-cache-id",
-        address: "default-address",
-        publicKey: "default-public-key",
-        createdAt: 1,
-        updatedAt: 1,
-    };
-    const namedRecord = {
-        ...record,
-        address: "named-address",
-        publicKey: "named-public-key",
-    };
-
-    t.after(async () => {
-        await InsensitiveCacheStorageManager.delete(record.id);
-        await namedStorage.close();
-    });
-
-    await Promise.all([
-        InsensitiveCacheStorageManager.save(record),
-        InsensitiveCacheStorageManager.save(namedRecord, namedOptions),
-    ]);
-
-    assert.strictEqual(
-        InsensitiveCacheStorageRepository.getInstance(),
-        InsensitiveCacheRepositoryRegistry.forStorage(defaultOptions.storage),
-    );
-    assert.deepEqual(
-        await InsensitiveCacheStorageManager.get(record.id, defaultOptions),
-        record,
-    );
-    assert.deepEqual(
-        await InsensitiveCacheStorageManager.get(record.id, namedOptions),
-        namedRecord,
-    );
-
-    await InsensitiveCacheStorageManager.clear(namedOptions);
-
-    assert.equal(
-        await InsensitiveCacheStorageManager.get(record.id, namedOptions),
-        null,
-    );
-    assert.deepEqual(await InsensitiveCacheStorageManager.get(record.id), record);
-});
-
-test("StorageManager isolates writes and clears by database", async (t) => {
-    const source = { storage: BrowserStorage.getInstance("manager-source") };
-    const target = { storage: BrowserStorage.getInstance("manager-target") };
-    const sourceNetwork = {
-        id: "shared-network-id",
-        name: "Source network",
-        config: CUSTOM_NETWORK_CONFIG,
-        isDefault: false,
-    };
-    const targetNetwork = { ...sourceNetwork, name: "Target network" };
-    const defaultNetworks = await StorageManager.getCustomNetworks();
-
-    t.after(() => {
-        StorageManager.close(target);
-        StorageManager.close(source);
-    });
-
-    await StorageManager.init(source);
-    await StorageManager.init(target);
-    await StorageManager.saveCustomNetwork(sourceNetwork, source);
-    await StorageManager.saveCustomNetwork(targetNetwork, target);
-
-    assert.deepEqual(
-        (await StorageManager.getCustomNetworks(source)).map(({ name }) => name),
-        [sourceNetwork.name],
-    );
-    assert.deepEqual(
-        (await StorageManager.getCustomNetworks(target)).map(({ name }) => name),
-        [targetNetwork.name],
-    );
-    assert.deepEqual(
-        await StorageManager.getCustomNetworks(),
-        defaultNetworks,
-    );
-
-    StorageManager.close(target);
-
-    assert.equal(source.storage.isInitialized(), true);
-    assert.equal(target.storage.isInitialized(), false);
-
-    await StorageManager.clear(target);
-
-    assert.deepEqual(await StorageManager.getCustomNetworks(target), []);
-    assert.deepEqual(
-        (await StorageManager.getCustomNetworks(source)).map(({ name }) => name),
-        [sourceNetwork.name],
-    );
 });

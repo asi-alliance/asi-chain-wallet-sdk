@@ -2,20 +2,27 @@ import Wallet from "@domains/Wallet";
 import SecretsProvider from "@domains/SecretsProvider";
 import Signer, { ISignerRecord, WalletTypes } from "@domains/Signer";
 import Account, { IAccountRecord } from "@domains/Account";
-import type { ISignerStorageRecord } from "@domains/SignersStorageRepository";
-import type { IAccountStorageRecord } from "@domains/AccountsStorageRepository";
+import { ISignerStorageRecord } from "@domains/SignersStorageRepository/index";
+import { SignersStorageRepository } from "@domains/SignersStorageRepository";
+import {
+    AccountsStorageRepository,
+    IAccountStorageRecord,
+} from "@domains/AccountsStorageRepository";
 import {
     INetworkRecordInput,
     IPersistedNetworkRecord,
     NetworkId,
 } from "@domains/Network";
 import { EncryptedData } from "@services/Crypto";
-import type { ITransactionReservationsStorageRecord } from "@domains/TransactionReservationsStorageRepository";
-import type { IStorageOperationOptions } from "@domains/TableService";
-import { IStorageFabricOptions, runtimeStorageFabric } from "@fabrics/storage";
-import StorageRepositoryRegistry, {
-    StorageRepositoryKey,
-} from "@services/StorageRepositoryRegistry";
+import {
+    TransactionReservationsStorageRepository,
+    ITransactionReservationsStorageRecord,
+} from "@domains/TransactionReservationsStorageRepository";
+import { CustomNetworksStorageRepository } from "@domains/CustomNetworksStorageRepository";
+import {
+    IStorageFabricOptions,
+    runtimeStorageFabric,
+} from "@fabrics/storage";
 import { isPersistedNetworkRecord } from "@utils/guards";
 
 export interface ISaveSignerToStorageOptions {
@@ -53,50 +60,27 @@ export interface ISaveTransactionReservationsOptions {
     encryptedData: EncryptedData;
 }
 
-export interface IStorageManagerInitOptions
-    extends IStorageFabricOptions, IStorageOperationOptions {}
-
 class StorageManager {
     public static init = async (
-        options?: IStorageManagerInitOptions,
+        options?: IStorageFabricOptions,
     ): Promise<void> => {
-        const storage = options?.storage;
+        runtimeStorageFabric(options);
 
-        if (storage === undefined) {
-            runtimeStorageFabric(options);
-        }
-
-        await StorageRepositoryRegistry.getRepository(
-            StorageRepositoryKey.SIGNERS,
-            storage,
+        await SignersStorageRepository.getInstance(options).initialize();
+        await AccountsStorageRepository.getInstance(options).initialize();
+        await TransactionReservationsStorageRepository.getInstance(
             options,
         ).initialize();
-        await StorageRepositoryRegistry.getRepository(
-            StorageRepositoryKey.ACCOUNTS,
-            storage,
-            options,
-        ).initialize();
-        await StorageRepositoryRegistry.getRepository(
-            StorageRepositoryKey.TRANSACTION_RESERVATIONS,
-            storage,
-            options,
-        ).initialize();
-        await StorageRepositoryRegistry.getRepository(
-            StorageRepositoryKey.CUSTOM_NETWORKS,
-            storage,
-            options,
-        ).initialize();
+        await CustomNetworksStorageRepository.getInstance(options).initialize();
     };
 
-    public static saveSigner = async (
-        { id, type, signer, nextDerivationIndex }: ISaveSignerToStorageOptions,
-        options?: IStorageOperationOptions,
-    ): Promise<void> => {
-        const repository = StorageRepositoryRegistry.getRepository(
-            StorageRepositoryKey.SIGNERS,
-            options?.storage,
-        );
-        await repository.saveSigner(
+    public static saveSigner = async ({
+        id,
+        type,
+        signer,
+        nextDerivationIndex,
+    }: ISaveSignerToStorageOptions): Promise<void> => {
+        await SignersStorageRepository.getInstance().saveSigner(
             id,
             type,
             signer.getEncryptedSecret(),
@@ -108,25 +92,24 @@ class StorageManager {
 
     public static saveSigners = async (
         signersOptions: ISaveSignerToStorageOptions[],
-        options?: IStorageOperationOptions,
     ): Promise<void[]> => {
         return Promise.all(
             signersOptions.map((signerOption: ISaveSignerToStorageOptions) =>
-                StorageManager.saveSigner(signerOption, options),
+                SignersStorageRepository.getInstance().saveSigner(
+                    signerOption.id,
+                    signerOption.type,
+                    signerOption.signer.getEncryptedSecret(),
+                    signerOption.signer.getEncryptedDataKey(),
+                    signerOption.signer.getFingerprint(),
+                    signerOption.nextDerivationIndex,
+                ),
             ),
         );
     };
 
-    public static getSigner = async (
-        id: string,
-        options?: IStorageOperationOptions,
-    ): Promise<ISignerRecord> => {
-        const repository = StorageRepositoryRegistry.getRepository(
-            StorageRepositoryKey.SIGNERS,
-            options?.storage,
-        );
+    public static getSigner = async (id: string): Promise<ISignerRecord> => {
         const signerStorageRecord: ISignerStorageRecord | null =
-            await repository.getSigner(id);
+            await SignersStorageRepository.getInstance().getSigner(id);
 
         if (!signerStorageRecord) {
             throw new Error("Signer with this id not found");
@@ -147,70 +130,41 @@ class StorageManager {
         };
     };
 
-    public static getSigners = async (
-        options?: IStorageOperationOptions,
-    ): Promise<ISignerStorageRecord[]> => {
-        const repository = StorageRepositoryRegistry.getRepository(
-            StorageRepositoryKey.SIGNERS,
-            options?.storage,
-        );
-        return repository.getAllSigners();
+    public static getSigners = async (): Promise<ISignerStorageRecord[]> => {
+        return SignersStorageRepository.getInstance().getAllSigners();
     };
 
     public static findSignerByFingerprint = async (
         fingerprint: string,
-        options?: IStorageOperationOptions,
     ): Promise<ISignerStorageRecord | null> => {
-        const repository = StorageRepositoryRegistry.getRepository(
-            StorageRepositoryKey.SIGNERS,
-            options?.storage,
+        return SignersStorageRepository.getInstance().findSignerByFingerprint(
+            fingerprint,
         );
-        return repository.findSignerByFingerprint(fingerprint);
     };
 
     public static updateSigner = async (
         id: string,
         updates: Partial<ISignerStorageRecord>,
-        options?: IStorageOperationOptions,
     ): Promise<void> => {
-        const repository = StorageRepositoryRegistry.getRepository(
-            StorageRepositoryKey.SIGNERS,
-            options?.storage,
-        );
-        await repository.updateSigner(id, updates);
+        await SignersStorageRepository.getInstance().updateSigner(id, updates);
     };
 
-    public static deleteSigner = async (
-        id: string,
-        options?: IStorageOperationOptions,
-    ): Promise<void> => {
-        const repository = StorageRepositoryRegistry.getRepository(
-            StorageRepositoryKey.SIGNERS,
-            options?.storage,
-        );
-        await repository.deleteSigner(id);
+    public static deleteSigner = async (id: string): Promise<void> => {
+        await SignersStorageRepository.getInstance().deleteSigner(id);
     };
 
     public static deleteMultipleSigners = async (
         ids: string[],
-        options?: IStorageOperationOptions,
     ): Promise<void> => {
-        const repository = StorageRepositoryRegistry.getRepository(
-            StorageRepositoryKey.SIGNERS,
-            options?.storage,
-        );
-        await repository.deleteMultipleSigners(ids);
+        await SignersStorageRepository.getInstance().deleteMultipleSigners(ids);
     };
 
-    public static saveAccount = async (
-        { id, account, signerId }: ISaveAccountToStorageOptions,
-        options?: IStorageOperationOptions,
-    ): Promise<void> => {
-        const repository = StorageRepositoryRegistry.getRepository(
-            StorageRepositoryKey.ACCOUNTS,
-            options?.storage,
-        );
-        await repository.saveAccount(
+    public static saveAccount = async ({
+        id,
+        account,
+        signerId,
+    }: ISaveAccountToStorageOptions): Promise<void> => {
+        await AccountsStorageRepository.getInstance().saveAccount(
             id,
             signerId,
             account.getName(),
@@ -221,7 +175,6 @@ class StorageManager {
 
     public static saveAccounts = async (
         accountsOptions: ISaveAccountToStorageOptions[],
-        options?: IStorageOperationOptions,
     ): Promise<void> => {
         const records: IAccountStorageRecord[] = accountsOptions.map(
             ({ id, account, signerId }) => ({
@@ -235,23 +188,12 @@ class StorageManager {
             }),
         );
 
-        const repository = StorageRepositoryRegistry.getRepository(
-            StorageRepositoryKey.ACCOUNTS,
-            options?.storage,
-        );
-        await repository.saveAccounts(records);
+        await AccountsStorageRepository.getInstance().saveAccounts(records);
     };
 
-    public static getAccount = async (
-        id: string,
-        options?: IStorageOperationOptions,
-    ): Promise<IAccountRecord> => {
-        const repository = StorageRepositoryRegistry.getRepository(
-            StorageRepositoryKey.ACCOUNTS,
-            options?.storage,
-        );
+    public static getAccount = async (id: string): Promise<IAccountRecord> => {
         const accountStorageRecord: IAccountStorageRecord | null =
-            await repository.getAccount(id);
+            await AccountsStorageRepository.getInstance().getAccount(id);
 
         if (!accountStorageRecord) {
             throw new Error("Account with this id not found");
@@ -260,88 +202,60 @@ class StorageManager {
         return accountStorageRecord;
     };
 
-    public static getAccounts = async (
-        options?: IStorageOperationOptions,
-    ): Promise<IAccountStorageRecord[]> => {
-        const repository = StorageRepositoryRegistry.getRepository(
-            StorageRepositoryKey.ACCOUNTS,
-            options?.storage,
-        );
-        return repository.getAllAccounts();
+    public static getAccounts = async (): Promise<IAccountStorageRecord[]> => {
+        return AccountsStorageRepository.getInstance().getAllAccounts();
     };
 
     public static getAccountsBySignerId = async (
         signerId: string,
-        options?: IStorageOperationOptions,
     ): Promise<IAccountStorageRecord[]> => {
-        const repository = StorageRepositoryRegistry.getRepository(
-            StorageRepositoryKey.ACCOUNTS,
-            options?.storage,
+        return AccountsStorageRepository.getInstance().getAccountsBySignerId(
+            signerId,
         );
-        return repository.getAccountsBySignerId(signerId);
     };
 
     public static findAccountByFingerprint = async (
         fingerprint: string,
-        options?: IStorageOperationOptions,
     ): Promise<IAccountStorageRecord | null> => {
-        const repository = StorageRepositoryRegistry.getRepository(
-            StorageRepositoryKey.ACCOUNTS,
-            options?.storage,
+        return AccountsStorageRepository.getInstance().findAccountByFingerprint(
+            fingerprint,
         );
-        return repository.findAccountByFingerprint(fingerprint);
     };
 
     public static updateAccount = async (
         id: string,
         updates: Partial<IAccountRecord>,
-        options?: IStorageOperationOptions,
     ): Promise<void> => {
-        const repository = StorageRepositoryRegistry.getRepository(
-            StorageRepositoryKey.ACCOUNTS,
-            options?.storage,
+        await AccountsStorageRepository.getInstance().updateAccount(
+            id,
+            updates,
         );
-        await repository.updateAccount(id, updates);
     };
 
-    public static deleteAccount = async (
-        id: string,
-        options?: IStorageOperationOptions,
-    ): Promise<void> => {
-        const repository = StorageRepositoryRegistry.getRepository(
-            StorageRepositoryKey.ACCOUNTS,
-            options?.storage,
-        );
-        await repository.deleteAccount(id);
+    public static deleteAccount = async (id: string): Promise<void> => {
+        await AccountsStorageRepository.getInstance().deleteAccount(id);
     };
 
     public static deleteMultipleAccounts = async (
         ids: string[],
-        options?: IStorageOperationOptions,
     ): Promise<void> => {
-        const repository = StorageRepositoryRegistry.getRepository(
-            StorageRepositoryKey.ACCOUNTS,
-            options?.storage,
+        await AccountsStorageRepository.getInstance().deleteMultipleAccounts(
+            ids,
         );
-        await repository.deleteMultipleAccounts(ids);
     };
 
-    public static saveWallet = async (
-        { signerId, wallet }: ISaveWalletToStorageOptions,
-        options?: IStorageOperationOptions,
-    ): Promise<void> => {
+    public static saveWallet = async ({
+        signerId,
+        wallet,
+    }: ISaveWalletToStorageOptions): Promise<void> => {
         const signer: Signer = wallet.getSigner();
 
-        await StorageManager.saveSigner(
-            {
-                id: signerId,
-                type: wallet.getType(),
-                signer,
-                nextDerivationIndex:
-                    wallet.getNextDerivationIndex() ?? undefined,
-            },
-            options,
-        );
+        await StorageManager.saveSigner({
+            id: signerId,
+            type: wallet.getType(),
+            signer,
+            nextDerivationIndex: wallet.getNextDerivationIndex() ?? undefined,
+        });
 
         await StorageManager.saveAccounts(
             [...wallet.getAccounts(), ...wallet.getHiddenAccounts()].map(
@@ -351,30 +265,28 @@ class StorageManager {
                     signerId,
                 }),
             ),
-            options,
         );
     };
 
     public static saveWallets = async (
         walletsOptions: ISaveWalletToStorageOptions[],
-        options?: IStorageOperationOptions,
     ): Promise<void[]> => {
         return Promise.all(
             walletsOptions.map((walletOption: ISaveWalletToStorageOptions) =>
-                StorageManager.saveWallet(walletOption, options),
+                StorageManager.saveWallet(walletOption),
             ),
         );
     };
 
-    public static getWallet = async (
-        { signerId, passwordProvider }: IGetWalletFromStorageOptions,
-        options?: IStorageOperationOptions,
-    ): Promise<Wallet> => {
+    public static getWallet = async ({
+        signerId,
+        passwordProvider,
+    }: IGetWalletFromStorageOptions): Promise<Wallet> => {
         const signerRecord: ISignerRecord =
-            await StorageManager.getSigner(signerId, options);
+            await StorageManager.getSigner(signerId);
 
         const accountRecords: IAccountRecord[] =
-            await StorageManager.getAccountsBySignerId(signerId, options);
+            await StorageManager.getAccountsBySignerId(signerId);
 
         return Wallet.restore(
             { signerRecord, accountRecords },
@@ -382,14 +294,12 @@ class StorageManager {
         );
     };
 
-    public static getWallets = async (
-        options?: IStorageOperationOptions,
-    ): Promise<IWalletStorageData[]> => {
+    public static getWallets = async (): Promise<IWalletStorageData[]> => {
         const signerRecords: ISignerStorageRecord[] =
-            await StorageManager.getSigners(options);
+            await StorageManager.getSigners();
 
         const accountRecords: IAccountRecord[] =
-            await StorageManager.getAccounts(options);
+            await StorageManager.getAccounts();
 
         return signerRecords.map((signerRecord: ISignerStorageRecord) => ({
             signer: signerRecord,
@@ -400,20 +310,13 @@ class StorageManager {
         }));
     };
 
-    public static saveTransactionReservation = async (
-        {
-            id,
-            networkId,
-            signerId,
-            encryptedData,
-        }: ISaveTransactionReservationsOptions,
-        options?: IStorageOperationOptions,
-    ): Promise<void> => {
-        const repository = StorageRepositoryRegistry.getRepository(
-            StorageRepositoryKey.TRANSACTION_RESERVATIONS,
-            options?.storage,
-        );
-        await repository.saveTransactionReservation(
+    public static saveTransactionReservation = async ({
+        id,
+        networkId,
+        signerId,
+        encryptedData,
+    }: ISaveTransactionReservationsOptions): Promise<void> => {
+        await TransactionReservationsStorageRepository.getInstance().saveTransactionReservation(
             id,
             networkId,
             signerId,
@@ -423,68 +326,51 @@ class StorageManager {
 
     public static getTransactionReservationsBySignerId = async (
         signerId: string,
-        options?: IStorageOperationOptions,
     ): Promise<ITransactionReservationsStorageRecord[]> => {
-        const repository = StorageRepositoryRegistry.getRepository(
-            StorageRepositoryKey.TRANSACTION_RESERVATIONS,
-            options?.storage,
+        return TransactionReservationsStorageRepository.getInstance().getTransactionReservationsBySignerId(
+            signerId,
         );
-        return repository.getTransactionReservationsBySignerId(signerId);
     };
 
     public static deleteTransactionReservationsBySignerId = async (
         signerId: string,
-        options?: IStorageOperationOptions,
     ): Promise<void> => {
-        const repository = StorageRepositoryRegistry.getRepository(
-            StorageRepositoryKey.TRANSACTION_RESERVATIONS,
-            options?.storage,
+        await TransactionReservationsStorageRepository.getInstance().deleteTransactionReservationsBySignerId(
+            signerId,
         );
-        await repository.deleteTransactionReservationsBySignerId(signerId);
     };
 
     public static updateTransactionReservation = async (
         id: string,
         updates: Partial<ITransactionReservationsStorageRecord>,
-        options?: IStorageOperationOptions,
     ): Promise<void> => {
-        const repository = StorageRepositoryRegistry.getRepository(
-            StorageRepositoryKey.TRANSACTION_RESERVATIONS,
-            options?.storage,
+        await TransactionReservationsStorageRepository.getInstance().updateTransactionReservation(
+            id,
+            updates,
         );
-        await repository.updateTransactionReservation(id, updates);
     };
 
     public static deleteTransactionReservation = async (
         id: string,
-        options?: IStorageOperationOptions,
     ): Promise<void> => {
-        const repository = StorageRepositoryRegistry.getRepository(
-            StorageRepositoryKey.TRANSACTION_RESERVATIONS,
-            options?.storage,
+        await TransactionReservationsStorageRepository.getInstance().deleteTransactionReservation(
+            id,
         );
-        await repository.deleteTransactionReservation(id);
     };
 
     public static deleteMultipleTransactionReservations = async (
         ids: string[],
-        options?: IStorageOperationOptions,
     ): Promise<void> => {
-        const repository = StorageRepositoryRegistry.getRepository(
-            StorageRepositoryKey.TRANSACTION_RESERVATIONS,
-            options?.storage,
+        await TransactionReservationsStorageRepository.getInstance().deleteMultipleTransactionReservations(
+            ids,
         );
-        await repository.deleteMultipleTransactionReservations(ids);
     };
 
-    public static getCustomNetworks = async (
-        options?: IStorageOperationOptions,
-    ): Promise<IPersistedNetworkRecord[]> => {
-        const repository = StorageRepositoryRegistry.getRepository(
-            StorageRepositoryKey.CUSTOM_NETWORKS,
-            options?.storage,
-        );
-        const records: unknown[] = await repository.getAllCustomNetworks();
+    public static getCustomNetworks = async (): Promise<
+        IPersistedNetworkRecord[]
+    > => {
+        const records: unknown[] =
+            await CustomNetworksStorageRepository.getInstance().getAllCustomNetworks();
         const networks: IPersistedNetworkRecord[] = [];
 
         for (const record of records) {
@@ -504,13 +390,8 @@ class StorageManager {
 
     public static saveCustomNetwork = async (
         network: INetworkRecordInput,
-        options?: IStorageOperationOptions,
     ): Promise<void> => {
-        const repository = StorageRepositoryRegistry.getRepository(
-            StorageRepositoryKey.CUSTOM_NETWORKS,
-            options?.storage,
-        );
-        await repository.saveCustomNetwork(
+        await CustomNetworksStorageRepository.getInstance().saveCustomNetwork(
             network.id,
             network.name,
             network.config,
@@ -519,79 +400,37 @@ class StorageManager {
 
     public static updateCustomNetwork = async (
         network: INetworkRecordInput,
-        options?: IStorageOperationOptions,
     ): Promise<void> => {
-        const repository = StorageRepositoryRegistry.getRepository(
-            StorageRepositoryKey.CUSTOM_NETWORKS,
-            options?.storage,
+        await CustomNetworksStorageRepository.getInstance().updateCustomNetwork(
+            network.id,
+            {
+                name: network.name,
+                config: network.config,
+                updatedAt: Date.now(),
+            },
         );
-        await repository.updateCustomNetwork(network.id, {
-            name: network.name,
-            config: network.config,
-            updatedAt: Date.now(),
-        });
     };
 
     public static deleteCustomNetwork = async (
         id: NetworkId,
-        options?: IStorageOperationOptions,
     ): Promise<void> => {
-        const repository = StorageRepositoryRegistry.getRepository(
-            StorageRepositoryKey.CUSTOM_NETWORKS,
-            options?.storage,
+        await CustomNetworksStorageRepository.getInstance().deleteCustomNetwork(
+            id,
         );
-        await repository.deleteCustomNetwork(id);
     };
 
-    public static clear = async (
-        options?: IStorageOperationOptions,
-    ): Promise<void> => {
-        const storage = options?.storage;
-
-        await StorageRepositoryRegistry.getRepository(
-            StorageRepositoryKey.SIGNERS,
-            storage,
-        ).clearAllData();
-        await StorageRepositoryRegistry.getRepository(
-            StorageRepositoryKey.ACCOUNTS,
-            storage,
-        ).clearAllData();
-        await StorageRepositoryRegistry.getRepository(
-            StorageRepositoryKey.TRANSACTION_RESERVATIONS,
-            storage,
-        ).clearAllData();
-        await StorageRepositoryRegistry.getRepository(
-            StorageRepositoryKey.CUSTOM_NETWORKS,
-            storage,
-        ).clearAllData();
+    public static clear = async (): Promise<void> => {
+        await SignersStorageRepository.getInstance().clearAllData();
+        await AccountsStorageRepository.getInstance().clearAllData();
+        await TransactionReservationsStorageRepository.getInstance().clearAllData();
+        await CustomNetworksStorageRepository.getInstance().clearAllData();
     };
 
-    public static close = (options?: IStorageOperationOptions): void => {
-        const storage = options?.storage;
-
-        if (storage !== undefined) {
-            const repositories =
-                StorageRepositoryRegistry.findForStorage(storage);
-
-            repositories?.[StorageRepositoryKey.SIGNERS]?.close();
-            repositories?.[StorageRepositoryKey.ACCOUNTS]?.close();
-            repositories?.[StorageRepositoryKey.TRANSACTION_RESERVATIONS]?.close();
-            repositories?.[StorageRepositoryKey.CUSTOM_NETWORKS]?.close();
-            return;
-        }
-
-        StorageRepositoryRegistry.getRepository(
-            StorageRepositoryKey.SIGNERS,
-        ).close();
-        StorageRepositoryRegistry.getRepository(
-            StorageRepositoryKey.ACCOUNTS,
-        ).close();
-        StorageRepositoryRegistry.getRepository(
-            StorageRepositoryKey.TRANSACTION_RESERVATIONS,
-        ).close();
-        StorageRepositoryRegistry.getRepository(
-            StorageRepositoryKey.CUSTOM_NETWORKS,
-        ).close();
+    public static close = (): void => {
+        SignersStorageRepository.getInstance().close();
+        AccountsStorageRepository.getInstance().close();
+        TransactionReservationsStorageRepository.getInstance().close();
+        CustomNetworksStorageRepository.getInstance().close();
     };
 }
 

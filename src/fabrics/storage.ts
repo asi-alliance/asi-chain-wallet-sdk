@@ -1,6 +1,4 @@
-import BrowserStorage, {
-    DEFAULT_BROWSER_STORAGE_NAME,
-} from "@domains/BrowserStorage";
+import BrowserStorage from "@domains/BrowserStorage";
 import NodeStorage from "@domains/NodeStorage";
 import { ITableRecord, ITableService } from "@domains/TableService";
 import { StorageOperation, StorageOperationError } from "@domains/CustomError";
@@ -22,38 +20,42 @@ export const storageAccessFabric = (
     return storage instanceof NodeStorage ? storage : null;
 };
 
-export const persistedStorageFabric = (
+export const storageFabric = (
     options?: IStorageFabricOptions,
 ): ITableService<ITableRecord> =>
     typeof window !== "undefined"
         ? BrowserStorage.getInstance(options?.browserStorageName)
         : NodeStorage.getInstance(options?.nodeStorageDir);
 
+export const persistedStorageFabric = storageFabric;
+
+let runtimeStorage: ITableService<ITableRecord> | undefined;
+
 export const runtimeStorageFabric = (
     options?: IStorageFabricOptions,
 ): ITableService<ITableRecord> => {
-    const name = options?.browserStorageName;
+    const isBrowser = typeof window !== "undefined";
+    const location = isBrowser
+        ? options?.browserStorageName
+        : options?.nodeStorageDir;
 
-    if (
-        typeof window !== "undefined" &&
-        name !== undefined &&
-        name !== DEFAULT_BROWSER_STORAGE_NAME
-    ) {
+    if (runtimeStorage && location === undefined) {
+        return runtimeStorage;
+    }
+
+    const storage = storageFabric(options);
+
+    if (runtimeStorage && runtimeStorage !== storage) {
         throw new StorageOperationError(
             StorageOperation.OPEN_DATABASE,
-            name,
-            "client storage currently requires the default IndexedDB database",
+            location ?? "storage",
+            isBrowser
+                ? "Wallet runtime is already bound to another IndexedDB database"
+                : "Wallet runtime is already bound to another directory",
         );
     }
 
-    return persistedStorageFabric(options);
-};
-
-export const storageFabric = (
-    options?: IStorageFabricOptions,
-): ITableService<ITableRecord> => {
-    const storage = runtimeStorageFabric(options);
-
+    runtimeStorage = storage;
     StorageAccessGuard.setDefaultScope(storageAccessFabric(storage));
 
     return storage;

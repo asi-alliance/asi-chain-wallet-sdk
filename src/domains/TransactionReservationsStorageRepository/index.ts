@@ -1,6 +1,6 @@
 import { NetworkId } from "@domains/Network";
 import { ITableRecord, ITableService } from "@domains/TableService";
-import { IStorageFabricOptions } from "@fabrics/storage";
+import { IStorageFabricOptions, runtimeStorageFabric } from "@fabrics/storage";
 import { BaseStorageRepository } from "@domains/BaseStorageRepository";
 import { EncryptedData } from "@services/Crypto";
 
@@ -28,9 +28,11 @@ export class TransactionReservationsStorageRepository extends BaseStorageReposit
     public static getInstance(
         options?: IStorageFabricOptions,
     ): TransactionReservationsStorageRepository {
+        const storage = runtimeStorageFabric(options);
+
         if (!TransactionReservationsStorageRepository.instance) {
             TransactionReservationsStorageRepository.instance =
-                new TransactionReservationsStorageRepository(options);
+                new TransactionReservationsStorageRepository(undefined, storage);
         }
         return TransactionReservationsStorageRepository.instance;
     }

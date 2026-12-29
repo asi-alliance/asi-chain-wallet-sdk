@@ -662,15 +662,11 @@ export const runPersistedStorageDumpContract = (
         const { promise: started, resolve: signalStarted } = createTestSignal();
         const { promise: gate, resolve: release } = createTestSignal();
 
-        t.mock.method(
-            InsensitiveCacheStorageManager,
-            "save",
-            async (...args: Parameters<typeof save>) => {
-                signalStarted();
-                await gate;
-                await save(...args);
-            },
-        );
+        t.mock.method(InsensitiveCacheStorageManager, "save", async (record) => {
+            signalStarted();
+            await gate;
+            await save(record);
+        });
 
         const create = client.createPrivateKeyWallet(
             { privateKey: client.generatePrivateKey(), accountName: "Cached" },

@@ -1,4 +1,4 @@
-import { IStorageFabricOptions } from "@fabrics/storage";
+import { IStorageFabricOptions, runtimeStorageFabric } from "@fabrics/storage";
 import { BaseStorageRepository } from "@domains/BaseStorageRepository";
 import { ITableRecord, ITableService } from "@domains/TableService";
 import { EncryptedData } from "@services/Crypto";
@@ -48,9 +48,12 @@ export class AccountsStorageRepository extends BaseStorageRepository<IAccountSto
     public static getInstance(
         options?: IStorageFabricOptions,
     ): AccountsStorageRepository {
+        const storage = runtimeStorageFabric(options);
+
         if (!AccountsStorageRepository.instance) {
             AccountsStorageRepository.instance = new AccountsStorageRepository(
-                options,
+                undefined,
+                storage,
             );
         }
         return AccountsStorageRepository.instance;

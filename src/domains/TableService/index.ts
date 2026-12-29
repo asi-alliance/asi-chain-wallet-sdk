@@ -25,10 +25,6 @@ export interface ITableService<T extends ITableRecord> {
     isInitialized(): boolean;
 }
 
-export interface IStorageOperationOptions {
-    storage?: ITableService<ITableRecord>;
-}
-
 export interface ISchemeVersionRecord {
     schemaVersion: number;
 }

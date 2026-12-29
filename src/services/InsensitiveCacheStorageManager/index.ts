@@ -1,90 +1,59 @@
-import type {
-    IInsensitiveCacheRecord,
-    InsensitiveCacheStorageRepository,
-} from "@domains/InsensitiveCacheStorageRepository";
-import type { IStorageOperationOptions } from "@domains/TableService";
-import { runtimeStorageFabric } from "@fabrics/storage";
-import InsensitiveCacheRepositoryRegistry from "@services/InsensitiveCacheRepositoryRegistry";
+import { IInsensitiveCacheRecord } from "@domains/InsensitiveCacheStorageRepository";
+import { InsensitiveCacheStorageRepository } from "@domains/InsensitiveCacheStorageRepository";
 
 class InsensitiveCacheStorageManager {
-    private static getRepository(
-        options?: IStorageOperationOptions,
-    ): InsensitiveCacheStorageRepository {
-        return InsensitiveCacheRepositoryRegistry.forStorage(
-            options?.storage ?? runtimeStorageFabric(),
-        );
-    }
-
     public static reportUpdateFailure(): void {
         console.error("Failed to update the insensitive account cache");
     }
 
-    public static init = async (
-        options?: IStorageOperationOptions,
-    ): Promise<void> => {
-        const repository = InsensitiveCacheStorageManager.getRepository(options);
-        await repository.initialize();
+    public static init = async (): Promise<void> => {
+        await InsensitiveCacheStorageRepository.getInstance().initialize();
     };
 
     public static save = async (
         record: IInsensitiveCacheRecord,
-        options?: IStorageOperationOptions,
     ): Promise<void> => {
-        const repository = InsensitiveCacheStorageManager.getRepository(options);
-        await repository.saveRecord(record);
+        await InsensitiveCacheStorageRepository.getInstance().saveRecord(
+            record,
+        );
     };
 
     public static get = async (
         id: string,
-        options?: IStorageOperationOptions,
     ): Promise<IInsensitiveCacheRecord | null> => {
-        const repository = InsensitiveCacheStorageManager.getRepository(options);
-        return repository.getRecord(id);
+        return InsensitiveCacheStorageRepository.getInstance().getRecord(id);
     };
 
-    public static getAll = async (
-        options?: IStorageOperationOptions,
-    ): Promise<IInsensitiveCacheRecord[]> => {
-        const repository = InsensitiveCacheStorageManager.getRepository(options);
-        return repository.getAllRecords();
+    public static getAll = async (): Promise<IInsensitiveCacheRecord[]> => {
+        return InsensitiveCacheStorageRepository.getInstance().getAllRecords();
     };
 
     public static update = async (
         id: string,
         updates: Partial<IInsensitiveCacheRecord>,
-        options?: IStorageOperationOptions,
     ): Promise<void> => {
-        const repository = InsensitiveCacheStorageManager.getRepository(options);
-        await repository.updateRecord(id, updates);
+        await InsensitiveCacheStorageRepository.getInstance().updateRecord(
+            id,
+            updates,
+        );
     };
 
-    public static delete = async (
-        id: string,
-        options?: IStorageOperationOptions,
-    ): Promise<void> => {
-        const repository = InsensitiveCacheStorageManager.getRepository(options);
-        await repository.deleteRecord(id);
+    public static delete = async (id: string): Promise<void> => {
+        await InsensitiveCacheStorageRepository.getInstance().deleteRecord(id);
     };
 
-    public static deleteAll = async (
-        ids: string[],
-        options?: IStorageOperationOptions,
-    ): Promise<void> => {
+    public static deleteAll = async (ids: string[]): Promise<void> => {
         for (const id of ids) {
-            await InsensitiveCacheStorageManager.delete(id, options);
+            await InsensitiveCacheStorageManager.delete(id);
         }
     };
 
-    public static clear = async (
-        options?: IStorageOperationOptions,
-    ): Promise<void> => {
-        const repository = InsensitiveCacheStorageManager.getRepository(options);
-        await repository.clear();
+    public static clear = async (): Promise<void> => {
+        await InsensitiveCacheStorageRepository.getInstance().clear();
     };
 
-    public static close = (options?: IStorageOperationOptions): void => {
-        const storage = options?.storage ?? runtimeStorageFabric();
-        InsensitiveCacheRepositoryRegistry.findForStorage(storage)?.close();
+    public static close = (): void => {
+        InsensitiveCacheStorageRepository.getInstance().close();
     };
 }
 
