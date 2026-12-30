@@ -346,10 +346,10 @@ and is dropped only by `onConfirmed`, `onExpired` or `onReleased`, which are the
 callbacks `ReservationAdapter` uses to delete the stored record.
 
 On a verdict the manager notifies the watch subscribers' `onVerdict`, releases
-the reservation and fires `onReleased(reservation, verdict)`, then notifies the
-subscribers' `onError` with the same `DeployVerdictError`. Because the
-reservation is already released at that point, that `onError` does not fire
-`onFailed`. Every option callback and every subscriber is called in isolation
+the reservation, and waits for the release callback to settle before notifying
+watch subscribers' `onError` with the same `DeployVerdictError`. Subscribers
+that join during release can receive the verdict immediately and receive
+`onError` when release finishes. Option callbacks and subscribers run in isolation
 (`runProtected`, failures go to `console.error`), so a throwing or rejecting
 callback neither blocks the other subscribers nor the release.
 
@@ -716,10 +716,14 @@ ImportPersistedStorageService.importPersistedStorage(source: unknown, passwordPr
 StorageBootstrap.clear(storageOptions?: IStorageFabricOptions): Promise<void>
 ```
 
-These operations open the persisted storage driver directly and work without a
-booted `Client`. The browser uses IndexedDB. Node.js accepts `nodeStorageDir`
-through `IStorageFabricOptions`. An initialized Node storage instance stays
-bound to its directory for these operations.
+These operations open the selected storage driver directly and work without a
+booted `Client`. Pass `browserStorageName` to select an IndexedDB database or
+`nodeStorageDir` to select a Node.js directory. With no location supplied, they
+use the database already bound to the wallet runtime, even after the client
+closes. Before the runtime selects a database, they use the environment default
+(`AppDatabase` or `./storage`). An explicit location applies to that operation
+alone. Export reads the chosen source. Import and clear affect only the chosen
+destination.
 
 - Export returns an `asi-wallet-storage-dump` object (format version `1`). It
   stores the SDK's data tables together under the backup password. Existing
@@ -734,20 +738,26 @@ bound to its directory for these operations.
   with an interrupted migration or a newer schema is rejected. Export also
   rejects invalid records in a compatible, clean schema. A legacy custom
   network with a blank name is one example. Rename that network before export.
-- `StorageAccessGuard` coordinates export, import, and clear with SDK storage
-  writes through Web Locks where available and a process-local guard otherwise.
-  If restore fails after writing data, it rolls back the records written by that
-  restore. If it is interrupted, the marker blocks SDK startup. A subsequent
-  import clears the incomplete restore before applying the validated dump.
+- `StorageAccessGuard` takes an exclusive lock for export, import, and clear
+  on the selected database. Conflicting guarded access to the same database
+  can raise `StorageBusyError`. Browser coordination uses a Web Lock per database
+  where available, with an in-process fallback. Node.js coordinates across
+  processes using a lock scoped to the resolved storage directory.
+- If restore fails after starting to write, it rolls back its writes in the
+  destination. If restore is interrupted, its marker blocks startup and export
+  for that database. A subsequent import into the same database clears the
+  incomplete restore before applying the validated dump.
 - `StorageBootstrap.clear` explicitly deletes data from the SDK's tables and
   removes the schema record, even when startup fails. It refuses to clear a store
-  with records in unrecognized tables. Await `client.close()` before clearing or
-  restoring, then create a fresh client to load the restored state.
+  with records in unrecognized tables. When clearing or restoring the wallet
+  runtime's database, await `client.close()` first and create a fresh client
+  afterwards to load the restored state.
 
 ### StorageBootstrap (`src/services/StorageBootstrap/index.ts`)
 
 The ordered startup of the whole storage layer. `Client.create` calls it instead
-of `StorageManager.init` directly.
+of `StorageManager.init` directly. Startup binds the runtime's repositories,
+schema metadata, and optional insensitive account cache to the same storage.
 
 ```ts
 StorageBootstrap.init(options?: IStorageBootstrapOptions): Promise<void>
@@ -843,7 +853,8 @@ fresh storage gets stamped on first use.
 ### StorageManager (`src/services/StorageManager/index.ts`)
 
 Static façade over the four repositories (signers, accounts, transaction
-reservations, custom networks). Signer secrets and reservations are encrypted on
+reservations, custom networks) in the wallet runtime's selected database.
+Signer secrets and reservations are encrypted on
 write (the former with the wallet password, the latter with the signer's data
 key); custom-network records are non-secret and stored as plaintext. Also
 composes/decomposes the `Wallet` aggregate.
@@ -905,7 +916,7 @@ NetworkManager.initialize(networksConfig: TNetworksConfig, defaultNetwork?: Netw
 
 addNetwork(name: NetworkName, config: INetworkConfig): Promise<INetworkRecord> // @SerializeNetworkWrite
 updateNetwork(id: NetworkId, update: INetworkUpdate): Promise<void>            // @EnsureNetworkIsIdle @SerializeNetworkWrite
-removeNetwork(id: NetworkId): Promise<void>                                    // @EnsureNetworkIsIdle @SerializeNetworkWrite
+removeNetwork(id: NetworkId): Promise<INetworkRecord>                          // @EnsureNetworkIsIdle @SerializeNetworkWrite
 ```
 
 Every write follows the same order: build and validate the new record with the
@@ -929,13 +940,22 @@ through storage. The fabric refuses to update a built-in record, and
 Because the record is validated before it is persisted, a stored config always
 carries a validated `nodeApiProfile` and the resolved `nativeTokenDecimals` (8
 when the caller did not set it); only rows stored before that field existed lack
-it.
+it. On startup, malformed custom network rows are skipped with a warning and
+left in storage.
 
 ### InsensitiveCacheStorageManager (`src/services/InsensitiveCacheStorageManager/index.ts`)
 
 Static façade over `InsensitiveCacheStorageRepository`. Opt-in via the
 `withInsensitiveCacheStorage` client flag; caches non-secret account data
-(currently `{ id, address }`) so addresses can be listed while wallets are locked.
+(`{ id, address, publicKey }`) so addresses can be listed while wallets are locked.
+
+The SDK reconciles the cache with persisted accounts when
+`Client.getInsensitiveAccountsData()` reads it. It also repairs missing or
+stale entries for available accounts when a wallet opens. Recovery uses the
+live account when available and verifies existing cached public keys against
+stored account fingerprints. Removed and hidden accounts are filtered from
+results even if a stale entry could not be deleted. Cache recovery and clear
+are coordinated so that a late write cannot repopulate the cleared cache.
 
 ```ts
 init(): Promise<void>
@@ -953,7 +973,6 @@ close(): void
 
 ```ts
 InsensitiveCacheStorageSerializer.serialize(account: Account): IInsensitiveCacheRecord
-// { id: account.getId(), address: account.getAddress() }
 ```
 
 ---
@@ -1009,7 +1028,7 @@ Builds keyfile envelopes and serializes transaction exports. Replaces the former
 
 ```ts
 ExportKeyfileService.exportAccountKeyfile(account: Account): IAccountKeyfile
-ExportKeyfileService.exportWalletKeyfile(wallet, passwordProvider): Promise<IWalletKeyfile>
+ExportKeyfileService.exportWalletKeyfile(wallet, passwordProvider, persistedNextDerivationIndex?): Promise<IWalletKeyfile>
 ExportKeyfileService.exportTransactions(transactions: Transaction[], format?: ExportFormat): string
 ExportKeyfileService.transactionsToCsv(transactions: Transaction[]): string
 ExportKeyfileService.toJSON(data: unknown): string
@@ -1027,11 +1046,18 @@ now names the underlying reason through `getErrorMessage` instead of the flat
 `Wallet keyfile cannot be created` — the error class stays the same, so the
 taxonomy is unchanged, but a failed export is diagnosable.
 
+Export takes a wallet guard scoped to the signer, so conflicting account
+mutations, imports, and wallet removal can raise `WalletActionInProgressError`.
+For HD wallets, export carries the higher of the wallet's counter and the
+persisted counter supplied by the client.
+
 The keyfile builders return objects; only `exportTransactions` returns a string
 (pretty-printed JSON by default, or CSV built from `TRANSACTIONS_CSV_HEADERS`
 with RFC-4180 quoting). `toJSON` is exposed so a caller that wants a downloadable
-file gets the same 2-space formatting the SDK uses. The CSV no longer has a
-`Note` column: `Transaction.note` was removed, and the column was always empty.
+file gets the same 2-space formatting the SDK uses. CSV cells starting with
+`=`, `+`, `-`, `@`, a tab, or a carriage return are prefixed with an
+apostrophe before CSV quoting to prevent spreadsheet formula interpretation.
+JSON preserves the original field values.
 
 ### ImportKeyfileService (`src/services/ImportKeyfileService/index.ts`)
 
@@ -1319,12 +1345,14 @@ pending rows for, so both halves of the history come from the same network.
 Balance reads via an exploratory deploy.
 
 ```ts
-getBalance(address: Address, asset: Asset): Promise<IBalanceData> // { amount: bigint; asset }
+getNativeBalance(address: Address, options?: IReadOptions): Promise<IBalanceData>
+getBalance(address: Address, asset: Asset, options?: IReadOptions): Promise<IBalanceData> // { amount: bigint; asset }
 ```
 
-Validates the address first (throws on invalid). The balance term comes from
-`this.terms.createCheckBalanceDeploy(address)`, so the vault contract it addresses
-follows the active network's profile.
+Validates the address first. Both methods build the balance term using the
+service's `NodeApiProvider`. `getNativeBalance` also uses that provider's
+current network to construct the returned native asset with the correct
+precision.
 
 **The zero-balance fallback is gone.** A read that cannot be trusted now throws
 `BalanceUnavailableError` (status `502`) carrying the address and a reason, so
@@ -1337,10 +1365,11 @@ raise it:
 - the node answers with `ExprString`, which is how the vault reports its own
   error; the reason is the vault's message when it is a non-empty string, and
   "the vault returned an empty or malformed error" otherwise;
-- `ExprInt` or `ExprBigInt` carries something that is not an integer in
-  `0 … MAX_UINT256` — validated through `parseAtomicAmount` and `isUint256`, so
-  a fractional, negative, or out-of-range value is rejected instead of being
-  coerced;
+- `ExprInt` or `ExprBigInt` carries an invalid amount. The service accepts a
+  non-negative safe integer number or a canonical decimal integer string in
+  `0 … MAX_UINT256`. It rejects negative zero and malformed values, including
+  fractional and exponent notation preserved by the exploratory response
+  parser;
 - no expression comes back at all, or the expression is `null`.
 
 Only a genuine `ExprInt` or `ExprBigInt` amount resolves. The Rust node may
@@ -1628,6 +1657,7 @@ applies to every node and indexer response.
 
 ```ts
 HttpResponseParser.parseWithBigIntegersAsStrings(data: unknown): unknown
+HttpResponseParser.parseExploratoryDeployResponse(data: unknown): unknown
 ```
 
 The problem it solves: balances and phlo amounts routinely exceed
@@ -1635,29 +1665,18 @@ The problem it solves: balances and phlo amounts routinely exceed
 representable double. By the time SDK code sees the value, the precision is
 already gone — `BigInt` conversion afterwards cannot recover it.
 
-The parser scans the raw response text and re-quotes any **integer literal that
-is not a safe integer**, turning it into a string before parsing. It also
-re-quotes a non-canonical integer token in `ExprInt.data` or `ExprBigInt.data`
-(for example `1.0`, `100.0`, `1e2` or `1.00000000000000001`) when the token
-parses to a non-negative safe integer. Those fields carry balances; quoting
-them preserves the source text so `AssetsService` rejects the value instead of
-accepting a rounded `Number`. Other numeric fields keep their JSON number type,
-including `ExprFloat.data`, `faultTolerance` and genuine fractional or
-out-of-range values.
+Both methods quote integer literals outside the safe integer range before
+parsing. Scala and Rust exploratory deploy requests opt into the second method.
+It also quotes non-canonical tokens such as `1.0` and `1e2` if JSON parsing
+would convert them to a non-negative safe integer. That rule applies to
+`ExprInt.data` and `ExprBigInt.data` on direct entries of the top-level
+`expr` array. The resulting strings let `AssetsService` reject malformed
+balances and leave ordinary fields such as `ExprFloat.data` and
+`faultTolerance` subject to standard number parsing.
 
-The scan is done by `JsonTextScanner.replaceNumbersOutsideStrings(json,
-replaceNumber)` (`src/services/JsonTextScanner`). The replacer receives the
-token and a context with the immediately preceding object key and its parent
-key, or `null` when they are unavailable, so `HttpResponseParser` can scope the
-non-canonical check to `ExprInt.data` and `ExprBigInt.data`.
-
-The scanner walks the response once and tracks the enclosing object keys. It
-skips quoted strings with a plain loop that handles escaped characters, so
-digits inside a string are never touched. The earlier version matched whole
-string literals with one backtracking regex, which a crafted response of
-unterminated, escaped quotes could drive into quadratic time; the scanner is
-linear in the response length, and the response size is no longer capped. The
-parse result for valid responses is the same as before.
+`JsonTextScanner.replaceNumbersOutsideStrings` scans the response in linear
+time, tracking the object and array path and skipping quoted strings, including
+escaped characters.
 
 It is deliberately total: a non-string input is returned unchanged, and a parse
 failure falls back to the raw data instead of throwing, so a malformed response

@@ -65,6 +65,13 @@ interface ICreateClientOptions {
 (which restores any persisted custom networks into `ApiClientManager`) and
 `ApiServiceRegistry`.
 
+The SDK runtime uses one wallet database. Set `storageOptions.browserStorageName`
+or `storageOptions.nodeStorageDir` on first initialization. Later calls without
+a location reuse that database, including after `close()`. Trying to initialize
+the same runtime with another location raises `StorageOperationError`. The
+standalone [backup operations](SERVICES.md#persisted-storage-backups) can target
+other databases explicitly.
+
 `StorageBootstrap` is what makes storage version-aware: it opens the schema
 metadata table, **refuses to touch anything** if the persisted schema is newer
 than this build understands or if a previous migration was interrupted, and only
@@ -178,6 +185,11 @@ the submission is about to roll back. The wait is bounded by
 default); a submission still running after that makes `openWallet` throw
 `WalletActionInProgressError` with the action `SUBMIT_DEPLOY`.
 
+Reopening waits for account writes to the same signer to settle before it loads
+the wallet. This covers derivation, account removal, rename, visibility changes,
+and keyfile account imports. A failed write leaves the reopened wallet reading
+the persisted data. Account writes to a different signer do not delay opening.
+
 Signing sessions:
 
 ```ts
@@ -253,7 +265,8 @@ setNetwork(networkId: NetworkId): void                     // switch active netw
 
 addNetwork(name: NetworkName, config: INetworkConfig): Promise<INetworkRecord> // custom network
 updateNetwork(id: NetworkId, update: INetworkUpdate): Promise<void>            // custom only
-removeNetwork(id: NetworkId): Promise<void>                                    // custom only
+removeNetwork(id: NetworkId): Promise<void>                                    // @deprecated
+removeNetworkWithResult(id: NetworkId): Promise<INetworkRecord>                // custom only
 
 isNetworkBusy(networkId?: NetworkId): boolean              // defaults to the active network
 hasNetworkReservations(networkId?: NetworkId): boolean    // any open wallet still holds funds there
@@ -265,9 +278,10 @@ locked by pending reservations on that network. A UI that warns before removing
 a network reads the second one.
 
 Built-in networks (those provided to `Client.create`) are marked
-`isDefault: true` and are immutable: `updateNetwork` / `removeNetwork` reject
-them. Custom networks are addressed by a generated `id` (not by `name`, which is
-editable data) and are persisted so they survive a reload.
+`isDefault: true` and are immutable. Custom networks are addressed by a
+generated `id` and persisted so they survive a reload. Use
+`removeNetworkWithResult` to receive the deleted record. If the removed network
+was selected, the `networksChanged` event carries the new selection.
 
 A network with an operation in flight cannot be switched, updated, or removed:
 `setNetwork`, `updateNetwork`, and `removeNetwork` throw `NetworkBusyError`
@@ -653,6 +667,11 @@ account list encrypted under the same password. The plaintext secret is never
 materialized during export, and the account names and indexes are encrypted too,
 so a stolen keyfile leaks neither keys nor the shape of the wallet.
 
+Export and account mutations on the same signer are mutually exclusive.
+An overlapping operation can fail with `WalletActionInProgressError`.
+The client also reads the persisted HD derivation counter so the exported
+counter reflects indexes reserved since that wallet instance was opened.
+
 Both export methods return **objects**, not strings. Serializing is the caller's
 choice (`ExportKeyfileService.toJSON` is available for the SDK's own 2-space JSON
 formatting). Import accepts either: `source` may be the parsed object or the raw
@@ -710,6 +729,11 @@ selected hidden entries preserves their visibility. Older keyfiles without a
 visibility flag import those accounts as visible. A new HD wallet import must
 include a visible account.
 
+The derivation counter is restored even when only some accounts are selected.
+For legacy HD keyfiles without a counter, the SDK derives it from the full
+declared account list and the root path. If the legacy keyfile omits the root
+account, derivation resumes above the root index.
+
 - **The secret is unknown** (`existingSignerId === null`): call
   `importWalletKeyfile`. It creates a new wallet from the keyfile secret with the
   selected accounts, publishes it, and returns it. If the secret turns out to be
@@ -744,9 +768,10 @@ keyfile that breaks a rule is rejected with `InvalidKeyfileError`:
   `index: null`;
 - no two accounts share an index.
 
-Account names are not validated when an account is created or renamed through
-the SDK, so a wallet can hold a name that its own exported keyfile cannot carry
-back in. Keep account names within the keyfile limits.
+The same name limit applies to account creation and renaming. Hidden accounts
+count toward the wallet's capacity for derivation and account imports.
+Legacy accounts with overlong names can still be opened and exported. Rename
+them within the limit before making a keyfile for re-import.
 
 `options.accountIndexes` narrows the import to the listed derivation indexes.
 An empty array is rejected, and an index the keyfile does not declare is
@@ -1071,8 +1096,11 @@ signTransfer(accountId: string, payload: ITransferDetails, passwordProvider?: Se
 Behavior notes:
 
 - `deriveAccount` is guarded by the `@OnlyHDWallet` decorator; calling it on a
-  private-key wallet throws `HDWalletOnlyOperationError`. It auto-computes the
-  next free derivation index.
+  private-key wallet throws `HDWalletOnlyOperationError`. HD wallets allocate
+  indexes from a counter that only advances. For a managed wallet, the SDK
+  reserves the index in storage before saving the account, so a failed account
+  write can leave a gap. Removing an account does not make its index available
+  for derivation again.
 - `removeAccount` is guarded three times. `@OnlyHDWallet` keeps it off private-key
   wallets, whose single account **is** the wallet — removing it would leave a
   wallet that can sign nothing while its secret stays in storage; use
@@ -1141,11 +1169,12 @@ getAsset(id: string): Asset | null
 registerAsset(asset: Asset): void
 setPrimaryAsset(id: string): void
 update(options: TEditableAccountOptions): void   // { name? }
-getBalance(): Promise<IBalanceData>
+getNativeBalance(options?: IReadOptions): Promise<IBalanceData>
+getBalance(options?: IReadOptions): Promise<IBalanceData> // @deprecated
 getTransactionsHistory(networkId?: NetworkId, pagination?: Pagination): Promise<Transaction[]>
 ```
 
-`getBalance` and `getTransactionsHistory` read through
+`getNativeBalance` and `getTransactionsHistory` read through
 `ApiServiceRegistry.getInstance()`. `getTransactionsHistory` passes both the
 address and the account's public key (`encodeBase16(getPublicKey())`) to
 `AccountDataService`, so the result combines the account's **transfers** (matched
@@ -1156,13 +1185,12 @@ the indexer as is, so it carries the paging limitation described under
 Associated record shape:
 `IAccountRecord = { id, signerId, name, index }`.
 
-The asset portfolio of an `Account` is not bound to a network: it starts from
-`DEFAULT_ASSET` (8 decimals), and the `asset` that `getBalance` returns is that
-descriptor, not the native asset of the selected network. The amount itself is
-correct atomic units; read the precision from the network
-(`client.getCurrentNetwork().config.nativeTokenDecimals`) or format with
-`Client.toDisplayAmount`. The redesign of the portfolio is tracked in
-[#227](https://github.com/asi-alliance/asi-chain-wallet-sdk/issues/227).
+`getNativeBalance` returns the atomic amount and a native `Asset` descriptor
+whose precision comes from the selected network. Reservation-adjusted balances
+use the same native descriptor. The legacy portfolio still starts with
+`DEFAULT_ASSET`. The deprecated `getBalance` follows the selected network for
+the default native asset and retains the explicitly selected custom primary
+asset for callers that use one.
 
 `getFingerprint` returns `sha256(publicKey)` in hex, computed once in the
 constructor by
@@ -2166,19 +2194,16 @@ checked with `validateNodeApiProfile`,
 throwing `Invalid nodeApiProfile: …` on an unknown value, and the precision with
 `validateNativeTokenDecimals`. `update` validates whatever fields it receives; an
 absent `nodeApiProfile` or `nativeTokenDecimals` keeps the stored one, so a
-partial update never resets the profile or the precision. Every record goes
+partial update never resets the profile or the precision. Omit a required
+endpoint field to keep its stored URL. Explicitly setting a required endpoint
+to `undefined` is rejected. Every record goes
 through `createNetworkConfigSnapshot`, and `get` / `getAll` return copies.
 
-`restoreCustomNetworks` is the only lenient path, because storage rows are not
-typed by us: a record whose `nodeApiProfile` is unknown or missing, or whose
-`nativeTokenDecimals` is present but invalid, is skipped with a `console.warn`
-rather than dropped into a default (the decimals warning names only the network,
-so a malformed stored value cannot break the message).
-A row without `nativeTokenDecimals` is a network stored before the field existed
-and is restored with 8 decimals. Falling back to a
-default here would reintroduce the silent wrong-contract guess; throwing would
-brick `Client.create` over one stale row. URLs on this path are still trusted
-verbatim, exactly as before this profile work.
+`restoreCustomNetworks` checks the stored record shape, required HTTP(S)
+endpoints, optional service URLs and shard ID, profile, and precision. Startup
+skips malformed rows with a warning and leaves them in storage. Valid legacy
+rows without `nativeTokenDecimals` get 8 decimals, and a legacy string name
+can still be blank.
 
 `update`/`remove` are guarded by `@EnsureNetworkNotDefault`, so built-in networks
 cannot be modified or deleted.
@@ -2640,10 +2665,11 @@ HTTP/GraphQL transport clients selected per network by `ApiClientManager`.
 Both base clients install the same Axios `transformResponse`:
 `HttpResponseParser.parseWithBigIntegersAsStrings`. Chain amounts routinely
 exceed `Number.MAX_SAFE_INTEGER`, and Axios' default `JSON.parse` would round
-them off before any SDK code sees the response. The parser re-quotes unsafe
-integer literals and non-canonical integer tokens in `ExprInt.data` and
-`ExprBigInt.data` so they survive as strings and can be turned into `BigInt`
-losslessly. See
+them off before any SDK code sees the response. The parser quotes unsafe integer
+literals so they survive as strings and can be converted to `BigInt` losslessly.
+Scala and Rust exploratory deploys use `parseExploratoryDeployResponse`, which
+also preserves non-canonical integer tokens in balance expressions so they can be
+rejected. See
 [HttpResponseParser](SERVICES.md#httpresponseparser-srcserviceshttpresponseparserindexts).
 
 ### BaseHttpClient (`src/domains/BaseHttpClient/index.ts`)
@@ -3177,8 +3203,9 @@ names, `NodeStorage` reads its table index key.
 
 ### BrowserStorage (`src/domains/BrowserStorage/index.ts`)
 
-`IndexedDB`-backed `ITableService` singleton (`getInstance(name?)`). Records are
-stamped with `createdAt` / `updatedAt`. Table create/drop bump the DB version.
+`IndexedDB`-backed `ITableService`. `getInstance(name?)` caches one driver per
+database name and defaults to `AppDatabase`. Records are stamped with
+`createdAt` / `updatedAt`. Table create/drop bump the DB version.
 Guarded by `@EnsureDatabaseInitialized` / `@EnsureTableExists` decorators.
 
 Every `IndexedDB` failure surfaces as `StorageOperationError` with the
@@ -3188,8 +3215,11 @@ throw a bare `Transaction aborted` with no indication of which table or why.
 
 ### NodeStorage (`src/domains/NodeStorage/index.ts`)
 
-`node-persist`-backed `ITableService` singleton (`getInstance(storageDir?)`) for
-non-browser environments. Default directory `DEFAULT_NODE_STORAGE_DIR`.
+`node-persist`-backed `ITableService` for non-browser environments.
+`getInstance(storageDir?)` caches one driver per resolved directory and defaults
+to `DEFAULT_NODE_STORAGE_DIR` (`./storage`). Directory-level locking
+coordinates storage operations across processes. Table reads and updates use
+shared and exclusive locks for the same table key, respectively.
 
 ### storageFabric (`src/fabrics/storage.ts`)
 
@@ -3197,7 +3227,8 @@ Returns the right backend for the current environment.
 
 ```ts
 storageFabric(options?: IStorageFabricOptions): ITableService<ITableRecord>
-// window present -> BrowserStorage.getInstance(); else NodeStorage.getInstance(options?.nodeStorageDir)
+// Browser: BrowserStorage.getInstance(options?.browserStorageName)
+// Node.js: NodeStorage.getInstance(options?.nodeStorageDir)
 ```
 
 ### Repositories
