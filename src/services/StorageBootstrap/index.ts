@@ -17,6 +17,7 @@ import { ITableRecord, ITableService } from "@domains/TableService";
 import {
     IStorageFabricOptions,
     persistedStorageFabric,
+    runtimeStorageFabric,
     storageAccessFabric,
 } from "@fabrics/storage";
 import StorageManager from "@services/StorageManager";
@@ -77,17 +78,6 @@ export interface IStorageBootstrapOptions {
 }
 
 class StorageBootstrap {
-    private static createMigrationRunner = (): StorageMigrationRunner => {
-        const metadataRepository: StorageMetadataStorageRepository =
-            StorageMetadataStorageRepository.getInstance();
-
-        return new StorageMigrationRunner({
-            storage: metadataRepository.getRawDB(),
-            metadataRepository,
-            tables: MIGRATABLE_TABLES,
-        });
-    };
-
     private static async initialize({
         storageOptions,
         withInsensitiveCacheStorage,
@@ -101,8 +91,11 @@ class StorageBootstrap {
             throw new PersistedStorageImportInterruptedError();
         }
 
-        const runner: StorageMigrationRunner =
-            StorageBootstrap.createMigrationRunner();
+        const runner = new StorageMigrationRunner({
+            storage: metadataRepository.getRawDB(),
+            metadataRepository,
+            tables: MIGRATABLE_TABLES,
+        });
 
         await runner.assertCompatible();
 
@@ -118,10 +111,7 @@ class StorageBootstrap {
     public static async init(
         options: IStorageBootstrapOptions = {},
     ): Promise<void> {
-        const storage = persistedStorageFabric(
-            StorageOperation.OPEN_DATABASE,
-            options.storageOptions,
-        );
+        const storage = runtimeStorageFabric(options.storageOptions);
 
         await StorageAccessGuard.runShared(
             () => StorageBootstrap.initialize(options),
@@ -132,10 +122,7 @@ class StorageBootstrap {
     public static clear = async (
         storageOptions?: IStorageFabricOptions,
     ): Promise<void> => {
-        const storage = persistedStorageFabric(
-            StorageOperation.CLEAR_DATABASE,
-            storageOptions,
-        );
+        const storage = persistedStorageFabric(storageOptions);
 
         await StorageAccessGuard.runExclusive(
             async () => {

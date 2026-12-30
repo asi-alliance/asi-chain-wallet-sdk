@@ -7,9 +7,13 @@ export abstract class BaseStorageRepository<T extends ITableRecord> {
     private isInitialized: boolean = false;
     private initPromise: Promise<void> | null = null;
 
-    protected constructor(tableName: string, options?: IStorageFabricOptions) {
+    protected constructor(
+        tableName: string,
+        options?: IStorageFabricOptions,
+        storage: ITableService<ITableRecord> = storageFabric(options),
+    ) {
         this.tableName = tableName;
-        this.storageInterface = storageFabric(options);
+        this.storageInterface = storage;
     }
 
     public async initialize(): Promise<void> {

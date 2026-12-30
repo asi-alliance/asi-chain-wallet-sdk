@@ -12,7 +12,7 @@ const TABLES_KEY_PREFIX: string = "table";
 export default class NodeStorage
     implements ITableService<ITableRecord>, IStorageAccessScope
 {
-    private static instance: NodeStorage | null = null;
+    private static readonly instances = new Map<string, NodeStorage>();
 
     private readonly storageDir: string;
     private readonly directoryLock: DirectoryReadWriteLock;
@@ -24,12 +24,18 @@ export default class NodeStorage
         this.directoryLock = new DirectoryReadWriteLock(this.storageDir);
     }
 
-    public static getInstance(storageDir?: string): NodeStorage {
-        if (!NodeStorage.instance) {
-            NodeStorage.instance = new NodeStorage(storageDir);
+    public static getInstance(
+        storageDir: string = DEFAULT_NODE_STORAGE_DIR,
+    ): NodeStorage {
+        const directory = resolve(storageDir);
+        let instance = NodeStorage.instances.get(directory);
+
+        if (!instance) {
+            instance = new NodeStorage(directory);
+            NodeStorage.instances.set(directory, instance);
         }
 
-        return NodeStorage.instance;
+        return instance;
     }
 
     public getAccessScopeKey(): string {

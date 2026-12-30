@@ -15,8 +15,8 @@ import {
 } from "@domains/Network";
 import {
     IStorageFabricOptions,
+    runtimeStorageFabric,
     storageAccessFabric,
-    storageFabric,
 } from "@fabrics/storage";
 import StorageManager from "@services/StorageManager";
 import StorageAccessGuard from "@services/StorageAccessGuard";
@@ -280,10 +280,9 @@ export default class Client extends ClosableDomain {
             await Client.closingRuntime;
         }
 
+        const storage = runtimeStorageFabric(options.storageOptions);
         Client.runtimeUsers++;
         try {
-            const storage = storageFabric(options.storageOptions);
-
             return await StorageAccessGuard.runShared(
                 () => Client.createWithStorage(options),
                 storageAccessFabric(storage),

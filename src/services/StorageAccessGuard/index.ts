@@ -3,6 +3,7 @@ import ConcurrentOperationGuardService, {
     OperationScopeMode,
 } from "@services/ConcurrentOperationGuard";
 import { PERSISTED_STORAGE_LOCK_NAME } from "@config/index";
+import { isWebLockScope } from "@utils/guards/storage";
 
 const WEB_LOCK_MODES: Record<OperationScopeMode, LockMode> = {
     [OperationScopeMode.SHARED]: "shared",
@@ -15,14 +16,20 @@ export interface IStorageAccessScope {
     runExclusiveAccess<T>(operation: () => Promise<T>, wait: boolean): Promise<T>;
 }
 
+export interface IWebLockStorageAccessScope {
+    webLockName: string;
+}
+
+export type TStorageAccessScope = IStorageAccessScope | IWebLockStorageAccessScope;
+
 export default class StorageAccessGuard {
     private static readonly processGuard: ConcurrentOperationGuardService =
         new ConcurrentOperationGuardService();
     private static readonly exclusiveFinished: Map<string, Promise<void>> =
         new Map();
-    private static defaultScope: IStorageAccessScope | null = null;
+    private static defaultScope: TStorageAccessScope | null = null;
 
-    public static setDefaultScope(scope: IStorageAccessScope | null): void {
+    public static setDefaultScope(scope: TStorageAccessScope | null): void {
         StorageAccessGuard.defaultScope = scope;
     }
 
@@ -36,12 +43,13 @@ export default class StorageAccessGuard {
 
     private static async runWithWebLock<T>(
         lockManager: LockManager,
+        lockName: string,
         mode: OperationScopeMode,
         operation: () => Promise<T>,
         wait: boolean = false,
     ): Promise<T> {
         return await lockManager.request(
-            PERSISTED_STORAGE_LOCK_NAME,
+            lockName,
             { mode: WEB_LOCK_MODES[mode], ifAvailable: !wait },
             (lock: Lock | null): Promise<T> => {
                 if (!lock) {
@@ -83,19 +91,36 @@ export default class StorageAccessGuard {
         );
     }
 
-    private static getScopeKey(scope: IStorageAccessScope | null): string {
-        return scope
+    private static getWebLockName(
+        scope: TStorageAccessScope | null,
+    ): string | null {
+        if (isWebLockScope(scope)) {
+            return scope.webLockName;
+        }
+
+        return scope === null && typeof window !== "undefined"
+            ? PERSISTED_STORAGE_LOCK_NAME
+            : null;
+    }
+
+    private static getScopeKey(scope: TStorageAccessScope | null): string {
+        const webLockName = StorageAccessGuard.getWebLockName(scope);
+        if (webLockName !== null) {
+            return `browser:${webLockName}`;
+        }
+
+        return scope && !isWebLockScope(scope)
             ? `${PERSISTED_STORAGE_LOCK_NAME}:${scope.getAccessScopeKey()}`
             : PERSISTED_STORAGE_LOCK_NAME;
     }
 
     private static runWithScope<T>(
-        scope: IStorageAccessScope | null,
+        scope: TStorageAccessScope | null,
         mode: OperationScopeMode,
         operation: () => Promise<T>,
         wait: boolean = false,
     ): Promise<T> {
-        if (!scope) {
+        if (!scope || isWebLockScope(scope)) {
             return operation();
         }
 
@@ -106,14 +131,16 @@ export default class StorageAccessGuard {
 
     public static runShared<T>(
         operation: () => Promise<T>,
-        scope: IStorageAccessScope | null = StorageAccessGuard.defaultScope,
+        scope: TStorageAccessScope | null = StorageAccessGuard.defaultScope,
     ): Promise<T> {
         const lockManager: LockManager | null =
             StorageAccessGuard.getLockManager();
 
-        if (lockManager) {
+        const webLockName = StorageAccessGuard.getWebLockName(scope);
+        if (lockManager && webLockName !== null) {
             return StorageAccessGuard.runWithWebLock(
                 lockManager,
+                webLockName,
                 OperationScopeMode.SHARED,
                 operation,
             );
@@ -140,14 +167,16 @@ export default class StorageAccessGuard {
 
     public static async runSharedWhenAvailable<T>(
         operation: () => Promise<T>,
-        scope: IStorageAccessScope | null = StorageAccessGuard.defaultScope,
+        scope: TStorageAccessScope | null = StorageAccessGuard.defaultScope,
     ): Promise<T> {
         const lockManager: LockManager | null =
             StorageAccessGuard.getLockManager();
 
-        if (lockManager) {
+        const webLockName = StorageAccessGuard.getWebLockName(scope);
+        if (lockManager && webLockName !== null) {
             return StorageAccessGuard.runWithWebLock(
                 lockManager,
+                webLockName,
                 OperationScopeMode.SHARED,
                 operation,
                 true,
@@ -178,14 +207,16 @@ export default class StorageAccessGuard {
 
     public static runExclusive<T>(
         operation: () => Promise<T>,
-        scope: IStorageAccessScope | null = StorageAccessGuard.defaultScope,
+        scope: TStorageAccessScope | null = StorageAccessGuard.defaultScope,
     ): Promise<T> {
         const lockManager: LockManager | null =
             StorageAccessGuard.getLockManager();
 
-        if (lockManager) {
+        const webLockName = StorageAccessGuard.getWebLockName(scope);
+        if (lockManager && webLockName !== null) {
             return StorageAccessGuard.runWithWebLock(
                 lockManager,
+                webLockName,
                 OperationScopeMode.EXCLUSIVE,
                 operation,
             );

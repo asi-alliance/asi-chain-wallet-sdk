@@ -19,7 +19,10 @@ import {
     ITransactionReservationsStorageRecord,
 } from "@domains/TransactionReservationsStorageRepository";
 import { CustomNetworksStorageRepository } from "@domains/CustomNetworksStorageRepository";
-import { IStorageFabricOptions } from "@fabrics/storage";
+import {
+    IStorageFabricOptions,
+    runtimeStorageFabric,
+} from "@fabrics/storage";
 import { isPersistedNetworkRecord } from "@utils/guards";
 
 export interface ISaveSignerToStorageOptions {
@@ -61,6 +64,8 @@ class StorageManager {
     public static init = async (
         options?: IStorageFabricOptions,
     ): Promise<void> => {
+        runtimeStorageFabric(options);
+
         await SignersStorageRepository.getInstance(options).initialize();
         await AccountsStorageRepository.getInstance(options).initialize();
         await TransactionReservationsStorageRepository.getInstance(
