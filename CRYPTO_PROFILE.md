@@ -83,8 +83,10 @@ A failure raises `CorruptedDataError`, never `InvalidPasswordError`.
 - Secret: the signer's existing `encryptedSecret`, copied unchanged. Export never
   decrypts it, so no plaintext key exists during export.
 - Account list: encrypted with the wallet password under the profile in
-  section 1. For HD wallets this payload includes hidden account flags and can
-  include the next derivation index.
+  section 1. An HD export stores an object containing `accounts` and
+  `nextDerivationIndex`. Hidden entries carry `hidden: true`. Import also
+  accepts the legacy account array and reconstructs the HD derivation counter
+  from the declared indexes and root path.
 - Import: the decrypted secret is re-encrypted locally through the normal signer
   fabric, producing a new signer id, new salts, and a **newly generated data
   key**. The exporting side's ciphertext is never adopted as local at-rest data.
@@ -105,6 +107,7 @@ A failure raises `CorruptedDataError`, never `InvalidPasswordError`.
   marker. Import checks these against the outer header. The envelope also
   carries the dump format, version, and creation time.
 - Restoring storage preserves the wallets' existing encryption and passwords.
+  The caller chooses the destination separately from the dump.
   See [Persisted storage backups](docs/SERVICES.md#persisted-storage-backups).
 
 ## 1b. Key Fingerprint Profile
