@@ -1,8 +1,8 @@
 import ApiClientManager from "@domains/ApiClientManager";
 import NodeApiAdapter from "@domains/NodeApiAdapter";
+import RustNodeApiAdapter from "@domains/NodeApiAdapter/Rust";
 import { INetworkRecord } from "@domains/Network";
 import NetworkSession from "@domains/NetworkSession";
-import { createNodeApiAdapter } from "@fabrics/nodeApiAdapter";
 
 export default class NodeApiProvider {
     private static instance: NodeApiProvider;
@@ -30,12 +30,7 @@ export default class NodeApiProvider {
     }
 
     public getApi(): NodeApiAdapter {
-        const { config }: INetworkRecord = this.getCurrentNetwork();
-
-        return createNodeApiAdapter(
-            config.nodeApiProfile,
-            this.apiClientManager.getClients(),
-        );
+        return new RustNodeApiAdapter(this.apiClientManager.getClients());
     }
 
     public getNetworkSession(): NetworkSession {

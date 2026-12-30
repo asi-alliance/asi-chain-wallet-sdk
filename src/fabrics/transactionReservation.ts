@@ -8,9 +8,9 @@ import {
 import { NetworkId } from "@domains/Network";
 import { Address } from "@domains/Wallet";
 import {
+    DEPLOY_PENDING_EXPIRATION_TIME,
     GasFee,
     NATIVE_TOKEN_DECIMALS_AMOUNT,
-    RESERVATION_EXPIRATION_TIME,
 } from "@config/index";
 import {
     ISerializedTransactionReservationPrivateData,
@@ -90,7 +90,7 @@ export default class TransactionReservationFabric {
             pendingAmount: pendingAmount.toString(),
             expirationTime:
                 payload.expirationTime ??
-                Date.now() + RESERVATION_EXPIRATION_TIME,
+                Date.now() + DEPLOY_PENDING_EXPIRATION_TIME,
             kind,
             details,
         };

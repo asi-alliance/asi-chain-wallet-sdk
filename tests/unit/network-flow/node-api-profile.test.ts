@@ -459,7 +459,7 @@ test("scala profile keeps reading deploy finalization from fault tolerance", asy
     assert.equal(includedStatus, DeployStatus.INCLUDED_IN_BLOCK);
 });
 
-test("node api provider follows the active network profile", () => {
+test("node api provider uses the Rust adapter when switching between networks", () => {
     console.log("\n=== PROVIDER FOLLOWS ACTIVE NETWORK ===");
 
     const apiClientManager: ApiClientManager =
@@ -468,57 +468,48 @@ test("node api provider follows the active network profile", () => {
     const nodeApiProvider: NodeApiProvider =
         NodeApiProvider.getInstance(apiClientManager);
 
-    const beforeSwitch: NodeApiProfile = nodeApiProvider.getApi().getProfile();
+    assert.equal(nodeApiProvider.getCurrentNetwork().id, SCALA_NETWORK);
+    assert.ok(nodeApiProvider.getApi() instanceof RustNodeApiAdapter);
 
     apiClientManager.switchNetwork(RUST_NETWORK);
 
-    const afterSwitch: NodeApiProfile = nodeApiProvider.getApi().getProfile();
-
-    console.log("    Profile before switch:", beforeSwitch);
-    console.log("    Profile after switch:", afterSwitch);
-
-    assert.equal(beforeSwitch, NodeApiProfile.SCALA);
-    assert.equal(afterSwitch, NodeApiProfile.RUST);
+    assert.equal(nodeApiProvider.getCurrentNetwork().id, RUST_NETWORK);
+    assert.ok(nodeApiProvider.getApi() instanceof RustNodeApiAdapter);
 
     apiClientManager.close();
 });
 
-test("transfer gas reserve follows the active network profile", () => {
-    console.log("\n=== TRANSFER GAS RESERVE FOLLOWS ACTIVE NETWORK ===");
+test("transfer gas reserve uses the Rust budget on either network", () => {
+    console.log("\n=== TRANSFER GAS RESERVE USES THE RUST BUDGET ===");
 
     const apiClientManager: ApiClientManager =
         initApiClientManager(SCALA_NETWORK);
 
     NodeApiProvider.getInstance(apiClientManager);
 
-    const scalaDefaultReserve: bigint =
+    const firstDefaultReserve: bigint =
         ReservationAdapter.getTransferGasReserve();
-    const scalaPhloReserve: bigint = ReservationAdapter.getTransferGasReserve({
+    const firstPhloReserve: bigint = ReservationAdapter.getTransferGasReserve({
         phloLimit: 3,
         phloPrice: 2,
     });
 
     apiClientManager.switchNetwork(RUST_NETWORK);
 
-    const rustDefaultReserve: bigint =
+    const secondDefaultReserve: bigint =
         ReservationAdapter.getTransferGasReserve();
-    const rustWideReserve: bigint = ReservationAdapter.getTransferGasReserve({
+    const secondWideReserve: bigint = ReservationAdapter.getTransferGasReserve({
         phloLimit: 3,
         phloPrice: WIDE_PHLO_PRICE,
     });
 
-    console.log("    Scala default reserve:", scalaDefaultReserve.toString());
-    console.log("    Scala reserve with phlo:", scalaPhloReserve.toString());
-    console.log("    Rust default reserve:", rustDefaultReserve.toString());
-    console.log("    Rust wide reserve:", rustWideReserve.toString());
-
-    assert.equal(scalaDefaultReserve, GasFee.MAX);
-    assert.equal(scalaPhloReserve, GasFee.MAX);
+    assert.equal(firstDefaultReserve, secondDefaultReserve);
+    assert.equal(firstPhloReserve, 6n);
     assert.equal(
-        rustDefaultReserve,
+        secondDefaultReserve,
         BigInt(DEFAULT_PHLO_LIMIT) * BigInt(DEFAULT_PHLO_PRICE),
     );
-    assert.equal(rustWideReserve, MAX_PHLO_CHARGE);
+    assert.equal(secondWideReserve, MAX_PHLO_CHARGE);
 
     apiClientManager.close();
 });
@@ -534,7 +525,7 @@ test("transfer gas reserve rejects phlo prices outside the active network bounds
     assert.throws(
         () =>
             ReservationAdapter.getTransferGasReserve({
-                phloPrice: WIDE_PHLO_PRICE,
+                phloPrice: MAX_UINT256 + 1n,
             }),
         INVALID_TRANSFER_PHLO_PRICE_ERROR,
     );
@@ -574,9 +565,9 @@ test("network context can be built for a network that is not active", () => {
     );
 
     assert.equal(activeContext.networkId, SCALA_NETWORK);
-    assert.equal(activeContext.api.getProfile(), NodeApiProfile.SCALA);
+    assert.ok(activeContext.api instanceof RustNodeApiAdapter);
     assert.equal(foreignContext.networkId, RUST_NETWORK);
-    assert.equal(foreignContext.api.getProfile(), NodeApiProfile.RUST);
+    assert.ok(foreignContext.api instanceof RustNodeApiAdapter);
     assert.equal(
         foreignContext.config.ValidatorURL,
         NETWORKS_CONFIG[RUST_NETWORK].ValidatorURL,
@@ -610,7 +601,7 @@ test("network context is a snapshot and survives a network switch", () => {
     assert.equal(apiClientManager.getCurrentNetworkId(), RUST_NETWORK);
     assert.equal(context.networkId, SCALA_NETWORK);
     assert.equal(context.api, capturedApi);
-    assert.equal(context.api.getProfile(), NodeApiProfile.SCALA);
+    assert.ok(context.api instanceof RustNodeApiAdapter);
     assert.notEqual(
         context.clients.validator,
         apiClientManager.getClients().validator,
@@ -637,9 +628,9 @@ test("deploy status poller keeps its own network context after a switch", () => 
 
     assert.equal(apiClientManager.getCurrentNetworkId(), RUST_NETWORK);
     assert.equal(poller.getNetworkId(), SCALA_NETWORK);
-    assert.equal(poller.getNodeApiProfile(), NodeApiProfile.SCALA);
+    assert.equal(poller.getNodeApiProfile(), NodeApiProfile.RUST);
     assert.equal(poller.getApi(), context.api);
-    assert.equal(poller.getApi().getProfile(), NodeApiProfile.SCALA);
+    assert.ok(poller.getApi() instanceof RustNodeApiAdapter);
 
     apiClientManager.close();
 });

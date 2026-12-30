@@ -21,7 +21,6 @@ import type { INodePhloBounds } from "@domains/NetworkSession";
 import { ITransactionReservationsStorageRecord } from "@domains/TransactionReservationsStorageRepository";
 import {
     DEPLOY_PENDING_EXPIRATION_TIME,
-    RESERVATION_EXPIRATION_TIME,
     SUBMISSION_SETTLE_TIMEOUT_MS,
 } from "@config/index";
 import { NodeApiProfile } from "@domains/NodeApiProfile";
@@ -179,29 +178,13 @@ export default class ReservationAdapter {
         return remoteBalance - totalReservedAmount >= 0n;
     }
 
-    private static getNodeApiProfile(networkId: NetworkId): NodeApiProfile {
-        return ApiClientManager.getInstance().getNetwork(networkId).config
-            .nodeApiProfile;
-    }
-
-    private static getReservationLifetime(networkId: NetworkId): number {
-        return ReservationAdapter.getNodeApiProfile(networkId) ===
-            NodeApiProfile.RUST
-            ? DEPLOY_PENDING_EXPIRATION_TIME
-            : RESERVATION_EXPIRATION_TIME;
-    }
-
-    private static getReservationExpirationTime(networkId: NetworkId): number {
-        return Date.now() + ReservationAdapter.getReservationLifetime(networkId);
-    }
-
     private static getEffectiveExpirationTime(
         privateData: ISerializedTransactionReservationPrivateData,
         networkId: NetworkId,
     ): number {
         if (
-            ReservationAdapter.getNodeApiProfile(networkId) !==
-            NodeApiProfile.RUST
+            ApiClientManager.getInstance().getNetwork(networkId).config
+                .nodeApiProfile !== NodeApiProfile.RUST
         ) {
             return privateData.expirationTime;
         }
@@ -267,14 +250,13 @@ export default class ReservationAdapter {
                         { context: "ReservationAdapter.add" },
                     );
 
+                    const networkPrecision: number =
+                        ReservationAdapter.getNetworkPrecision(payload.networkId);
                     const reservation: ITransactionReservation =
                         TransactionReservationFabric.create({
-                            ...ReservationAdapter.withNetworkPrecision(payload),
-                            expirationTime:
-                                payload.expirationTime ??
-                                ReservationAdapter.getReservationExpirationTime(
-                                    payload.networkId,
-                                ),
+                            ...payload,
+                            nativeTokenDecimals:
+                                payload.nativeTokenDecimals ?? networkPrecision,
                         });
 
                     await this.persistReservation(
@@ -349,16 +331,7 @@ export default class ReservationAdapter {
 
                             const reservation: ITransactionReservation =
                                 TransactionReservationFabric.create(
-                                    {
-                                        ...ReservationAdapter.withNetworkPrecision(
-                                            payload,
-                                        ),
-                                        expirationTime:
-                                            payload.expirationTime ??
-                                            ReservationAdapter.getReservationExpirationTime(
-                                                payload.networkId,
-                                            ),
-                                    },
+                                    ReservationAdapter.withNetworkPrecision(payload),
                                     reservationId,
                                 );
 
@@ -780,10 +753,6 @@ export default class ReservationAdapter {
                                     pendingAmount,
                                     details: transferDetails,
                                     gasCost,
-                                    expirationTime:
-                                        ReservationAdapter.getReservationExpirationTime(
-                                            networkId,
-                                        ),
                                 });
 
                             return this.reserveAndSubmit(
@@ -845,10 +814,6 @@ export default class ReservationAdapter {
                                     account,
                                     pendingAmount,
                                     term: deployDetails.term,
-                                    expirationTime:
-                                        ReservationAdapter.getReservationExpirationTime(
-                                            networkId,
-                                        ),
                                 });
 
                             return this.reserveAndSubmit(

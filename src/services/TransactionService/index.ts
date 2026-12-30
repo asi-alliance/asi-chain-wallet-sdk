@@ -1,7 +1,7 @@
 import blakejs from "blakejs";
 import Asset from "@domains/Asset";
 import { DeployData, PhloPrice } from "@domains/Deploy";
-import { IDeployTermFactory } from "@domains/Deploy/factory";
+import { createRustTransferDeploy } from "@domains/Deploy/factory/rust";
 import NodeApiProvider from "@domains/NodeApiProvider";
 import SecretsProvider from "@domains/SecretsProvider";
 import { Address } from "@domains/Wallet";
@@ -13,7 +13,6 @@ import {
     validateAddress,
     validateDeployPayload,
 } from "@utils/index";
-import { createDeployTermFactory } from "@fabrics/deployTermFactory";
 import { SignedResult } from "@services/Signer";
 import Account from "@domains/Account";
 import Signer, { TSigningContext, WalletTypes } from "@domains/Signer";
@@ -73,12 +72,6 @@ export default class TransactionService {
         this.deployService = deployService;
         this.blockService = blockService;
         this.nodeApiProvider = nodeApiProvider ?? NodeApiProvider.getInstance();
-    }
-
-    private get terms(): IDeployTermFactory {
-        return createDeployTermFactory(
-            this.nodeApiProvider.getApi().getProfile(),
-        );
     }
 
     public async signDeploy(
@@ -182,7 +175,7 @@ export default class TransactionService {
             throw new Error("Amount must be greater than zero");
         }
 
-        const term: string = this.terms.createTransferDeploy(
+        const term: string = createRustTransferDeploy(
             fromAddress,
             details.to,
             details.amount,

@@ -18,6 +18,6 @@ export default abstract class ApiWorker {
     }
 
     public getNodeApiProfile(): NodeApiProfile {
-        return this.networkContext.config.nodeApiProfile;
+        return this.getApi().getProfile();
     }
 }

@@ -1,9 +1,7 @@
 import ItemManager from "@services/ItemManager";
 import { IClosable } from "@domains/ClosableDomain";
-import { DEPLOY_STATUS_POLLING_TIMEOUT } from "@config/index";
 import ApiClientManager from "@domains/ApiClientManager";
 import { NetworkId } from "@domains/Network";
-import { NodeApiProfile } from "@domains/NodeApiProfile";
 import { IDeployStatusResult } from "@domains/Deploy";
 import TransactionReservationFabric from "@fabrics/transactionReservation";
 import { DeployVerdictError, DomainClosedError } from "@domains/CustomError";
@@ -348,42 +346,24 @@ export default class TransactionReservationsManager
         this.scheduleExpiration(reservation);
     }
 
-    private static getWatchTimeoutMs(
-        reservation: ITransactionReservation,
-        profile: NodeApiProfile,
-    ): number {
-        if (profile !== NodeApiProfile.RUST) {
-            return DEPLOY_STATUS_POLLING_TIMEOUT;
-        }
-
-        return Math.max(1, reservation.expirationTime - Date.now());
-    }
-
     private watch(reservation: ITransactionReservation): void {
         const observed = this.observations.get(reservation)!;
         if (observed.deferred) return;
+
+        const remainingMs: number = reservation.expirationTime - Date.now();
+        if (remainingMs <= 0) return;
 
         const { deployId } = reservation.details;
 
         const manager = ApiClientManager.getInstance();
         const context = manager.createNetworkContext(reservation.networkId);
-        if (context.api.getProfile() === NodeApiProfile.RUST &&
-            reservation.expirationTime <= Date.now()) {
-            return;
-        }
         const watchOptions: IDeployWatchOptions = {
             ...this.watchOptions,
             startedAtMs: reservation.details.timestamp.getTime(),
-            timeoutMs:
-                this.watchOptions?.timeoutMs ??
-                TransactionReservationsManager.getWatchTimeoutMs(
-                    reservation,
-                    context.api.getProfile(),
-                ),
+            timeoutMs: this.watchOptions?.timeoutMs ?? Math.max(1, remainingMs),
         };
 
         if (
-            context.api.getProfile() === NodeApiProfile.RUST &&
             watchOptions.intervalMs === undefined &&
             watchOptions.initialIntervalMs === undefined
         ) {

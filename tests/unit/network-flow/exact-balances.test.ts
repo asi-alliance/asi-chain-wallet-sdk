@@ -5,11 +5,11 @@ import Asset, { DEFAULT_ASSET } from "@domains/Asset";
 import { BalanceUnavailableError } from "@domains/CustomError";
 import { INetworkConfig, INetworkRecord } from "@domains/Network";
 import NodeApiAdapter from "@domains/NodeApiAdapter";
+import RustNodeApiAdapter from "@domains/NodeApiAdapter/Rust";
 import NodeApiProvider from "@domains/NodeApiProvider";
 import { NodeApiProfile } from "@domains/NodeApiProfile";
 import { Address } from "@domains/Wallet";
 import { createApiClients } from "@fabrics/apiClients";
-import { createNodeApiAdapter } from "@fabrics/nodeApiAdapter";
 import AssetsService, { IBalanceData } from "@services/AssetsService";
 import DeployService from "@services/DeployService";
 import HttpResponseParser from "@services/HttpResponseParser";
@@ -125,7 +125,7 @@ const parseExpr = (json: string): unknown => {
     return response.expr;
 };
 
-test("native balances use the precision and balance term of the injected network", async (t) => {
+test("native balances use the precision of the injected network and the Rust balance term", async (t) => {
     console.log("\n=== NATIVE BALANCES USE THE INJECTED NETWORK ===");
 
     const cases = [
@@ -134,25 +134,22 @@ test("native balances use the precision and balance term of the injected network
             decimals: 8,
             expr: [{ ExprInt: { data: SMALL_BALANCE } }],
             amount: BigInt(SMALL_BALANCE),
-            registry: "rho:rchain:asiVault",
         },
         {
             profile: NodeApiProfile.RUST,
             decimals: 8,
             expr: [{ ExprBigInt: { data: String(SMALL_BALANCE) } }],
             amount: BigInt(SMALL_BALANCE),
-            registry: "rho:vault:system",
         },
         {
             profile: NodeApiProfile.RUST,
             decimals: 18,
             expr: [{ ExprBigInt: { data: MAX_UINT256.toString() } }],
             amount: MAX_UINT256,
-            registry: "rho:vault:system",
         },
     ];
 
-    for (const { profile, decimals, expr, amount, registry } of cases) {
+    for (const { profile, decimals, expr, amount } of cases) {
         const network: INetworkRecord = {
             id: profile,
             name: profile,
@@ -167,7 +164,6 @@ test("native balances use the precision and balance term of the injected network
         };
         const provider: NodeApiProvider = {
             getCurrentNetwork: () => network,
-            getApi: () => ({ getProfile: () => profile }),
         } as unknown as NodeApiProvider;
         const deployService: DeployService = new DeployService(provider);
         const exploreDeploy = t.mock.method(
@@ -192,7 +188,9 @@ test("native balances use the precision and balance term of the injected network
         assert.equal(balance.asset.getContractAddress(), null);
         assert.equal(balance.asset.getDecimals(), decimals);
         assert.equal(exploreDeploy.mock.callCount(), 1);
-        assert.ok(exploreDeploy.mock.calls[0].arguments[0].includes(registry));
+        assert.ok(
+            exploreDeploy.mock.calls[0].arguments[0].includes("rho:vault:system"),
+        );
         assert.equal(exploreDeploy.mock.calls[0].arguments[1], options);
     }
 });
@@ -234,21 +232,19 @@ test("balances preserve old and new HTTP integer representations in base units",
     }
 });
 
-test("Scala and Rust validate raw HTTP balances and preserve exact integers", async (t) => {
-    console.log("\n=== EXACT HTTP BALANCES BY NODE PROFILE ===");
+test("Rust validates raw HTTP balances and preserves exact integers", async (t) => {
+    console.log("\n=== EXACT HTTP BALANCES ===");
 
     const node: IPrecisionNode = await startPrecisionNode(18);
     t.after(() => node.close());
 
     const cases = [
         {
-            profile: NodeApiProfile.SCALA,
             decimals: 8,
             tag: "ExprInt",
             wideBalance: BigInt(FIRST_UNSAFE_INTEGER),
         },
         {
-            profile: NodeApiProfile.RUST,
             decimals: 18,
             tag: "ExprBigInt",
             wideBalance: MAX_UINT256,
@@ -259,15 +255,13 @@ test("Scala and Rust validate raw HTTP balances and preserve exact integers", as
         (MAX_UINT256 + 1n).toString(),
     ];
 
-    for (const { profile, decimals, tag, wideBalance } of cases) {
-        await t.test(profile, async () => {
+    for (const { decimals, tag, wideBalance } of cases) {
+        await t.test(tag, async () => {
             const config: INetworkConfig = {
                 ...node.config,
-                nodeApiProfile: profile,
                 nativeTokenDecimals: decimals,
             };
-            const api: NodeApiAdapter = createNodeApiAdapter(
-                profile,
+            const api: NodeApiAdapter = new RustNodeApiAdapter(
                 createApiClients(config),
             );
             const provider: NodeApiProvider = {

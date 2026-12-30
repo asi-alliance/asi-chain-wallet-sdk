@@ -1,6 +1,6 @@
 import { IReadOptions } from "@services/ReadRateLimiter";
 import Asset, { getNativeAsset } from "@domains/Asset";
-import { IDeployTermFactory } from "@domains/Deploy/factory";
+import { createRustCheckBalanceDeploy } from "@domains/Deploy/factory/rust";
 import NodeApiProvider from "@domains/NodeApiProvider";
 import { Address } from "@domains/Wallet";
 import {
@@ -14,7 +14,6 @@ import {
     isUint256,
     validateAddress,
 } from "@utils/index";
-import { createDeployTermFactory } from "@fabrics/deployTermFactory";
 import DeployService from "@services/DeployService";
 
 export interface IBalanceData {
@@ -44,12 +43,6 @@ export default class AssetsService {
         this.nodeApiProvider = nodeApiProvider ?? NodeApiProvider.getInstance();
     }
 
-    private get terms(): IDeployTermFactory {
-        return createDeployTermFactory(
-            this.nodeApiProvider.getApi().getProfile(),
-        );
-    }
-
     public async getBalance(
         address: Address,
         asset: Asset,
@@ -63,7 +56,7 @@ export default class AssetsService {
             );
         }
 
-        const checkBalanceDeploy = this.terms.createCheckBalanceDeploy(address);
+        const checkBalanceDeploy = createRustCheckBalanceDeploy(address);
 
         let expr: IExploreExprItem[] | undefined;
 

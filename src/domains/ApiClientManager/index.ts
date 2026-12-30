@@ -1,5 +1,5 @@
 import { watchRustDeploy } from "@services/DeployMonitorRegistry";
-import DeployStatusPoller, {
+import type {
     IDeployWatchCallbacks,
     IDeployWatchHandle,
     IDeployWatchOptions,
@@ -33,7 +33,6 @@ import {
     EnsureTargetNetworkNotBusy,
 } from "@utils/decorators/apiClientManager";
 import { createApiClients } from "@fabrics/apiClients";
-import { createNodeApiAdapter } from "@fabrics/nodeApiAdapter";
 
 export interface IApiClients {
     validator: ValidatorClient;
@@ -69,11 +68,9 @@ export default class ApiClientManager {
         options?: IDeployWatchOptions,
         reservationExpiresAtMs?: number,
     ): IDeployWatchHandle {
-        if (context.api instanceof RustNodeApiAdapter) {
-            return watchRustDeploy(context, deployId, callbacks, options, { reservationExpiresAtMs });
-        }
-
-        return new DeployStatusPoller(context).watch(deployId, callbacks, options);
+        return watchRustDeploy(context, deployId, callbacks, options, {
+            reservationExpiresAtMs,
+        });
     }
 
     public get readRateLimiter(): ReadRateLimiter {
@@ -133,7 +130,7 @@ export default class ApiClientManager {
         this.indexerClient = indexer;
 
         this.networkSession = new NetworkSession(
-            createNodeApiAdapter(config.nodeApiProfile, {
+            new RustNodeApiAdapter({
                 validator,
                 observer,
                 indexer,
@@ -239,7 +236,7 @@ export default class ApiClientManager {
             name,
             config,
             clients,
-            api: createNodeApiAdapter(config.nodeApiProfile, clients),
+            api: new RustNodeApiAdapter(clients),
         };
     }
 

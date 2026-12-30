@@ -8,7 +8,7 @@ export enum NodeApiProfileStability {
     EXPERIMENTAL = "experimental",
 }
 
-export const DEFAULT_NODE_API_PROFILE: NodeApiProfile = NodeApiProfile.SCALA;
+export const DEFAULT_NODE_API_PROFILE: NodeApiProfile = NodeApiProfile.RUST;
 
 export const NODE_API_PROFILES: NodeApiProfile[] =
     Object.values(NodeApiProfile);

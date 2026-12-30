@@ -1,4 +1,3 @@
-import { NodeApiProfile } from "@domains/NodeApiProfile";
 import { IReadOptions, ReadRateLimitError } from "@services/ReadRateLimiter";
 import { AxiosResponse } from "axios";
 import NodeApiAdapter from "@domains/NodeApiAdapter";
@@ -79,14 +78,13 @@ export default class DeployService {
     private static toSubmissionError(
         error: unknown,
         deployId: string,
-        profile?: NodeApiProfile,
     ): Error {
         const reason: string = getErrorMessage(
             error,
             UnknownErrorReason.NODE_API,
         );
         const response: AxiosResponse | undefined = getErrorResponse(error);
-        if (profile === NodeApiProfile.RUST && response?.status === 429) {
+        if (response?.status === 429) {
             return new DeploySubmissionUnknownError(SUBMIT_OPERATION, reason, deployId);
         }
         const kind: unknown = getResponseDataField(response, "error");
@@ -148,12 +146,10 @@ export default class DeployService {
     public async submitSignedDeploy(
         signedDeploy: SignedResult,
     ): Promise<string> {
-        let api: NodeApiAdapter | undefined;
         let result: unknown;
 
         try {
-            api = this.api;
-            result = await api.submitDeploy(signedDeploy);
+            result = await this.api.submitDeploy(signedDeploy);
         } catch (error: unknown) {
             if (DeployService.isDuplicateDeploy(error)) {
                 return signedDeploy.signature;
@@ -162,7 +158,6 @@ export default class DeployService {
             throw DeployService.toSubmissionError(
                 error,
                 signedDeploy.signature,
-                getErrorResponse(error)?.status === 429 ? api?.getProfile() : undefined,
             );
         }
 
