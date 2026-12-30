@@ -664,6 +664,21 @@ export const validateWalletKeyfileAccounts = (
     return { isValid: true };
 };
 
+export const validateWalletKeyfileDerivationIndex = (
+    nextDerivationIndex: unknown,
+    walletType: WalletTypes,
+): { isValid: boolean; error?: string } => {
+    if (
+        nextDerivationIndex !== undefined &&
+        (walletType !== WalletTypes.HD ||
+            !isValidNextDerivationIndex(nextDerivationIndex))
+    ) {
+        return { isValid: false, error: "Invalid next derivation index" };
+    }
+
+    return { isValid: true };
+};
+
 export const validateWalletKeyfileAccountsPayload = (
     source: unknown,
     walletType: WalletTypes,
@@ -683,13 +698,5 @@ export const validateWalletKeyfileAccountsPayload = (
         return { isValid: false, error };
     }
 
-    if (
-        nextDerivationIndex !== undefined &&
-        (walletType !== WalletTypes.HD ||
-            !isValidNextDerivationIndex(nextDerivationIndex))
-    ) {
-        return { isValid: false, error: "Invalid next derivation index" };
-    }
-
-    return { isValid: true };
+    return validateWalletKeyfileDerivationIndex(nextDerivationIndex, walletType);
 };

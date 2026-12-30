@@ -11,6 +11,7 @@ import type {
     IKeyfileWalletAccounts,
 } from "@services/KeyfileSerializer";
 import CryptoService, { EncryptedData } from "@services/Crypto";
+import KeyDerivationService from "@services/KeyDerivation";
 import type { IWalletKeyfile } from "@services/ExportKeyfileService";
 import { isPrivateKeySecretData } from "@utils/guards";
 import { selectByField } from "@utils/functions";
@@ -127,39 +128,6 @@ export default class ImportKeyfileService {
         return selected;
     }
 
-    public static async toImportPayload(
-        keyfile: IWalletKeyfile,
-        passwordProvider: SecretsProvider,
-        options?: IImportWalletKeyfileOptions,
-    ): Promise<IImportKeyfileWalletPayload> {
-        const { accounts, nextDerivationIndex }: IKeyfileWalletAccounts =
-            await ImportKeyfileService.decryptWalletAccounts(
-                keyfile,
-                passwordProvider,
-            );
-
-        const selectedAccounts: IKeyfileWalletAccount[] =
-            ImportKeyfileService.selectAccounts(
-                accounts,
-                options?.accountIndexes,
-            );
-
-        return {
-            walletType: keyfile.walletType,
-            encryptedSecret: keyfile.encryptedPrivateData,
-            accounts: selectedAccounts.map(
-                ({ name, index, hidden }: IKeyfileWalletAccount) => ({
-                    name,
-                    index: index ?? undefined,
-                    ...(hidden ? { hidden } : {}),
-                }),
-            ),
-            ...(nextDerivationIndex !== undefined
-                ? { nextDerivationIndex }
-                : {}),
-        };
-    }
-
     public static async decryptKeyfileSecret(
         walletType: WalletTypes,
         encryptedSecret: EncryptedData,
@@ -190,5 +158,65 @@ export default class ImportKeyfileService {
         }
 
         return secret;
+    }
+
+    public static async toImportPayload(
+        keyfile: IWalletKeyfile,
+        passwordProvider: SecretsProvider,
+        options?: IImportWalletKeyfileOptions,
+    ): Promise<IImportKeyfileWalletPayload> {
+        const { accounts, nextDerivationIndex }: IKeyfileWalletAccounts =
+            await ImportKeyfileService.decryptWalletAccounts(
+                keyfile,
+                passwordProvider,
+            );
+
+        const selectedAccounts: IKeyfileWalletAccount[] =
+            ImportKeyfileService.selectAccounts(
+                accounts,
+                options?.accountIndexes,
+            );
+
+        let minimumNextDerivationIndex: number | undefined = nextDerivationIndex;
+
+        if (
+            keyfile.walletType === WalletTypes.HD &&
+            minimumNextDerivationIndex === undefined
+        ) {
+            const secret: TDecryptedSecret =
+                await ImportKeyfileService.decryptKeyfileSecret(
+                    keyfile.walletType,
+                    keyfile.encryptedPrivateData,
+                    passwordProvider,
+                );
+
+            if (!isPrivateKeySecretData(secret)) {
+                minimumNextDerivationIndex = secret.rootHDPath.getIndex() + 1;
+            }
+        }
+
+        const importedNextDerivationIndex: number | undefined =
+            keyfile.walletType === WalletTypes.HD
+                ? KeyDerivationService.getNextDerivationIndex(
+                      accounts.map((account) => account.index),
+                      0,
+                      minimumNextDerivationIndex,
+                  )
+                : undefined;
+
+        return {
+            walletType: keyfile.walletType,
+            encryptedSecret: keyfile.encryptedPrivateData,
+            accounts: selectedAccounts.map(
+                ({ name, index, hidden }: IKeyfileWalletAccount) => ({
+                    name,
+                    index: index ?? undefined,
+                    ...(hidden ? { hidden } : {}),
+                }),
+            ),
+            ...(importedNextDerivationIndex !== undefined
+                ? { nextDerivationIndex: importedNextDerivationIndex }
+                : {}),
+        };
     }
 }
