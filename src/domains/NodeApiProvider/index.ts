@@ -1,6 +1,5 @@
 import ApiClientManager from "@domains/ApiClientManager";
 import NodeApiAdapter from "@domains/NodeApiAdapter";
-import RustNodeApiAdapter from "@domains/NodeApiAdapter/Rust";
 import { INetworkRecord } from "@domains/Network";
 import NetworkSession from "@domains/NetworkSession";
 
@@ -30,7 +29,7 @@ export default class NodeApiProvider {
     }
 
     public getApi(): NodeApiAdapter {
-        return new RustNodeApiAdapter(this.apiClientManager.getClients());
+        return new NodeApiAdapter(this.apiClientManager.getClients());
     }
 
     public getNetworkSession(): NetworkSession {

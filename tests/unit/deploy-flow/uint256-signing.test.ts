@@ -8,8 +8,6 @@ import { DEFAULT_PHLO_LIMIT, DEFAULT_PHLO_PRICE } from "@config/index";
 import { IApiClients } from "@domains/ApiClientManager";
 import { DeployData, PhloPrice } from "@domains/Deploy";
 import NodeApiAdapter from "@domains/NodeApiAdapter";
-import RustNodeApiAdapter from "@domains/NodeApiAdapter/Rust";
-import ScalaNodeApiAdapter from "@domains/NodeApiAdapter/Scala";
 import SignerService, { SignedResult } from "@services/Signer";
 import { createDeployPhlo, IDeployPhlo } from "@fabrics/deployPhlo";
 import {
@@ -42,7 +40,6 @@ const SYNTHETIC_PRIVATE_KEY: Uint8Array = new Uint8Array(
     PRIVATE_KEY_LENGTH,
 ).fill(SYNTHETIC_PRIVATE_KEY_BYTE);
 
-const CLASSIC_PHLO_PRICE: number = 1;
 
 const DEFAULT_MIN_PHLO_PRICE: bigint = BigInt(DEFAULT_PHLO_PRICE);
 
@@ -134,12 +131,7 @@ const fixture: INodeVectorsFixture = JSON.parse(
     ),
 ) as INodeVectorsFixture;
 
-const rustApi: NodeApiAdapter = new RustNodeApiAdapter({} as IApiClients);
-const scalaApi: NodeApiAdapter = new ScalaNodeApiAdapter({} as IApiClients);
-
-const hashDeployData = (api: NodeApiAdapter, data: DeployData): string =>
-    blake2bHex(api.serializeDeployData(data), undefined, DEPLOY_HASH_LENGTH);
-
+const rustApi: NodeApiAdapter = new NodeApiAdapter({} as IApiClients);
 for (const vector of fixture.vectors) {
     test(`rust adapter matches the node vector price=${vector.data.phloPrice}, previousBlock=${vector.data.validAfterBlockNumber}`, async () => {
         console.log("\n=== NODE VECTOR ===");
@@ -333,48 +325,14 @@ test("deploy phlo lowers only the default phlo limit to a lower node maximum", (
     assert.equal(explicitLimit, EXPLICIT_PHLO_LIMIT);
 });
 
-test("scala and rust adapters serialize the same deploy into different price fields", () => {
-    console.log("\n=== CLASSIC AND UINT256 SERIALIZATION ===");
-
+test("a numeric phlo price uses the uint256 field", () => {
     const vector: INodeVector = fixture.vectors[0];
-    const data: DeployData = { ...vector.data, phloPrice: CLASSIC_PHLO_PRICE };
+    const data: DeployData = { ...vector.data, phloPrice: 1 };
 
-    const classicHex: string = encodeBase16(scalaApi.serializeDeployData(data));
-    const uint256Hex: string = encodeBase16(rustApi.serializeDeployData(data));
-
-    console.log("    Classic:", classicHex);
-    console.log("    Uint256:", uint256Hex);
-
-    assert.equal(uint256Hex, vector.protobufHex);
-    assert.notEqual(classicHex, uint256Hex);
-});
-
-test("a deploy signed under one node API profile does not verify under the other", async () => {
-    console.log("\n=== MISMATCHED NODE API PROFILES ===");
-
-    const data: DeployData = fixture.vectors[0].data;
-    const publicKey: Uint8Array = getPublicKey(SYNTHETIC_PRIVATE_KEY);
-
-    const rustHash: string = hashDeployData(rustApi, data);
-    const scalaHash: string = hashDeployData(scalaApi, data);
-
-    const rustSignature: Uint8Array = await sign(
-        rustHash,
-        SYNTHETIC_PRIVATE_KEY,
+    assert.equal(
+        encodeBase16(rustApi.serializeDeployData(data)),
+        vector.protobufHex,
     );
-    const scalaSignature: Uint8Array = await sign(
-        scalaHash,
-        SYNTHETIC_PRIVATE_KEY,
-    );
-
-    console.log("    Rust hash:", rustHash);
-    console.log("    Scala hash:", scalaHash);
-
-    assert.notEqual(rustHash, scalaHash);
-    assert.equal(verify(rustSignature, rustHash, publicKey), true);
-    assert.equal(verify(rustSignature, scalaHash, publicKey), false);
-    assert.equal(verify(scalaSignature, scalaHash, publicKey), true);
-    assert.equal(verify(scalaSignature, rustHash, publicKey), false);
 });
 
 test("rust submission sends the signed deploy unchanged", async () => {
@@ -401,7 +359,7 @@ test("rust submission sends the signed deploy unchanged", async () => {
         sigAlgorithm: "secp256k1",
     };
 
-    await new RustNodeApiAdapter(clients).submitDeploy(signed);
+    await new NodeApiAdapter(clients).submitDeploy(signed);
 
     console.log("    Requests sent:", requests.length);
 

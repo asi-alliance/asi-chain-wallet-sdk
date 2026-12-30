@@ -14,12 +14,10 @@ import {
     DeployTimeoutError,
     DeployVerdictError,
 } from "@domains/CustomError";
-import NodeApiAdapter from "@domains/NodeApiAdapter";
+import NodeApiAdapter, { DeployFinalizationState } from "@domains/NodeApiAdapter";
 import ValidatorClient from "@domains/ValidatorClient";
-import { DeployFinalizationState } from "@domains/NodeApiAdapter/Rust";
 import { INetworkConfig, INetworkContextInput } from "@domains/Network";
 import { NodeApiProfile } from "@domains/NodeApiProfile";
-import { createNodeApiAdapter } from "@fabrics/nodeApiAdapter";
 import DeployStatusPoller, {
     IDeployConfirmedResult,
     IDeployWatchHandle,
@@ -168,10 +166,9 @@ const createObserverError = (status: number, data: unknown): Error =>
     });
 
 const readObserverErrorStatus = (
-    profile: NodeApiProfile,
     error: Error,
 ): Promise<IDeployStatusResult> =>
-    createAdapter(profile, async () => ({ state: "Pending" }), async () => {
+    createAdapter(async () => ({ state: "Pending" }), async () => {
         throw error;
     }).getDeployStatus(DEPLOY_ID);
 
@@ -207,12 +204,11 @@ const createClients = (
     }) as unknown as IApiClients;
 
 const createAdapter = (
-    profile: NodeApiProfile,
     finalization: () => Promise<unknown>,
     deploy: () => Promise<unknown>,
     calls?: IStatusCalls,
 ): NodeApiAdapter =>
-    createNodeApiAdapter(profile, createClients(finalization, deploy, calls));
+    new NodeApiAdapter(createClients(finalization, deploy, calls));
 
 const createPoller = (
     finalizations: Array<() => Promise<unknown>>,
@@ -230,7 +226,7 @@ const createPoller = (
         name: "RustTestnet",
         config: NETWORK_CONFIG,
         clients,
-        api: createNodeApiAdapter(NodeApiProfile.RUST, clients),
+        api: new NodeApiAdapter(clients),
     };
 
     return new DeployStatusPoller(networkContext);
@@ -243,7 +239,6 @@ for (const { state } of VALIDATOR_VERDICT_CASES) {
         const calls: IStatusCalls = { validator: [], observer: [] };
 
         const result: IDeployStatusResult = await createAdapter(
-            NodeApiProfile.RUST,
             async () => createVerdictAnswer(state),
             pendingInBlock,
             calls,
@@ -267,7 +262,6 @@ for (const { name, finalization } of OBSERVER_FALLBACK_CASES) {
         const calls: IStatusCalls = { validator: [], observer: [] };
 
         const result: IDeployStatusResult = await createAdapter(
-            NodeApiProfile.RUST,
             finalization,
             pendingInBlock,
             calls,
@@ -284,7 +278,6 @@ test("a Rust observer deploy_not_found means the deploy is waiting for a block",
     console.log("\n=== RUST OBSERVER DEPLOY NOT FOUND ===");
 
     const result: IDeployStatusResult = await readObserverErrorStatus(
-        NodeApiProfile.RUST,
         createObserverError(404, {
             error: "deploy_not_found",
             message: "No deploy with this ID found in any finalized block",
@@ -320,7 +313,7 @@ test("a Rust observer request error other than deploy_not_found stays a check er
 
     for (const { name, error } of errors) {
         const result: IDeployStatusResult =
-            await readObserverErrorStatus(NodeApiProfile.RUST, error);
+            await readObserverErrorStatus(error);
 
         console.log(`    ${name}:`, result.status);
 
@@ -330,19 +323,6 @@ test("a Rust observer request error other than deploy_not_found stays a check er
             assert.ok(result.errorMessage.trim());
         }
     }
-});
-
-test("the Scala profile still reports an observer deploy_not_found as a check error", async () => {
-    console.log("\n=== SCALA OBSERVER DEPLOY NOT FOUND ===");
-
-    const result: IDeployStatusResult = await readObserverErrorStatus(
-        NodeApiProfile.SCALA,
-        createObserverError(404, { error: "deploy_not_found" }),
-    );
-
-    console.log("    Status:", result.status);
-
-    assert.equal(result.status, DeployStatus.CHECK_ERROR);
 });
 
 for (const { configured, expected } of VALIDATOR_TIMEOUT_CASES) {
@@ -363,7 +343,7 @@ for (const { configured, expected } of VALIDATOR_TIMEOUT_CASES) {
             },
         });
 
-        const api: NodeApiAdapter = createNodeApiAdapter(NodeApiProfile.RUST, {
+        const api: NodeApiAdapter = new NodeApiAdapter({
             ...createClients(neverAnswers, pendingInBlock),
             validator,
         });
@@ -383,7 +363,6 @@ test("a finalized observer answer is reported while the validator stalls", async
     console.log("\n=== OBSERVER FINALIZED WHILE VALIDATOR STALLS ===");
 
     const result: IDeployStatusResult = await createAdapter(
-        NodeApiProfile.RUST,
         neverAnswers,
         async () => observedInBlock(DeployFinalizationState.FINALIZED),
     ).getDeployStatus(DEPLOY_ID);
@@ -397,7 +376,6 @@ test("a validator verdict is reported while the observer stalls", async () => {
     console.log("\n=== VALIDATOR VERDICT WHILE OBSERVER STALLS ===");
 
     const result: IDeployStatusResult = await createAdapter(
-        NodeApiProfile.RUST,
         async () => createVerdictAnswer(DeployStatus.REJECTED),
         neverAnswers,
     ).getDeployStatus(DEPLOY_ID);
@@ -415,7 +393,6 @@ for (const { state, status } of OBSERVED_TERMINAL_CASES) {
         console.log(`\n=== OBSERVER ${state} WITH A PENDING VALIDATOR ===`);
 
         const result: IDeployStatusResult = await createAdapter(
-            NodeApiProfile.RUST,
             async () => ({ state: "Pending" }),
             async () => observedInBlock(state),
         ).getDeployStatus(DEPLOY_ID);
@@ -431,7 +408,6 @@ for (const state of IN_CHAIN_VALIDATOR_STATES) {
         console.log(`\n=== VALIDATOR ${state} WITHOUT AN OBSERVER BLOCK ===`);
 
         const result: IDeployStatusResult = await createAdapter(
-            NodeApiProfile.RUST,
             async () => ({ state, detail: VERDICT_DETAIL }),
             notInBlock,
         ).getDeployStatus(DEPLOY_ID);
@@ -488,7 +464,6 @@ test("a verdict without detail carries no detail field", async () => {
     console.log("\n=== VERDICT WITHOUT DETAIL ===");
 
     const result: IDeployStatusResult = await createAdapter(
-        NodeApiProfile.RUST,
         async () => ({ state: DeployStatus.EXPIRED, detail: null }),
         pendingInBlock,
     ).getDeployStatus(DEPLOY_ID);
@@ -496,23 +471,6 @@ test("a verdict without detail carries no detail field", async () => {
     console.log("    Status:", result);
 
     assert.deepEqual(result, { status: DeployStatus.EXPIRED });
-});
-
-test("the Scala profile does not ask the validator for a verdict", async () => {
-    console.log("\n=== SCALA SKIPS THE VALIDATOR VERDICT ===");
-
-    const calls: IStatusCalls = { validator: [], observer: [] };
-
-    await createAdapter(
-        NodeApiProfile.SCALA,
-        async () => createVerdictAnswer(DeployStatus.REJECTED),
-        pendingInBlock,
-        calls,
-    ).getDeployStatus(DEPLOY_ID);
-
-    console.log("    Calls:", JSON.stringify(calls));
-
-    assert.deepEqual(calls.validator, []);
 });
 
 for (const { state, code } of VALIDATOR_VERDICT_CASES) {

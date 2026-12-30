@@ -28,7 +28,7 @@ import {
     isUint256,
     isValidNextDerivationIndex,
 } from "@utils/guards";
-import { ASI_CHAIN_PREFIX, MAX_CLASSIC_PHLO_PRICE } from "@utils/constants";
+import { ASI_CHAIN_PREFIX, MAX_UINT256 } from "@utils/constants";
 import {
     NETWORK_SERVICE_URL_FIELDS,
     NETWORK_URL_FIELDS,
@@ -504,7 +504,7 @@ export const validatePhloSettings = (
 export const validateDeployPayload = (
     { term, phloLimit, phloPrice, shardId }: TDeployDetails,
     phloPriceBounds: IPhloPriceBounds = {
-        maxPhloPrice: MAX_CLASSIC_PHLO_PRICE,
+        maxPhloPrice: MAX_UINT256,
     },
 ): { isValid: boolean; error?: string } => {
     if (!term.trim()) {

@@ -7,10 +7,7 @@ import Account from "@domains/Account";
 import { IApiClients } from "@domains/ApiClientManager";
 import Bip44Path from "@domains/Bip44Path";
 import BinaryWriter from "@domains/BinaryWriter";
-import { DeployData } from "@domains/Deploy";
 import NodeApiAdapter from "@domains/NodeApiAdapter";
-import RustNodeApiAdapter from "@domains/NodeApiAdapter/Rust";
-import ScalaNodeApiAdapter from "@domains/NodeApiAdapter/Scala";
 import NetworkSession from "@domains/NetworkSession";
 import NodeApiProvider from "@domains/NodeApiProvider";
 import { IGetBlocksParams } from "@domains/ObserverClient";
@@ -46,7 +43,6 @@ const LARGE_FIELD_CHAR_CODE = 0x61;
 const LARGE_BYTES_FIELD_HEADER_HEX = "7ac0843d";
 const LARGE_STRING_FIELD_HEADER_HEX = "12c0843d";
 const PREVIOUS_BLOCK_MINUS_ONE_HEX = "50ffffffffffffffffff01";
-const CLASSIC_PREVIOUS_BLOCK = 99;
 const GENESIS_PREVIOUS_BLOCK = -1;
 const ZERO_BLOCK_NUMBERS: unknown[] = [0, "0"];
 const OVERFLOW_PHLO_LIMIT = 2;
@@ -67,59 +63,6 @@ interface IInvalidPayloadCase {
     details: TDeployDetails;
     error: RegExp;
 }
-
-interface IClassicSerializationCase {
-    name: string;
-    data: DeployData;
-    protobufHex: string;
-}
-
-const CLASSIC_TERM = "new return in { return!(42) }";
-const CLASSIC_TIMESTAMP = 1760000000123;
-
-const CLASSIC_TERM_HEX =
-    "121d6e65772072657475726e20696e207b2072657475726e2128343229207d";
-const CLASSIC_TIMESTAMP_HEX = "18fb80b3c19c33";
-const CLASSIC_ROOT_SHARD_HEX = "5a04726f6f74";
-
-const CLASSIC_SERIALIZATION_CASES: IClassicSerializationCase[] = [
-    {
-        name: "minimal price and limit",
-        data: {
-            term: CLASSIC_TERM,
-            timestamp: CLASSIC_TIMESTAMP,
-            phloPrice: 1,
-            phloLimit: 1,
-            validAfterBlockNumber: CLASSIC_PREVIOUS_BLOCK,
-            shardId: DEFAULT_SHARD_ID,
-        },
-        protobufHex: `${CLASSIC_TERM_HEX}${CLASSIC_TIMESTAMP_HEX}380140015063${CLASSIC_ROOT_SHARD_HEX}`,
-    },
-    {
-        name: "multi byte price and limit",
-        data: {
-            term: CLASSIC_TERM,
-            timestamp: CLASSIC_TIMESTAMP,
-            phloPrice: 1000,
-            phloLimit: 500000,
-            validAfterBlockNumber: CLASSIC_PREVIOUS_BLOCK,
-            shardId: DEFAULT_SHARD_ID,
-        },
-        protobufHex: `${CLASSIC_TERM_HEX}${CLASSIC_TIMESTAMP_HEX}38e80740a0c21e5063${CLASSIC_ROOT_SHARD_HEX}`,
-    },
-    {
-        name: "genesis previous block",
-        data: {
-            term: CLASSIC_TERM,
-            timestamp: CLASSIC_TIMESTAMP,
-            phloPrice: 1,
-            phloLimit: 1,
-            validAfterBlockNumber: GENESIS_PREVIOUS_BLOCK,
-            shardId: DEFAULT_SHARD_ID,
-        },
-        protobufHex: `${CLASSIC_TERM_HEX}${CLASSIC_TIMESTAMP_HEX}3801400150ffffffffffffffffff01${CLASSIC_ROOT_SHARD_HEX}`,
-    },
-];
 
 class StubBlockService extends BlockService {
     public requests: number = 0;
@@ -195,8 +138,7 @@ const createHDContext = async (index: number): Promise<ISigningContext> => {
     return { account, signer };
 };
 
-const scalaApi: NodeApiAdapter = new ScalaNodeApiAdapter({} as IApiClients);
-const rustApi: NodeApiAdapter = new RustNodeApiAdapter({} as IApiClients);
+const rustApi: NodeApiAdapter = new NodeApiAdapter({} as IApiClients);
 
 const createNodeApiProvider = (api: NodeApiAdapter, validatorShard = DEFAULT_SHARD_ID): NodeApiProvider =>
     ({
@@ -214,12 +156,12 @@ const createTransactionService = (
     new TransactionService(
         deployService,
         new StubBlockService(),
-        createNodeApiProvider(scalaApi, validatorShard),
+        createNodeApiProvider(rustApi, validatorShard),
     );
 
 const hashSignedData = (signed: SignedResult): string =>
     blake2bHex(
-        SignerService.deployDataProtobufSerialize(signed.data),
+        SignerService.deployDataUint256ProtobufSerialize(signed.data),
         undefined,
         DEPLOY_HASH_LENGTH,
     );
@@ -266,7 +208,7 @@ test("signDeploy fills the deploy defaults and pins the previous block", async (
 
     assert.equal(signed.data.term, TERM);
     assert.equal(signed.data.phloLimit, DEFAULT_PHLO_LIMIT);
-    assert.equal(signed.data.phloPrice, DEFAULT_PHLO_PRICE);
+    assert.equal(signed.data.phloPrice, String(DEFAULT_PHLO_PRICE));
     assert.equal(signed.data.shardId, DEFAULT_SHARD_ID);
     assert.equal(signed.data.validAfterBlockNumber, LATEST_BLOCK_NUMBER - 1);
     assert.equal(typeof signed.data.timestamp, "number");
@@ -292,7 +234,7 @@ test("signDeploy keeps the deploy settings passed by the caller", async () => {
     console.log("    Signed data:", JSON.stringify(signed.data));
 
     assert.equal(signed.data.phloLimit, 5_000_000_000);
-    assert.equal(signed.data.phloPrice, 2);
+    assert.equal(signed.data.phloPrice, "2");
     assert.equal(signed.data.shardId, "bridge");
     assert.equal(
         verify(signed.signature, hashSignedData(signed), signed.deployer),
@@ -343,25 +285,6 @@ test("signDeploy never submits the deploy", async () => {
     console.log("    Submitted deploys:", deployService.submitted.length);
 
     assert.equal(deployService.submitted.length, 0);
-});
-
-test("scala adapter and the classic serializer keep the classic protobuf bytes", () => {
-    console.log("\n=== SCALA CLASSIC SERIALIZATION ===");
-
-    for (const { name, data, protobufHex } of CLASSIC_SERIALIZATION_CASES) {
-        const adapterHex: string = encodeBase16(
-            scalaApi.serializeDeployData(data),
-        );
-        const serializerHex: string = encodeBase16(
-            SignerService.deployDataProtobufSerialize(data),
-        );
-
-        console.log("    Case:", name);
-        console.log("    Protobuf:", adapterHex);
-
-        assert.equal(adapterHex, protobufHex);
-        assert.equal(serializerHex, protobufHex);
-    }
 });
 
 test("binary writer writes byte and string fields of a million bytes", () => {
@@ -437,9 +360,9 @@ test("signDeploy rejects an invalid payload", async () => {
             error: /Phlo price must be a positive integer/,
         },
         {
-            name: "phlo price above the classic range",
-            details: { term: TERM, phloPrice: 1n << 60n },
-            error: /Phlo price must be a positive integer not greater than 9007199254740991/,
+            name: "phlo price above uint256",
+            details: { term: TERM, phloPrice: MAX_UINT256 + 1n },
+            error: /Phlo price must be a positive integer not greater than/,
         },
         {
             name: "blank shard id",
@@ -481,7 +404,7 @@ test("signDeploy at rust block height zero signs the previous block -1 as ten pr
     for (const blockNumber of ZERO_BLOCK_NUMBERS) {
         const calls: (IGetBlocksParams | undefined)[] = [];
 
-        const api: NodeApiAdapter = new RustNodeApiAdapter({
+        const api: NodeApiAdapter = new NodeApiAdapter({
             observer: {
                 getBlocks: async (params?: IGetBlocksParams) => {
                     calls.push(params);

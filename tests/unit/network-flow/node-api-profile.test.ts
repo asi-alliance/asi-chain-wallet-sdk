@@ -3,23 +3,15 @@ import assert from "node:assert/strict";
 
 import ApiClientManager, { IApiClients } from "@domains/ApiClientManager";
 import NodeApiProvider from "@domains/NodeApiProvider";
-import NodeApiAdapter from "@domains/NodeApiAdapter";
-import RustNodeApiAdapter, {
-    DeployFinalizationState,
-} from "@domains/NodeApiAdapter/Rust";
-import ScalaNodeApiAdapter from "@domains/NodeApiAdapter/Scala";
+import NodeApiAdapter, { DeployFinalizationState } from "@domains/NodeApiAdapter";
 import { NodeApiProfile } from "@domains/NodeApiProfile";
 import { INetworkContext } from "@domains/Network";
 import { DeployStatus, IDeployStatusResult } from "@domains/Deploy";
 import { IGetBlocksParams } from "@domains/ObserverClient";
-import { createNodeApiAdapter } from "@fabrics/nodeApiAdapter";
 import DeployStatusPoller from "@services/DeployStatusPoller";
 import ReservationAdapter from "@domains/ReservationAdapter";
-import { DEFAULT_PHLO_LIMIT, DEFAULT_PHLO_PRICE, GasFee } from "@config/index";
-import {
-    MAX_UINT256,
-    SCALA_FAULT_TOLERANCE_THRESHOLD,
-} from "@utils/constants";
+import { DEFAULT_PHLO_LIMIT, DEFAULT_PHLO_PRICE } from "@config/index";
+import { MAX_UINT256 } from "@utils/constants";
 import { NETWORKS_CONFIG, RUST_NETWORK, SCALA_NETWORK } from "./networks";
 
 interface IExploreCall {
@@ -57,7 +49,6 @@ const BLOCK_HASH: string = "bcd950e8b296";
 const DEPLOY_BLOCK_NUMBER: number = 524;
 
 const FULL_FAULT_TOLERANCE: number = 1;
-const BELOW_SCALA_FAULT_TOLERANCE: number = 0.5;
 
 const INVALID_BLOCK_RESPONSES: unknown[][] = [
     [],
@@ -106,26 +97,25 @@ const createBlocksClients = (
 
 const createDeployClients = (deploy: IDeployResponse): IApiClients =>
     ({
+        validator: {
+            getDeployFinalizationStatus: async () => ({ state: DeployFinalizationState.PENDING }),
+        },
         observer: {
             getDeploy: async () => deploy,
         },
     }) as unknown as IApiClients;
 
 const readDeployStatus = async (
-    profile: NodeApiProfile,
     deploy: IDeployResponse,
 ): Promise<DeployStatus> => {
-    const result: IDeployStatusResult = await createNodeApiAdapter(
-        profile,
-        createDeployClients(deploy),
-    ).getDeployStatus(DEPLOY_ID);
+    const api = new NodeApiAdapter(createDeployClients(deploy));
+    const result: IDeployStatusResult = await api.getDeployStatus(DEPLOY_ID);
 
     return result.status;
 };
 
 const readRustLatestBlockNumber = (blocks: unknown[]): Promise<number> =>
-    createNodeApiAdapter(
-        NodeApiProfile.RUST,
+    new NodeApiAdapter(
         createBlocksClients(blocks, []),
     ).getLatestBlockNumber();
 
@@ -158,58 +148,12 @@ console.log("\n[TEST NETWORKS]");
 console.log("    Scala network:", SCALA_NETWORK);
 console.log("    Rust network:", RUST_NETWORK);
 
-test("adapter fabric builds the adapter of the requested profile", () => {
-    console.log("\n=== ADAPTER FABRIC PER PROFILE ===");
-
-    const clients: IApiClients = createStubClients([]);
-
-    const scalaAdapter: NodeApiAdapter = createNodeApiAdapter(
-        NodeApiProfile.SCALA,
-        clients,
-    );
-
-    const rustAdapter: NodeApiAdapter = createNodeApiAdapter(
-        NodeApiProfile.RUST,
-        clients,
-    );
-
-    console.log("    Scala adapter class:", scalaAdapter.constructor.name);
-    console.log("    Scala adapter profile:", scalaAdapter.getProfile());
-    console.log("    Rust adapter class:", rustAdapter.constructor.name);
-    console.log("    Rust adapter profile:", rustAdapter.getProfile());
-
-    assert.ok(scalaAdapter instanceof ScalaNodeApiAdapter);
-    assert.ok(rustAdapter instanceof RustNodeApiAdapter);
-    assert.equal(scalaAdapter.getProfile(), NodeApiProfile.SCALA);
-    assert.equal(rustAdapter.getProfile(), NodeApiProfile.RUST);
-});
-
-test("scala profile sends exploratory deploy to the observer as a raw term", async () => {
-    console.log("\n=== SCALA EXPLORATORY DEPLOY SHAPE ===");
-
-    const calls: IExploreCall[] = [];
-
-    const adapter: NodeApiAdapter = createNodeApiAdapter(
-        NodeApiProfile.SCALA,
-        createStubClients(calls),
-    );
-
-    await adapter.exploreDeploy("Nil");
-
-    console.log("    Calls:", JSON.stringify(calls));
-
-    assert.equal(calls.length, 1);
-    assert.equal(calls[0].client, "observer");
-    assert.equal(calls[0].body, "Nil");
-});
-
-test("rust profile sends exploratory deploy to the observer as a json term", async () => {
+test("the node API sends exploratory deploy to the observer as a json term", async () => {
     console.log("\n=== RUST EXPLORATORY DEPLOY SHAPE ===");
 
     const calls: IExploreCall[] = [];
 
-    const adapter: NodeApiAdapter = createNodeApiAdapter(
-        NodeApiProfile.RUST,
+    const adapter: NodeApiAdapter = new NodeApiAdapter(
         createStubClients(calls),
     );
 
@@ -222,30 +166,10 @@ test("rust profile sends exploratory deploy to the observer as a json term", asy
     assert.deepEqual(calls[0].body, { term: "Nil" });
 });
 
-test("scala profile keeps classic phlo pricing and the fixed transfer gas reserve", () => {
-    console.log("\n=== SCALA PHLO PRICING ===");
-
-    const adapter: NodeApiAdapter = createNodeApiAdapter(
-        NodeApiProfile.SCALA,
-        createStubClients([]),
-    );
-
-    console.log("    Max phlo price:", adapter.getMaxPhloPrice().toString());
-    console.log(
-        "    Transfer gas reserve:",
-        adapter.getTransferGasReserve(MAX_PHLO_CHARGE).toString(),
-    );
-
-    assert.equal(adapter.getMaxPhloPrice(), BigInt(Number.MAX_SAFE_INTEGER));
-    assert.equal(adapter.toDeployPhloPrice(42n), 42);
-    assert.equal(adapter.getTransferGasReserve(MAX_PHLO_CHARGE), GasFee.MAX);
-});
-
-test("rust profile prices phlo as uint256 and reserves the maximum transfer charge", () => {
+test("the node API prices phlo as uint256 and reserves the maximum transfer charge", () => {
     console.log("\n=== RUST PHLO PRICING ===");
 
-    const adapter: NodeApiAdapter = createNodeApiAdapter(
-        NodeApiProfile.RUST,
+    const adapter: NodeApiAdapter = new NodeApiAdapter(
         createStubClients([]),
     );
 
@@ -266,35 +190,12 @@ test("rust profile prices phlo as uint256 and reserves the maximum transfer char
     );
 });
 
-test("scala profile reads the flat latest block number with the default blocks request", async () => {
-    console.log("\n=== SCALA LATEST BLOCK NUMBER ===");
-
-    const calls: (IGetBlocksParams | undefined)[] = [];
-
-    const adapter: NodeApiAdapter = createNodeApiAdapter(
-        NodeApiProfile.SCALA,
-        createBlocksClients(
-            [{ blockInfo: "", blockNumber: LATEST_BLOCK_NUMBER }],
-            calls,
-        ),
-    );
-
-    const blockNumber: number = await adapter.getLatestBlockNumber();
-
-    console.log("    Blocks request params:", calls[0]);
-    console.log("    Latest block number:", blockNumber);
-
-    assert.equal(blockNumber, LATEST_BLOCK_NUMBER);
-    assert.deepEqual(calls, [undefined]);
-});
-
-test("rust profile reads the latest block number from the summary block envelope", async () => {
+test("the node API reads the latest block number from the summary block envelope", async () => {
     console.log("\n=== RUST LATEST BLOCK NUMBER ===");
 
     const calls: (IGetBlocksParams | undefined)[] = [];
 
-    const adapter: NodeApiAdapter = createNodeApiAdapter(
-        NodeApiProfile.RUST,
+    const adapter: NodeApiAdapter = new NodeApiAdapter(
         createBlocksClients(
             [{ blockInfo: { blockNumber: String(LATEST_BLOCK_NUMBER) } }],
             calls,
@@ -310,7 +211,7 @@ test("rust profile reads the latest block number from the summary block envelope
     assert.deepEqual(calls, [{ depth: 1, view: "summary" }]);
 });
 
-test("rust profile does not read the flat block number", async () => {
+test("the node API does not read the flat block number", async () => {
     console.log("\n=== RUST FLAT BLOCK NUMBER ===");
 
     await assert.rejects(
@@ -323,7 +224,7 @@ test("rust profile does not read the flat block number", async () => {
     console.log("    Flat block number rejected");
 });
 
-test("rust profile accepts safe non-negative block numbers as numbers and strings", async () => {
+test("the node API accepts safe non-negative block numbers as numbers and strings", async () => {
     console.log("\n=== RUST VALID BLOCK NUMBERS ===");
 
     const cases: IRustBlockNumberCase[] = [
@@ -355,7 +256,7 @@ test("rust profile accepts safe non-negative block numbers as numbers and string
     }
 });
 
-test("rust profile rejects block numbers that are not safe non-negative integers", async () => {
+test("the node API rejects block numbers that are not safe non-negative integers", async () => {
     console.log("\n=== RUST INVALID BLOCK NUMBERS ===");
 
     const invalidBlockNumbers: unknown[] = [
@@ -393,27 +294,22 @@ test("rust profile rejects block numbers that are not safe non-negative integers
     }
 });
 
-test("rust profile reads deploy finalization from the deploy finalization state", async () => {
+test("the node API reads deploy finalization from the deploy finalization state", async () => {
     console.log("\n=== RUST DEPLOY FINALIZATION ===");
 
     const pendingStatus: DeployStatus = await readDeployStatus(
-        NodeApiProfile.RUST,
         RUST_PENDING_DEPLOY,
     );
     const finalizedBlockStatus: DeployStatus = await readDeployStatus(
-        NodeApiProfile.RUST,
         RUST_FINALIZED_BLOCK_DEPLOY,
     );
     const failedStatus: DeployStatus = await readDeployStatus(
-        NodeApiProfile.RUST,
         RUST_FAILED_DEPLOY,
     );
     const finalizedStatus: DeployStatus = await readDeployStatus(
-        NodeApiProfile.RUST,
         RUST_FINALIZED_DEPLOY,
     );
     const faultToleranceStatus: DeployStatus = await readDeployStatus(
-        NodeApiProfile.RUST,
         { blockHash: BLOCK_HASH, faultTolerance: FULL_FAULT_TOLERANCE },
     );
 
@@ -430,35 +326,6 @@ test("rust profile reads deploy finalization from the deploy finalization state"
     assert.equal(faultToleranceStatus, DeployStatus.INCLUDED_IN_BLOCK);
 });
 
-test("scala profile keeps reading deploy finalization from fault tolerance", async () => {
-    console.log("\n=== SCALA DEPLOY FINALIZATION ===");
-
-    const finalizedStatus: DeployStatus = await readDeployStatus(
-        NodeApiProfile.SCALA,
-        {
-            blockHash: BLOCK_HASH,
-            faultTolerance: SCALA_FAULT_TOLERANCE_THRESHOLD,
-        },
-    );
-    const includedStatus: DeployStatus = await readDeployStatus(
-        NodeApiProfile.SCALA,
-        {
-            blockHash: BLOCK_HASH,
-            faultTolerance: BELOW_SCALA_FAULT_TOLERANCE,
-            finalizationState: DeployFinalizationState.FINALIZED,
-        },
-    );
-
-    console.log("    Fault tolerance at the threshold:", finalizedStatus);
-    console.log(
-        "    Fault tolerance below the threshold with Finalized state:",
-        includedStatus,
-    );
-
-    assert.equal(finalizedStatus, DeployStatus.FINALIZED);
-    assert.equal(includedStatus, DeployStatus.INCLUDED_IN_BLOCK);
-});
-
 test("node api provider uses the Rust adapter when switching between networks", () => {
     console.log("\n=== PROVIDER FOLLOWS ACTIVE NETWORK ===");
 
@@ -469,12 +336,12 @@ test("node api provider uses the Rust adapter when switching between networks", 
         NodeApiProvider.getInstance(apiClientManager);
 
     assert.equal(nodeApiProvider.getCurrentNetwork().id, SCALA_NETWORK);
-    assert.ok(nodeApiProvider.getApi() instanceof RustNodeApiAdapter);
+    assert.ok(nodeApiProvider.getApi() instanceof NodeApiAdapter);
 
     apiClientManager.switchNetwork(RUST_NETWORK);
 
     assert.equal(nodeApiProvider.getCurrentNetwork().id, RUST_NETWORK);
-    assert.ok(nodeApiProvider.getApi() instanceof RustNodeApiAdapter);
+    assert.ok(nodeApiProvider.getApi() instanceof NodeApiAdapter);
 
     apiClientManager.close();
 });
@@ -565,9 +432,9 @@ test("network context can be built for a network that is not active", () => {
     );
 
     assert.equal(activeContext.networkId, SCALA_NETWORK);
-    assert.ok(activeContext.api instanceof RustNodeApiAdapter);
+    assert.ok(activeContext.api instanceof NodeApiAdapter);
     assert.equal(foreignContext.networkId, RUST_NETWORK);
-    assert.ok(foreignContext.api instanceof RustNodeApiAdapter);
+    assert.ok(foreignContext.api instanceof NodeApiAdapter);
     assert.equal(
         foreignContext.config.ValidatorURL,
         NETWORKS_CONFIG[RUST_NETWORK].ValidatorURL,
@@ -601,7 +468,7 @@ test("network context is a snapshot and survives a network switch", () => {
     assert.equal(apiClientManager.getCurrentNetworkId(), RUST_NETWORK);
     assert.equal(context.networkId, SCALA_NETWORK);
     assert.equal(context.api, capturedApi);
-    assert.ok(context.api instanceof RustNodeApiAdapter);
+    assert.ok(context.api instanceof NodeApiAdapter);
     assert.notEqual(
         context.clients.validator,
         apiClientManager.getClients().validator,
@@ -630,7 +497,7 @@ test("deploy status poller keeps its own network context after a switch", () => 
     assert.equal(poller.getNetworkId(), SCALA_NETWORK);
     assert.equal(poller.getNodeApiProfile(), NodeApiProfile.RUST);
     assert.equal(poller.getApi(), context.api);
-    assert.ok(poller.getApi() instanceof RustNodeApiAdapter);
+    assert.ok(poller.getApi() instanceof NodeApiAdapter);
 
     apiClientManager.close();
 });

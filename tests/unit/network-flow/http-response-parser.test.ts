@@ -5,7 +5,7 @@ import type { AxiosAdapter } from "axios";
 import type { TAxiosClientConfig } from "@domains/BaseHttpClient";
 import { DeployStatus, IDeployStatusResult } from "@domains/Deploy";
 import IndexerClient from "@domains/IndexerClient";
-import ScalaNodeApiAdapter from "@domains/NodeApiAdapter/Scala";
+import NodeApiAdapter, { DeployFinalizationState } from "@domains/NodeApiAdapter";
 import ObserverClient from "@domains/ObserverClient";
 import ValidatorClient from "@domains/ValidatorClient";
 import HttpResponseParser from "@services/HttpResponseParser";
@@ -165,7 +165,7 @@ test("only exploratory deploy requests opt into expression number parsing", asyn
     const rawResponse: string = `{
         "expr": ${rawExpressions},
         "blockHash": "example-block",
-        "faultTolerance": 0.9999934
+        "finalizationState": "Finalized"
     }`;
     const rawGraphqlResponse: string = `{
         "data": { "expr": ${rawExpressions}, "transfers": [{ "amount_asi": 1.5 }] }
@@ -184,7 +184,7 @@ test("only exploratory deploy requests opt into expression number parsing", asyn
     const observer: ObserverClient = new ObserverClient(config);
     const validator: ValidatorClient = new ValidatorClient(config);
     const indexer: IndexerClient = new IndexerClient(config);
-    const scala: ScalaNodeApiAdapter = new ScalaNodeApiAdapter({
+    const api: NodeApiAdapter = new NodeApiAdapter({
         observer,
         validator,
         indexer,
@@ -194,14 +194,12 @@ test("only exploratory deploy requests opt into expression number parsing", asyn
         { ExprBigInt: { data: NODE_BALANCE } },
     ];
 
-    const observerExplore: unknown = await observer.submitExploratoryDeploy(
-        "Nil",
-    );
+    const observerExplore: unknown = await api.exploreDeploy("Nil");
     const validatorExplore: unknown = await validator.submitExploratoryDeploy({
         term: "Nil",
     });
     const nodeResponse: unknown = await observer.getDeploy("example-deploy");
-    const scalaDeploy: IDeployStatusResult = await scala.getDeployStatus(
+    const deployStatus: IDeployStatusResult = await api.getDeployStatus(
         "example-deploy",
     );
     const graphqlResponse: unknown = await indexer.getTransactionHistory(
@@ -215,15 +213,15 @@ test("only exploratory deploy requests opt into expression number parsing", asyn
             { ExprBigInt: { data: NODE_BALANCE } },
         ],
         blockHash: "example-block",
-        faultTolerance: 0.9999934,
+        finalizationState: DeployFinalizationState.FINALIZED,
     });
     assert.deepEqual(validatorExplore, observerExplore);
     assert.deepEqual(nodeResponse, {
         expr: numericExpressions,
         blockHash: "example-block",
-        faultTolerance: 0.9999934,
+        finalizationState: DeployFinalizationState.FINALIZED,
     });
-    assert.equal(scalaDeploy.status, DeployStatus.FINALIZED);
+    assert.equal(deployStatus.status, DeployStatus.FINALIZED);
     assert.deepEqual(graphqlResponse, {
         expr: numericExpressions,
         transfers: [{ amount_asi: 1.5 }],

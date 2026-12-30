@@ -67,19 +67,18 @@ export const createPolling = (
         Number.isFinite(time) ? Math.min(time, Date.now()) : Date.now();
     let { initialIntervalMs, intervalMs, deadline, useDefaultIntervals } = initial;
     let started = normalizeStart(initial.startedAtMs);
-    const validator = api.getValidatorDeployStatus?.bind(api);
     const firstTick = Date.now();
     const delay = (tick: number, source: 0 | 1): number => {
         const [primary, observer] = getPollingIntervals(tick - started);
         const base = tick === firstTick ? initialIntervalMs ?? primary : primary;
-        const regular = source === 1 && validator ? Math.max(base, observer) : base;
+        const regular = source === 1 ? Math.max(base, observer) : base;
         if (intervalMs === undefined) {
             return regular;
         }
 
         return useDefaultIntervals ? Math.min(intervalMs, regular) : intervalMs;
     };
-    let nextValidator = validator ? 0 : Infinity;
+    let nextValidator = 0;
     let nextObserver = 0;
     let lastValidatorTick = -Infinity;
     let lastObserverTick = -Infinity;
@@ -220,7 +219,7 @@ export const createPolling = (
         unavailable = false;
         observedDuringProbe = observing;
         try {
-            const result = await validator?.(
+            const result = await api.getValidatorDeployStatus(
                 deployId,
                 validatorRequest.signal,
                 validatorOptions,
@@ -392,7 +391,7 @@ export const createPolling = (
             nextValidator = now + delay(now, 0);
         }
         // A final check must neither displace regular reads nor bypass a 429 pause.
-        if (validator && (validatorDue || (finalDue && validatorRetryAt === undefined))) {
+        if (validatorDue || (finalDue && validatorRetryAt === undefined)) {
             if (probing) {
                 unavailable = true;
                 followUpProbe = inFinalWindow();
@@ -423,9 +422,7 @@ export const createPolling = (
                 useDefaultIntervals = options.useDefaultIntervals;
                 started = start;
                 intervalMs = options.intervalMs;
-                if (validator) {
-                    nextValidator = lastValidatorTick + delay(lastValidatorTick, 0);
-                }
+                nextValidator = lastValidatorTick + delay(lastValidatorTick, 0);
 
                 nextObserver = lastObserverTick + delay(lastObserverTick, 1);
                 if (validatorLimit && !validatorFinalRetryUsed) {
@@ -464,7 +461,7 @@ export const createPolling = (
                 now - lastRoundAt >= FALLBACK_COALESCE_MS
             ) {
                 lastRoundAt = now;
-                if (validator && !probing && validatorRetryAt === undefined) {
+                if (!probing && validatorRetryAt === undefined) {
                     void probe().catch(fail);
                 }
                 void observe().catch(fail);

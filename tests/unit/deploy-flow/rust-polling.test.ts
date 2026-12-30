@@ -1,7 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { DeployStatus } from "@domains/Deploy";
-import { NodeApiProfile } from "@domains/NodeApiProfile";
 import { DeployTimeoutError, DeployVerdictError } from "@domains/CustomError";
 import DeployStatusPoller from "@services/DeployStatusPoller";
 import { flush, observed, pollingNode } from "./pollingNode";
@@ -341,20 +340,6 @@ test("a completed fallback supersedes the held status without replay", async (t)
     assert.deepEqual(seen, [DeployStatus.INCLUDED_IN_BLOCK]);
 });
 
-test("Scala keeps polling only the observer every five seconds", async (t) => {
-    const { context, advance, calls } = pollingNode(
-        t,
-        undefined,
-        undefined,
-        NodeApiProfile.SCALA,
-    );
-    const handle = new DeployStatusPoller(context).watch("id");
-    await advance(5_000);
-    await advance(5_000);
-    handle.cancel();
-    assert.deepEqual(calls, { validator: [], observer: [0, 5_000, 10_000] });
-});
-
 for (const mode of ["offline", "stalled"]) {
     test(`a delayed tick leaves one observer schedule when the validator is ${mode}`, async (t) => {
         const { context, advance, calls } = pollingNode(t, () => {
@@ -608,27 +593,20 @@ test("Rust watch defaults to fixed five-second reads", async (t) => {
     assert.deepEqual(calls.observer, calls.validator);
 });
 
-for (const profile of [NodeApiProfile.RUST, NodeApiProfile.SCALA]) {
-    test(`${profile} uses initialIntervalMs once before adapting`, async (t) => {
-        const { context, calls, advance } = pollingNode(t, undefined, undefined, profile);
-        const handle = new DeployStatusPoller(context).watch(
-            "id",
-            {},
-            { intervalMs: 100, initialIntervalMs: 2_000 },
-        );
-        await advance(100);
-        await advance(1_900);
-        await advance(5_000);
-        handle.cancel();
-        if (profile === NodeApiProfile.RUST) {
-            assert.deepEqual(calls.validator, [0, 2_000, 7_000]);
-            assert.deepEqual(calls.observer, [0]);
-        } else {
-            assert.deepEqual(calls.validator, []);
-            assert.deepEqual(calls.observer, [0, 2_000, 7_000]);
-        }
-    });
-}
+test("the watch uses initialIntervalMs once before adapting", async (t) => {
+    const { context, calls, advance } = pollingNode(t);
+    const handle = new DeployStatusPoller(context).watch(
+        "id",
+        {},
+        { intervalMs: 100, initialIntervalMs: 2_000 },
+    );
+    await advance(100);
+    await advance(1_900);
+    await advance(5_000);
+    handle.cancel();
+    assert.deepEqual(calls.validator, [0, 2_000, 7_000]);
+    assert.deepEqual(calls.observer, [0]);
+});
 
 for (const initialIntervalMs of [NaN, Infinity, -1, 0]) {
     test(`invalid initialIntervalMs ${initialIntervalMs} starts no watch`, async (t) => {

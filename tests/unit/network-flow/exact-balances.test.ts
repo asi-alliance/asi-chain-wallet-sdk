@@ -5,7 +5,6 @@ import Asset, { DEFAULT_ASSET } from "@domains/Asset";
 import { BalanceUnavailableError } from "@domains/CustomError";
 import { INetworkConfig, INetworkRecord } from "@domains/Network";
 import NodeApiAdapter from "@domains/NodeApiAdapter";
-import RustNodeApiAdapter from "@domains/NodeApiAdapter/Rust";
 import NodeApiProvider from "@domains/NodeApiProvider";
 import { NodeApiProfile } from "@domains/NodeApiProfile";
 import { Address } from "@domains/Wallet";
@@ -261,7 +260,7 @@ test("Rust validates raw HTTP balances and preserves exact integers", async (t) 
                 ...node.config,
                 nativeTokenDecimals: decimals,
             };
-            const api: NodeApiAdapter = new RustNodeApiAdapter(
+            const api: NodeApiAdapter = new NodeApiAdapter(
                 createApiClients(config),
             );
             const provider: NodeApiProvider = {

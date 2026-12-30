@@ -5,7 +5,7 @@ import { NodeApiProfile } from "@domains/NodeApiProfile";
 import ValidatorClient from "@domains/ValidatorClient";
 import ObserverClient from "@domains/ObserverClient";
 import IndexerClient from "@domains/IndexerClient";
-import { createNodeApiAdapter } from "@fabrics/nodeApiAdapter";
+import NodeApiAdapter from "@domains/NodeApiAdapter";
 
 type Source = "validator" | "observer";
 type Answer = (attempt: number) => unknown;
@@ -22,7 +22,6 @@ export const pollingNode = (
     t: TestContext,
     validator: Answer = () => ({ state: "Pending" }),
     observer: Answer = () => ({}),
-    profile = NodeApiProfile.RUST,
 ) => {
     const now = Date.now();
     t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now });
@@ -39,7 +38,7 @@ export const pollingNode = (
         ValidatorURL: "http://validator.test",
         ReadOnlyURL: "http://observer.test",
         IndexerURL: "http://indexer.test",
-        nodeApiProfile: profile,
+        nodeApiProfile: NodeApiProfile.RUST,
         nativeTokenDecimals: 18,
     };
     const clients = {
@@ -58,7 +57,7 @@ export const pollingNode = (
         name: "Test",
         config,
         clients,
-        api: createNodeApiAdapter(profile, clients),
+        api: new NodeApiAdapter(clients),
     };
     const advance = async (ms: number) => {
         await flush();

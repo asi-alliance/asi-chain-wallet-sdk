@@ -4,7 +4,7 @@ import type {
     IDeployWatchHandle,
     IDeployWatchOptions,
 } from "@services/DeployStatusPoller";
-import RustNodeApiAdapter from "@domains/NodeApiAdapter/Rust";
+import NodeApiAdapter from "@domains/NodeApiAdapter";
 import ReadRateLimiter, { ReadRateLimitKey } from "@services/ReadRateLimiter";
 import IndexerClient from "@domains/IndexerClient";
 import ObserverClient from "@domains/ObserverClient";
@@ -130,7 +130,7 @@ export default class ApiClientManager {
         this.indexerClient = indexer;
 
         this.networkSession = new NetworkSession(
-            new RustNodeApiAdapter({
+            new NodeApiAdapter({
                 validator,
                 observer,
                 indexer,
@@ -236,7 +236,7 @@ export default class ApiClientManager {
             name,
             config,
             clients,
-            api: new RustNodeApiAdapter(clients),
+            api: new NodeApiAdapter(clients),
         };
     }
 

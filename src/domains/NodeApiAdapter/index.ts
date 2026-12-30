@@ -9,11 +9,14 @@ import {
 } from "@domains/Deploy";
 import {
     getErrorMessage,
-    INVALID_BLOCK_NUMBER,
-    MAX_CLASSIC_PHLO_PRICE,
-    SCALA_FAULT_TOLERANCE_THRESHOLD,
+    getErrorResponse,
+    getResponseDataField,
+    HTTP_NOT_FOUND_STATUS,
+    isDeployTerminalStatus,
+    isRecord,
+    MAX_UINT256,
 } from "@utils/index";
-import { GasFee } from "@config/index";
+import { ensureValid, validateBlockNumber } from "@utils/validators";
 import { UnknownErrorReason } from "@domains/CustomError";
 import SignerService from "@services/Signer";
 import type { IApiClients } from "@domains/ApiClientManager";
@@ -34,29 +37,49 @@ export type ValidatorProbe =
     | { verdict: IDeployStatusResult }
     | { verdict?: never; state: "Pending" | "Finalized" | "Failed" };
 
-export default abstract class NodeApiAdapter {
+export enum DeployFinalizationState {
+    FINALIZED = "Finalized",
+    FAILED = "Failed",
+    PENDING = "Pending",
+    EXPIRED = "Expired",
+}
+
+interface INodeDeployInfo extends IDeployInfo {
+    finalizationState?: DeployFinalizationState;
+}
+
+const LATEST_BLOCK_DEPTH: number = 1;
+
+const LATEST_BLOCK_PARAMS: IGetBlocksParams = {
+    depth: LATEST_BLOCK_DEPTH,
+    view: "summary",
+};
+
+export default class NodeApiAdapter {
     protected readonly clients: IApiClients;
 
     constructor(clients: IApiClients) {
         this.clients = clients;
     }
 
-    public abstract getProfile(): NodeApiProfile;
+    public getProfile(): NodeApiProfile {
+        return NodeApiProfile.RUST;
+    }
 
     public getMaxPhloPrice(): bigint {
-        return MAX_CLASSIC_PHLO_PRICE;
+        return MAX_UINT256;
     }
 
     public toDeployPhloPrice(phloPrice: bigint): DeployData["phloPrice"] {
-        return Number(phloPrice);
+        return phloPrice.toString();
     }
 
     public serializeDeployData(deployData: DeployData): Uint8Array {
-        return SignerService.deployDataProtobufSerialize(deployData);
+        return SignerService.deployDataUint256ProtobufSerialize(deployData);
     }
 
-    public getTransferGasReserve(_maxPhloCharge: bigint): bigint {
-        return GasFee.MAX;
+    public getTransferGasReserve(maxPhloCharge: bigint): bigint {
+        return maxPhloCharge;
     }
 
     public submitDeploy(deploy: SignedResult): Promise<unknown> {
@@ -68,7 +91,7 @@ export default abstract class NodeApiAdapter {
     }
 
     protected buildExploreDeployBody(term: string): unknown {
-        return term;
+        return { term };
     }
 
     public exploreDeploy(term: string, options?: IReadOptions): Promise<unknown> {
@@ -82,45 +105,118 @@ export default abstract class NodeApiAdapter {
         return this.clients.observer.getDeploy(deployHash, signal, options);
     }
 
-    public isDeployFinalized(deploy: IDeployInfo): boolean {
-        return (deploy.faultTolerance ?? 0) >= SCALA_FAULT_TOLERANCE_THRESHOLD;
+    protected getIncludedDeployStatus(
+        deploy: INodeDeployInfo,
+    ): IDeployStatusResult {
+        switch (deploy.finalizationState) {
+            case DeployFinalizationState.FINALIZED:
+                return { status: DeployStatus.FINALIZED };
+            case DeployFinalizationState.FAILED:
+                return { status: DeployStatus.FAILED };
+            case DeployFinalizationState.EXPIRED:
+                return { status: DeployStatus.EXPIRED };
+            default:
+                return { status: DeployStatus.INCLUDED_IN_BLOCK };
+        }
     }
 
-    protected getIncludedDeployStatus(deploy: IDeployInfo): IDeployStatusResult {
-        return {
-            status: this.isDeployFinalized(deploy)
-                ? DeployStatus.FINALIZED
-                : DeployStatus.INCLUDED_IN_BLOCK,
-        };
+    public isDeployFinalized(deploy: INodeDeployInfo): boolean {
+        return (
+            this.getIncludedDeployStatus(deploy).status ===
+            DeployStatus.FINALIZED
+        );
     }
 
     protected getDeployStatusErrorResult(
         error: unknown,
     ): IDeployStatusResult {
+        const response = getErrorResponse(error);
+
+        if (
+            response?.status === HTTP_NOT_FOUND_STATUS &&
+            getResponseDataField(response, "error") === "deploy_not_found"
+        ) {
+            return { status: DeployStatus.DEPLOYING };
+        }
+
         return {
             status: DeployStatus.CHECK_ERROR,
             errorMessage: getErrorMessage(error, UnknownErrorReason.NODE_API),
         };
     }
 
-    public getValidatorDeployStatus?(
+    public async getValidatorDeployStatus(
         deployHash: string,
         signal?: AbortSignal,
         options?: IDeployReadOptions,
-    ): Promise<ValidatorProbe | undefined>;
+    ): Promise<ValidatorProbe | undefined> {
+        let answer: unknown;
+
+        try {
+            answer = await this.clients.validator.getDeployFinalizationStatus(
+                deployHash,
+                signal,
+                options,
+            );
+        } catch (error) {
+            if (options?.propagateRateLimit && error instanceof ReadRateLimitError) {
+                throw error;
+            }
+
+            return undefined;
+        }
+
+        if (!isRecord(answer)) {
+            return undefined;
+        }
+
+        switch (answer.state) {
+            case DeployStatus.REJECTED:
+            case DeployStatus.EXPIRED:
+                return {
+                    verdict:
+                        typeof answer.detail === "string" && answer.detail
+                            ? { status: answer.state, detail: answer.detail }
+                            : { status: answer.state },
+                };
+            case DeployFinalizationState.PENDING:
+            case DeployFinalizationState.FINALIZED:
+            case DeployFinalizationState.FAILED:
+                return { state: answer.state };
+            default:
+                return undefined;
+        }
+    }
 
     public getObserverDeployStatus(
         deployHash: string,
         signal?: AbortSignal,
         options?: IDeployReadOptions,
-    ): Promise<IDeployStatusResult> {
-        return this.getDeployStatus(deployHash);
+    ): Promise<IDeployStatusResult & { blockHash?: string }> {
+        return this.readDeployStatus(deployHash, signal, options);
     }
 
-    public async getDeployStatus(
-        deployHash: string,
-    ): Promise<IDeployStatusResult> {
-        return this.readDeployStatus(deployHash);
+    public getDeployStatus(deployHash: string): Promise<IDeployStatusResult> {
+        const validator = this.getValidatorDeployStatus(deployHash);
+        const observedStatus = this.getObserverDeployStatus(deployHash);
+
+        return new Promise<IDeployStatusResult>((resolve) => {
+            void observedStatus.then((status) => {
+                if (isDeployTerminalStatus(status.status)) {
+                    resolve(status);
+                }
+            });
+
+            void validator.then((probe) => {
+                if (probe?.verdict) {
+                    resolve(probe.verdict);
+                }
+            });
+
+            void Promise.all([validator, observedStatus]).then(
+                ([probe, observed]) => resolve(probe?.verdict ?? observed),
+            );
+        });
     }
 
     protected async readDeployStatus(
@@ -129,7 +225,7 @@ export default abstract class NodeApiAdapter {
         options?: IDeployReadOptions,
     ): Promise<IDeployStatusResult & { blockHash?: string }> {
         try {
-            const deploy = (await this.getDeploy(deployHash, signal, options)) as IDeployInfo;
+            const deploy = (await this.getDeploy(deployHash, signal, options)) as INodeDeployInfo;
 
             const blockHash = deploy?.blockHash;
             if (!blockHash || (options?.requireBlockHash && (typeof blockHash !== "string" || !blockHash.trim()))) {
@@ -160,9 +256,20 @@ export default abstract class NodeApiAdapter {
     }
 
     public async getLatestBlockNumber(): Promise<number> {
-        const [latestBlock]: IBlockDto[] = await this.getBlocks();
+        const [latestBlock]: unknown[] = await this.clients.observer.getBlocks(
+            LATEST_BLOCK_PARAMS,
+        );
 
-        return latestBlock?.blockNumber ?? INVALID_BLOCK_NUMBER;
+        const blockNumber: unknown =
+            isRecord(latestBlock) && isRecord(latestBlock.blockInfo)
+                ? latestBlock.blockInfo.blockNumber
+                : undefined;
+
+        ensureValid(validateBlockNumber(blockNumber), {
+            context: "NodeApiAdapter.getLatestBlockNumber",
+        });
+
+        return Number(blockNumber);
     }
 
     public getValidatorStatus(): Promise<unknown> {
