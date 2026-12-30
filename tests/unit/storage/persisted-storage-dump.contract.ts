@@ -1,10 +1,14 @@
 import { TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 
 import Client from "@domains/Client";
 import Wallet from "@domains/Wallet";
 import Account from "@domains/Account";
+import { DEFAULT_BROWSER_STORAGE_NAME } from "@domains/BrowserStorage";
 import SecretsProvider from "@domains/SecretsProvider";
 import { INetworkRecord } from "@domains/Network";
 import { ITableRecord, ITableService } from "@domains/TableService";
@@ -50,6 +54,7 @@ import KeysManager from "@services/KeysManager";
 import {
     BASELINE_STORAGE_VERSION,
     CURRENT_STORAGE_VERSION,
+    DEFAULT_NODE_STORAGE_DIR,
     PERSISTED_STORAGE_DUMP_VERSION,
 } from "@config/index";
 import {
@@ -856,6 +861,98 @@ export const runPersistedStorageDumpContract = (
         } finally {
             await storage.dropTable(tableName);
         }
+    });
+
+    test("backup operations without options use the wallet database after close", async (t) => {
+        await seedStorage();
+
+        const workingDirectory = process.cwd();
+        const temporaryDirectory =
+            storageOptions.nodeStorageDir === undefined
+                ? undefined
+                : await mkdtemp(join(tmpdir(), "asi-sdk-default-storage-"));
+
+        if (temporaryDirectory !== undefined) {
+            process.chdir(temporaryDirectory);
+        }
+
+        const defaultOptions = {
+            nodeStorageDir: DEFAULT_NODE_STORAGE_DIR,
+            browserStorageName: DEFAULT_BROWSER_STORAGE_NAME,
+        };
+        const defaultStorage = storageFabric(defaultOptions);
+
+        t.after(async () => {
+            try {
+                await StorageBootstrap.clear(defaultOptions);
+                await defaultStorage.close();
+            } finally {
+                if (temporaryDirectory !== undefined) {
+                    process.chdir(workingDirectory);
+                    await rm(temporaryDirectory, {
+                        recursive: true,
+                        force: true,
+                    });
+                }
+            }
+        });
+
+        const passwordProvider = createPasswordProvider(BACKUP_PASSWORD);
+        const dump = await ExportPersistedStorageService.exportPersistedStorage(
+            passwordProvider,
+        );
+        const tables =
+            await ImportPersistedStorageService.decryptPersistedStorageTables(
+                dump,
+                passwordProvider,
+            );
+
+        assert.equal(tables[SIGNERS_DATA_KEY].length, SEEDED_WALLETS_COUNT);
+
+        await ImportPersistedStorageService.importPersistedStorage(
+            dump,
+            passwordProvider,
+            defaultOptions,
+        );
+
+        const defaultSigners = await defaultStorage.getAll(SIGNERS_DATA_KEY);
+        const defaultSchema = await defaultStorage.getById(
+            STORAGE_METADATA_DATA_KEY,
+            STORAGE_SCHEMA_RECORD_ID,
+        );
+
+        assert.equal(defaultSigners.length, SEEDED_WALLETS_COUNT);
+        assert.equal(defaultSchema?.version, CURRENT_STORAGE_VERSION);
+
+        await StorageBootstrap.clear();
+
+        assert.equal(await countRecords(SIGNERS_DATA_KEY), 0);
+        assert.equal(await metadataRepository.getVersion(), null);
+        assert.deepEqual(
+            await defaultStorage.getAll(SIGNERS_DATA_KEY),
+            defaultSigners,
+        );
+        assert.deepEqual(
+            await defaultStorage.getById(
+                STORAGE_METADATA_DATA_KEY,
+                STORAGE_SCHEMA_RECORD_ID,
+            ),
+            defaultSchema,
+        );
+
+        await ImportPersistedStorageService.importPersistedStorage(
+            dump,
+            passwordProvider,
+        );
+
+        assert.equal(
+            await countRecords(SIGNERS_DATA_KEY),
+            SEEDED_WALLETS_COUNT,
+        );
+        assert.equal(
+            await metadataRepository.getVersion(),
+            CURRENT_STORAGE_VERSION,
+        );
     });
 
     test("clear empties a storage that a client refuses and lets a client start", async () => {

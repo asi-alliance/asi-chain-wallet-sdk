@@ -10,6 +10,12 @@ export interface IStorageFabricOptions {
     browserStorageName?: string;
 }
 
+const getStorageLocation = (
+    isBrowser: boolean,
+    options?: IStorageFabricOptions,
+): string | undefined =>
+    isBrowser ? options?.browserStorageName : options?.nodeStorageDir;
+
 export const storageAccessFabric = (
     storage: ITableService<ITableRecord>,
 ): TStorageAccessScope | null => {
@@ -22,22 +28,34 @@ export const storageAccessFabric = (
 
 export const storageFabric = (
     options?: IStorageFabricOptions,
-): ITableService<ITableRecord> =>
-    typeof window !== "undefined"
-        ? BrowserStorage.getInstance(options?.browserStorageName)
-        : NodeStorage.getInstance(options?.nodeStorageDir);
+): ITableService<ITableRecord> => {
+    const isBrowser = typeof window !== "undefined";
+    const location = getStorageLocation(isBrowser, options);
 
-export const persistedStorageFabric = storageFabric;
+    return isBrowser
+        ? BrowserStorage.getInstance(location)
+        : NodeStorage.getInstance(location);
+};
 
 let runtimeStorage: ITableService<ITableRecord> | undefined;
+
+export const persistedStorageFabric = (
+    options?: IStorageFabricOptions,
+): ITableService<ITableRecord> => {
+    const location = getStorageLocation(typeof window !== "undefined", options);
+
+    if (runtimeStorage && location === undefined) {
+        return runtimeStorage;
+    }
+
+    return storageFabric(options);
+};
 
 export const runtimeStorageFabric = (
     options?: IStorageFabricOptions,
 ): ITableService<ITableRecord> => {
     const isBrowser = typeof window !== "undefined";
-    const location = isBrowser
-        ? options?.browserStorageName
-        : options?.nodeStorageDir;
+    const location = getStorageLocation(isBrowser, options);
 
     if (runtimeStorage && location === undefined) {
         return runtimeStorage;
