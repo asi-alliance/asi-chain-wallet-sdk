@@ -916,8 +916,8 @@ export default class Client extends ClosableDomain {
             throw new Error("Client.exportWalletKeyfile: unknown wallet id");
         }
 
-        return ExportKeyfileService.exportWalletKeyfile(
-            targetWallet,
+        return this.walletManager.exportWalletKeyfile(
+            walletId,
             this.createPasswordProvider(password),
         );
     }
@@ -997,14 +997,13 @@ export default class Client extends ClosableDomain {
         const { accounts, wallet } = await this.lifecycleGuard.runAccountsUpdate(
             signerId,
             async (isCurrent) => {
-                await StorageManager.getSigner(signerId);
-
                 const imported: Account[] =
                     await WalletPersistenceService.createAccounts(
                         signerId,
                         payload.accounts,
                         secretProvider,
                         () => this.walletManager.getBySignerId(signerId),
+                        payload.nextDerivationIndex,
                     );
                 const wallet: Wallet | null =
                     this.walletManager.getBySignerId(signerId);
