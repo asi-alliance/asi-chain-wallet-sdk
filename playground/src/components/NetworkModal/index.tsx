@@ -1,14 +1,13 @@
 import { useState, type FormEvent, type ReactElement } from "react";
 import {
-    DEFAULT_NODE_API_PROFILE,
     INetworkConfig,
     MAX_NATIVE_TOKEN_DECIMALS,
     NATIVE_TOKEN_DECIMALS_AMOUNT,
-    NODE_API_PROFILE_DESCRIPTORS,
     NetworkName,
+    NodeApiProfile,
     validateUrl,
 } from "asi-wallet-sdk";
-import { toIntegerRangeError, toNodeApiProfile } from "../../sdk-react-kit";
+import { toIntegerRangeError } from "../../sdk-react-kit";
 
 export interface INetworkModalPayload {
     name: NetworkName;
@@ -80,7 +79,7 @@ const NetworkModal = ({
             FaucetURL:
                 ((formData.get("faucetUrl") as string) ?? "").trim() ||
                 undefined,
-            nodeApiProfile: toNodeApiProfile(formData.get("nodeApiProfile")),
+            nodeApiProfile: initialConfig?.nodeApiProfile ?? NodeApiProfile.RUST,
             nativeTokenDecimals: Number(nativeTokenDecimals),
             shardId: String(formData.get("shardId") ?? "").trim() || undefined,
         };
@@ -136,29 +135,6 @@ const NetworkModal = ({
                             defaultValue={initialName}
                             required
                         />
-                    </div>
-
-                    <div className="network-modal__row">
-                        <label htmlFor="nodeApiProfile">Node API profile</label>
-                        <select
-                            id="nodeApiProfile"
-                            name="nodeApiProfile"
-                            defaultValue={
-                                initialConfig?.nodeApiProfile ??
-                                DEFAULT_NODE_API_PROFILE
-                            }
-                        >
-                            {Object.values(NODE_API_PROFILE_DESCRIPTORS).map(
-                                (descriptor) => (
-                                    <option
-                                        key={descriptor.profile}
-                                        value={descriptor.profile}
-                                    >
-                                        {`${descriptor.label} (${descriptor.stability})`}
-                                    </option>
-                                ),
-                            )}
-                        </select>
                     </div>
 
                     <div className="network-modal__row">

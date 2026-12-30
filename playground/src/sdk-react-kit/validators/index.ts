@@ -1,23 +1,12 @@
 import {
-    DEFAULT_NODE_API_PROFILE,
     genRandomHex,
     isIntegerInRange,
-    isNodeApiProfile,
     isPhloPrice,
-    NodeApiProfile,
     NON_NEGATIVE_INTEGER_REGEX,
     validateAccountName,
     validateAddress,
     type AddressValidationResult,
 } from "asi-wallet-sdk";
-
-export const toNodeApiProfile = (value: unknown): NodeApiProfile => {
-    if (isNodeApiProfile(value)) {
-        return value;
-    }
-
-    return DEFAULT_NODE_API_PROFILE;
-};
 
 export const toNativeTokenDecimals = (
     value: string | undefined,
