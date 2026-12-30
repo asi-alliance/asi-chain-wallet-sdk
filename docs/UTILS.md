@@ -220,10 +220,10 @@ precision. For 8 decimals the result is unchanged.
 provenance. It accepts a non-negative safe integer `number` or a string of digits
 only, and returns `null` for everything else — floats, negatives, values beyond
 `Number.MAX_SAFE_INTEGER`, and non-numeric input. A digit string is not bounded,
-so a wide balance sent as a string keeps its exact value. `AssetsService` uses it
-on the node's balance expression, and additionally rejects a value above
-`MAX_UINT256`, so an unparsable or out-of-range value becomes
-`BalanceUnavailableError` rather than a silently wrong `BigInt`.
+so a wide amount sent as a string keeps its exact value. Node balances use a
+stricter check in `AssetsService` for canonical integer syntax and the uint256
+range. Exploratory deploy parsing preserves malformed integer tokens such as
+`1.0` in balance expressions so the service can reject them.
 
 `toAtomicAmount` handles negatives and thousands separators, validates format,
 truncates excess fractional digits, and pads to the allowed decimals. It throws
@@ -421,6 +421,7 @@ validators barrel, which pulled the domain layer back in. Internal callers impor
 ```ts
 isIntegerInRange(value: number, min: number, max: number): boolean
 validateAccountName(name: string, maxLength?: number): { isValid: boolean; error?: string }
+validateWalletAccountCount(count: number): { isValid: boolean; error?: string }
 validateAddress(address: string): AddressValidationResult
 isAddress(address: string): address is Address // type-guard over validateAddress
 validatePrivateKey(privateKey: Uint8Array): { isValid: boolean; error?: string }
@@ -430,7 +431,7 @@ isValidUrl(url: string): boolean                               // boolean shorth
 validateNodeApiProfile(profile: unknown): { isValid: boolean; error?: string } // membership in NodeApiProfile
 validateNativeTokenDecimals(decimals: unknown): { isValid: boolean; error?: string } // undefined or an integer 0…MAX_NATIVE_TOKEN_DECIMALS
 validateBlockNumber(blockNumber: unknown): { isValid: boolean; error?: string }       // non-negative safe integer, number or canonical digit string
-validateNetworkConfigUrls(config: Partial<INetworkConfig>, options: { allowEmpty: boolean }): { isValid: boolean; error?: string }
+validateNetworkConfigUrls(config: Partial<INetworkConfig>, options: { allowEmpty: boolean; rejectUndefinedRequiredUrls?: boolean }): { isValid: boolean; error?: string }
 validateNetworkUniqueness(name: NetworkName, config: INetworkConfig, otherRecords: INetworkRecordInput[]): { isValid: boolean; error?: string }
 ```
 
@@ -562,8 +563,9 @@ accepted as well and signed as a number.
 field on the same write paths and is the source of truth behind the
 `isNodeApiProfile` guard.
 
-`validateAccountName` (default `maxLength` 30) rejects empty names, over-length
-names, and forbidden characters `<>:"/\|?*`.
+`validateAccountName` requires a non-blank name and defaults to 128 characters.
+Callers can request a shorter limit. `validateWalletAccountCount` checks the
+1000-account limit used by wallet mutations and keyfile validation.
 
 `validateAddress` runs a full decode + checksum check and returns a deterministic
 `errorCode` (`AddressValidationErrorCode`):
@@ -930,8 +932,17 @@ Selects `BrowserStorage` or `NodeStorage` for the current environment — see th
 storage section of `DOMAINS.md`.
 
 ```ts
+interface IStorageFabricOptions {
+    browserStorageName?: string;
+    nodeStorageDir?: string;
+}
+
 storageFabric(options?: IStorageFabricOptions): ITableService<ITableRecord>
 ```
+
+`runtimeStorageFabric` binds the wallet runtime to a single driver.
+`persistedStorageFabric` lets standalone backup operations select another
+driver explicitly and reuses the runtime driver when the location is omitted.
 
 ### Network fabric (`src/fabrics/network.ts`)
 

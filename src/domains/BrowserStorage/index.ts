@@ -10,25 +10,39 @@ import {
 } from "@domains/CustomError";
 import { getErrorMessage } from "@utils/index";
 import ReadWriteLock from "@services/ReadWriteLock";
+import { PERSISTED_STORAGE_LOCK_NAME } from "@config/index";
+
+export const DEFAULT_BROWSER_STORAGE_NAME = "AppDatabase";
 
 export default class BrowserStorage implements ITableService<ITableRecord> {
-    private static instance: BrowserStorage | null = null;
+    private static readonly instances = new Map<string, BrowserStorage>();
 
     private readonly name: string;
     private readonly connectionLock: ReadWriteLock = new ReadWriteLock();
     private storageInterface: IDBDatabase | null = null;
     private pendingConnection: Promise<IDBDatabase> | null = null;
 
-    public constructor(name: string = "AppDatabase") {
+    public constructor(name: string = DEFAULT_BROWSER_STORAGE_NAME) {
         this.name = name;
     }
 
-    public static getInstance(name?: string): BrowserStorage {
-        if (!BrowserStorage.instance) {
-            BrowserStorage.instance = new BrowserStorage(name);
+    public static getInstance(
+        name: string = DEFAULT_BROWSER_STORAGE_NAME,
+    ): BrowserStorage {
+        let instance = BrowserStorage.instances.get(name);
+
+        if (!instance) {
+            instance = new BrowserStorage(name);
+            BrowserStorage.instances.set(name, instance);
         }
 
-        return BrowserStorage.instance;
+        return instance;
+    }
+
+    public getStorageLockName(): string {
+        return this.name === DEFAULT_BROWSER_STORAGE_NAME
+            ? PERSISTED_STORAGE_LOCK_NAME
+            : `${PERSISTED_STORAGE_LOCK_NAME}:${this.name}`;
     }
 
     private connect(open: () => Promise<IDBDatabase>): Promise<IDBDatabase> {

@@ -1,5 +1,5 @@
 import { ICreateClientFlags } from "@domains/Client";
-import { WalletTypes } from "@domains/Signer";
+import Signer, { WalletTypes } from "@domains/Signer";
 import { ITableRecord, ITableService } from "@domains/TableService";
 import {
     DomainClosedError,
@@ -7,6 +7,7 @@ import {
 } from "@domains/CustomError";
 import LifecycleGuard from "@domains/LifecycleGuard";
 import type AccountOperationsGuardService from "@services/AccountOperationsGuard";
+import type WalletOperationGuardService from "@services/WalletOperationGuard";
 import StorageAccessGuard from "@services/StorageAccessGuard";
 
 export function EnsureDatabaseInitialized<
@@ -123,6 +124,38 @@ export function EnsureAccountVisibilityIsIdle<
     return function (this: This, ...args: Args): Return {
         this.accountOperationsGuard.ensureVisibilityIsIdle(this.getId());
 
+        return target.apply(this, args);
+    };
+}
+
+interface IWalletOperationsContext {
+    getSigner(): Signer;
+    walletOperationsGuard: WalletOperationGuardService;
+}
+
+export function EnsureWalletMutationAllowed<
+    This extends IWalletOperationsContext,
+    Args extends any[],
+    Return,
+>(target: (...args: Args) => Return, _context: ClassMethodDecoratorContext) {
+    return function (this: This, ...args: Args): Return {
+        this.walletOperationsGuard.ensureWalletMutationAllowed(
+            this.getSigner().getId(),
+        );
+
+        return target.apply(this, args);
+    };
+}
+
+export function EnsureWalletDerivationIsIdle<
+    This extends IWalletOperationsContext,
+    Args extends any[],
+    Return,
+>(target: (...args: Args) => Return, _context: ClassMethodDecoratorContext) {
+    return function (this: This, ...args: Args): Return {
+        this.walletOperationsGuard.ensureWalletDerivationIsIdle(
+            this.getSigner().getId(),
+        );
         return target.apply(this, args);
     };
 }

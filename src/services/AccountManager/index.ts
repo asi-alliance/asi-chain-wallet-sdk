@@ -5,12 +5,19 @@ import Account, {
 import SecretsProvider from "@domains/SecretsProvider";
 import ItemManager from "@services/ItemManager";
 import KeyDerivationService from "@services/KeyDerivation";
-import { generateRandomId } from "@utils/index";
+import {
+    ensureValid,
+    generateRandomId,
+    validateAccountName,
+    validateWalletAccountCount,
+} from "@utils/index";
 
 export interface ICreatedAccountData {
     accountId: string;
     account: Account;
 }
+
+export type TBeforeAccountAdd = (created: ICreatedAccountData) => Promise<void>;
 
 export default class AccountManager extends ItemManager<Account> {
     private static orderAccounts(
@@ -45,6 +52,7 @@ export default class AccountManager extends ItemManager<Account> {
     public async create(
         payload: TCreateAccountPayload,
         secretProvider: SecretsProvider,
+        beforeAdd?: TBeforeAccountAdd,
     ): Promise<ICreatedAccountData> {
         const accountId: string = generateRandomId();
         const account = await Account.create(
@@ -52,13 +60,48 @@ export default class AccountManager extends ItemManager<Account> {
             secretProvider,
         );
 
+        ensureValid(validateWalletAccountCount(this.items.size + 1), {
+            context: "AccountManager.create",
+        });
+
+        const created: ICreatedAccountData = { account, accountId };
+
+        if (beforeAdd) {
+            await beforeAdd(created);
+        }
+
         this.add(accountId, account);
         this.reorder();
 
-        return { account, accountId };
+        return created;
+    }
+
+    public ensureCanAddAccounts(accounts: Account[]): void {
+        const newIds: Set<string> = new Set(
+            accounts
+                .map((account: Account) => account.getId())
+                .filter((id: string) => !this.has(id)),
+        );
+
+        if (newIds.size > 0) {
+            ensureValid(
+                validateWalletAccountCount(this.items.size + newIds.size),
+                { context: "AccountManager.addAccounts" },
+            );
+        }
+
+        for (const account of accounts) {
+            if (this.get(account.getId())?.getName() !== account.getName()) {
+                ensureValid(validateAccountName(account.getName()), {
+                    context: "AccountManager.addAccounts",
+                });
+            }
+        }
     }
 
     public addAccounts(accounts: Account[]): void {
+        this.ensureCanAddAccounts(accounts);
+
         const entries: [string, Account][] = accounts.map(
             (account: Account) => [account.getId(), account],
         );

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { MAX_KEYFILE_ACCOUNT_NAME_LENGTH } from "@config/index";
 import SecretsProvider, {
     IHDSecret,
     IPrivateKeyCredentials,
@@ -109,6 +110,66 @@ const PAYLOAD =
 const accountPayload = {
     name: "Main account",
 };
+
+test("account and wallet creation, derivation and rename enforce keyfile name bounds", async () => {
+    const { provider } = createPkProvider(PASSWORD);
+    const accountSecretProvider = new SecretsProvider(
+        () => provider.getSecret().secret,
+    );
+    const maxName: string = "x".repeat(MAX_KEYFILE_ACCOUNT_NAME_LENGTH);
+    const invalidNames: string[] = ["", "   ", `${maxName}x`];
+
+    for (const name of invalidNames) {
+        await assert.rejects(
+            () => Account.create({ name }, accountSecretProvider),
+            /Account name/,
+        );
+        await assert.rejects(
+            () => Wallet.createPk({ name }, provider),
+            /Account name/,
+        );
+        await assert.rejects(
+            () =>
+                Wallet.createHD(
+                    { accountOptions: { name }, pathOptions: { index: 0 } },
+                    hdSecretProvider,
+                ),
+            /Account name/,
+        );
+    }
+
+    const pkWallet: Wallet = await Wallet.createPk({ name: maxName }, provider);
+    assert.equal(pkWallet.getAccounts()[0].getName(), maxName);
+
+    const wallet: Wallet = await Wallet.createHD(
+        { accountOptions: { name: maxName }, pathOptions: { index: 0 } },
+        hdSecretProvider,
+    );
+    const root: Account = wallet.getAccounts()[0];
+
+    for (const name of invalidNames) {
+        await assert.rejects(
+            () => wallet.deriveAccount({ name }, passwordProvider),
+            /Account name/,
+        );
+        assert.throws(
+            () => wallet.updateAccount(root.getId(), { name }),
+            /Account name/,
+        );
+    }
+
+    assert.equal(root.getName(), maxName);
+    assert.equal(wallet.getAccounts().length, 1);
+    assert.equal(wallet.getNextDerivationIndex(), 1);
+
+    const { account } = await wallet.deriveAccount(
+        { name: maxName },
+        passwordProvider,
+    );
+    assert.equal(account.getName(), maxName);
+    wallet.updateAccount(account.getId(), { name: "Savings: account" });
+    assert.equal(account.getName(), "Savings: account");
+});
 
 test("should create PK wallet", async () => {
     const { provider, privateKey } = createPkProvider(PASSWORD);
@@ -401,7 +462,7 @@ test("PK and HD wallet should generate independent addresses", async () => {
     assert.notEqual(pkAddress, hdAddress);
 });
 
-test("HD wallet should update, remove account and reuse freed derivation index", async () => {
+test("HD wallet should update and remove accounts without reusing freed derivation indexes", async () => {
     const wallet = await Wallet.createHD(
         {
             accountOptions: accountPayload,
@@ -565,7 +626,9 @@ test("HD wallet should update, remove account and reuse freed derivation index",
         address: newAccount.getAddress(),
     });
 
-    assert.equal(newAccount.getIndex(), 2);
+    assert.equal(newAccount.getIndex(), 4);
+    assert.notEqual(newAccount.getAddress(), removed.getAddress());
+    assert.equal(wallet.getNextDerivationIndex(), 5);
 
     const finalIndexes = wallet
         .getAccounts()
@@ -574,7 +637,7 @@ test("HD wallet should update, remove account and reuse freed derivation index",
 
     console.log("\nFinal indexes:", finalIndexes);
 
-    assert.deepEqual(finalIndexes, [0, 1, 2, 3]);
+    assert.deepEqual(finalIndexes, [0, 1, 3, 4]);
 });
 
 test("HD wallet should hide and unhide accounts and keep the hidden index reserved", async () => {
@@ -598,6 +661,7 @@ test("HD wallet should hide and unhide accounts and keep the hidden index reserv
     console.log("Hidden indexes:", getIndexes(wallet.getHiddenAccounts()));
 
     assert.equal(hiddenAccount.isHidden(), true);
+    assert.equal(wallet.getNextDerivationIndex(), 4);
     assert.deepEqual(getIndexes(wallet.getAccounts()), [0, 1, 3]);
     assert.deepEqual(getIndexes(wallet.getHiddenAccounts()), [2]);
     assert.equal(wallet.getAccountsMap().has(hiddenAccountId), false);
@@ -615,6 +679,7 @@ test("HD wallet should hide and unhide accounts and keep the hidden index reserv
     assert.equal(wallet.unhideAccount(hiddenAccountId), hiddenAccount);
 
     assert.equal(hiddenAccount.isHidden(), false);
+    assert.equal(wallet.getNextDerivationIndex(), 5);
     assert.deepEqual(getIndexes(wallet.getAccounts()), [0, 1, 2, 3, 4]);
     assert.deepEqual(wallet.getHiddenAccounts(), []);
     assert.equal(wallet.getAccount(hiddenAccountId), hiddenAccount);
@@ -710,6 +775,7 @@ test("HD wallet should reject hiding the root account and the last visible accou
 
     assert.deepEqual(getIndexes(wallet.getAccounts()), [6]);
     assert.deepEqual(wallet.getHiddenAccounts(), []);
+    assert.equal(wallet.getNextDerivationIndex(), 7);
 });
 
 test("restore rejects a hidden root at a nonzero HD index", async () => {
@@ -783,4 +849,98 @@ test("should restore hidden HD accounts and keep the root index", async () => {
 
     assert.deepEqual(getIndexes(restored.getAccounts()), [0]);
     assert.deepEqual(getIndexes(restored.getHiddenAccounts()), [1, 2]);
+});
+
+test("restore normalizes legacy and stored HD derivation indexes", async () => {
+    const original: Wallet = await createHDWallet(9);
+    const signerRecord: ISignerRecord = createSignerRecord(original);
+    const [rootAccount] = createAccountRecords(original);
+    const accountRecords: IAccountRecord[] = [
+        rootAccount,
+        {
+            id: "hidden-account",
+            signerId: signerRecord.id,
+            name: "Hidden account",
+            index: 15,
+            hidden: true,
+        },
+    ];
+
+    const cases = [
+        { nextDerivationIndex: undefined, expected: 16 },
+        { nextDerivationIndex: 10, expected: 16 },
+        { nextDerivationIndex: 20, expected: 20 },
+    ];
+
+    for (const { nextDerivationIndex, expected } of cases) {
+        const wallet: Wallet = await Wallet.restore(
+            {
+                signerRecord: { ...signerRecord, nextDerivationIndex },
+                accountRecords,
+            },
+            passwordProvider,
+        );
+
+        assert.equal(wallet.getNextDerivationIndex(), expected);
+
+        const { account } = await wallet.deriveAccount(
+            { name: "Derived account" },
+            passwordProvider,
+        );
+
+        assert.equal(account.getIndex(), expected);
+        assert.equal(wallet.getNextDerivationIndex(), expected + 1);
+    }
+
+    const emptyWallet: Wallet = await Wallet.restore(
+        { signerRecord, accountRecords: [] },
+        passwordProvider,
+    );
+
+    assert.equal(emptyWallet.getNextDerivationIndex(), 9);
+
+    const { account } = await emptyWallet.deriveAccount(
+        { name: "Root account" },
+        passwordProvider,
+    );
+
+    assert.equal(account.getIndex(), 9);
+    assert.equal(emptyWallet.getNextDerivationIndex(), 10);
+});
+
+test("restore reserves the root index only when a legacy wallet has no counter", async () => {
+    const original: Wallet = await Wallet.createHD(
+        {
+            pathOptions: { index: 9 },
+            accountOptions: { name: "Earlier account", index: 3 },
+        },
+        hdSecretProvider,
+    );
+    const signerRecord: ISignerRecord = createSignerRecord(original);
+    const accountRecords: IAccountRecord[] = createAccountRecords(original);
+
+    assert.deepEqual(getIndexes(original.getAccounts()), [3]);
+    assert.equal(original.getNextDerivationIndex(), 9);
+
+    const cases = [
+        { nextDerivationIndex: undefined, expected: 10 },
+        { nextDerivationIndex: 9, expected: 9 },
+    ];
+
+    for (const { nextDerivationIndex, expected } of cases) {
+        const wallet: Wallet = await Wallet.restore(
+            {
+                signerRecord: { ...signerRecord, nextDerivationIndex },
+                accountRecords,
+            },
+            passwordProvider,
+        );
+
+        const { account } = await wallet.deriveAccount(
+            { name: "After restore" },
+            passwordProvider,
+        );
+
+        assert.equal(account.getIndex(), expected);
+    }
 });

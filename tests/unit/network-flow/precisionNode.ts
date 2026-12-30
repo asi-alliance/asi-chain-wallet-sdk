@@ -31,6 +31,7 @@ export interface IPrecisionNode {
     requests: string[];
     setBalance: (amount: bigint) => void;
     setBalanceResponse: (value: unknown) => void;
+    setRawExploreResponse: (json: string) => void;
     setStatusResponse: (value: unknown) => void;
     getSubmittedDeploys: () => SignedResult[];
     close: () => Promise<void>;
@@ -46,6 +47,7 @@ export const startPrecisionNode = async (
 ): Promise<IPrecisionNode> => {
     let balance: bigint = INITIAL_BALANCE;
     let balanceResponse: unknown;
+    let rawExploreResponse: string | undefined;
     let statusResponse: unknown;
 
     const requests: string[] = [];
@@ -85,6 +87,13 @@ export const startPrecisionNode = async (
 
         if (url.startsWith("/api/explore-deploy")) {
             await readBody(request);
+
+            if (rawExploreResponse !== undefined) {
+                response.writeHead(200, { "content-type": "application/json" });
+                response.end(rawExploreResponse);
+
+                return;
+            }
 
             sendJson(response, {
                 expr: [
@@ -179,9 +188,14 @@ export const startPrecisionNode = async (
         setBalance: (amount: bigint) => {
             balance = amount;
             balanceResponse = undefined;
+            rawExploreResponse = undefined;
         },
         setBalanceResponse: (value: unknown) => {
             balanceResponse = value;
+            rawExploreResponse = undefined;
+        },
+        setRawExploreResponse: (json: string) => {
+            rawExploreResponse = json;
         },
         setStatusResponse: (value: unknown) => {
             statusResponse = value;

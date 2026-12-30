@@ -1,5 +1,5 @@
 import { IReadOptions } from "@services/ReadRateLimiter";
-import Asset from "@domains/Asset";
+import Asset, { getNativeAsset } from "@domains/Asset";
 import { IDeployTermFactory } from "@domains/Deploy/factory";
 import NodeApiProvider from "@domains/NodeApiProvider";
 import { Address } from "@domains/Wallet";
@@ -12,7 +12,6 @@ import {
     getErrorMessage,
     isRecord,
     isUint256,
-    parseAtomicAmount,
     validateAddress,
 } from "@utils/index";
 import { createDeployTermFactory } from "@fabrics/deployTermFactory";
@@ -85,18 +84,29 @@ export default class AssetsService {
             firstExpr?.ExprInt ?? firstExpr?.ExprBigInt;
 
         if (isRecord(integerExpr)) {
-            const amount: bigint | null = parseAtomicAmount(
-                integerExpr.data,
-            );
+            const rawAmount: unknown = integerExpr.data;
+            const isNegativeZero: boolean = Object.is(rawAmount, -0);
 
-            if (amount === null || !isUint256(amount)) {
+            if (
+                isNegativeZero ||
+                typeof rawAmount === "bigint" ||
+                !isUint256(rawAmount)
+            ) {
+                const reportedValue: string | undefined = isNegativeZero
+                    ? "-0"
+                    : JSON.stringify(
+                          typeof rawAmount === "bigint"
+                              ? rawAmount.toString()
+                              : rawAmount,
+                      );
+
                 throw new BalanceUnavailableError(
                     address,
-                    `the node returned an unexpected balance value: ${JSON.stringify(integerExpr.data)}`,
+                    `the node returned an unexpected balance value: ${reportedValue}`,
                 );
             }
 
-            return { amount, asset };
+            return { amount: BigInt(rawAmount), asset };
         }
 
         const stringExpr: IExploreExprData | null | undefined =
@@ -117,5 +127,16 @@ export default class AssetsService {
             address,
             "the node returned no balance expression",
         );
+    }
+
+    public async getNativeBalance(
+        address: Address,
+        options?: IReadOptions,
+    ): Promise<IBalanceData> {
+        const asset: Asset = getNativeAsset(
+            this.nodeApiProvider.getCurrentNetwork().config,
+        );
+
+        return this.getBalance(address, asset, options);
     }
 }

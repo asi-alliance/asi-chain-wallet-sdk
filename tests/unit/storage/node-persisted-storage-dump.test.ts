@@ -1,18 +1,25 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile, rm, writeFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import storage from "node-persist";
 
+import { StorageBusyError } from "@domains/CustomError";
+import { CUSTOM_NETWORKS_DATA_KEY } from "@domains/CustomNetworksStorageRepository";
+import NodeStorage from "@domains/NodeStorage";
 import { SIGNERS_DATA_KEY } from "@domains/SignersStorageRepository";
 import {
     STORAGE_METADATA_DATA_KEY,
+    STORAGE_SCHEMA_RECORD_ID,
     StorageMetadataStorageRepository,
 } from "@domains/StorageMetadataStorageRepository";
 import SecretsProvider from "@domains/SecretsProvider";
 import { storageFabric } from "@fabrics/storage";
 import ExportPersistedStorageService from "@services/ExportPersistedStorageService";
 import ImportPersistedStorageService from "@services/ImportPersistedStorageService";
+import StorageAccessGuard from "@services/StorageAccessGuard";
 import StorageBootstrap from "@services/StorageBootstrap";
+import { CUSTOM_NETWORK_CONFIG } from "../network-flow/networks";
 import { runPersistedStorageDumpContract } from "./persisted-storage-dump.contract";
 
 const storageOptions = {
@@ -21,40 +28,87 @@ const storageOptions = {
 
 runPersistedStorageDumpContract(test, storageOptions);
 
-test("standalone storage operations refuse to use a different directory", async () => {
+test("import and clear affect only the destination directory", async () => {
     const database = storageFabric(storageOptions);
     const metadata =
         StorageMetadataStorageRepository.getInstance(storageOptions);
     const password = new SecretsProvider(() => ({ password: "backup-password" }));
-    const otherOptions = { nodeStorageDir: ".tmp/other-dump" };
-    await StorageBootstrap.clear(storageOptions);
-    const dump = await ExportPersistedStorageService.exportPersistedStorage(
-        password,
-        storageOptions,
+    const targetOptions = {
+        nodeStorageDir: ".tmp/persisted-storage-dump-target",
+    };
+    const target = NodeStorage.getInstance(targetOptions.nodeStorageDir);
+    assert.notEqual(database, target);
+    assert.equal(
+        NodeStorage.getInstance(resolve(storageOptions.nodeStorageDir)),
+        database,
     );
-    await metadata.markImportInProgress();
-    await database.insert(SIGNERS_DATA_KEY, { id: "original" });
+
+    await StorageBootstrap.clear(storageOptions);
+    await StorageBootstrap.clear(targetOptions);
 
     try {
-        for (const operation of [
-            () => StorageBootstrap.clear(otherOptions),
-            () =>
-                ImportPersistedStorageService.importPersistedStorage(
-                    dump,
-                    password,
-                    otherOptions,
-                ),
-            () =>
-                ExportPersistedStorageService.exportPersistedStorage(
-                    password,
-                    otherOptions,
-                ),
-        ]) {
-            await assert.rejects(operation, /already bound to another directory/);
-        }
-        assert.ok(await database.getById(SIGNERS_DATA_KEY, "original"));
+        const network = {
+            id: "backup-network",
+            name: "Backup network",
+            config: CUSTOM_NETWORK_CONFIG,
+        };
+        await database.createTable(CUSTOM_NETWORKS_DATA_KEY);
+        await database.insert(CUSTOM_NETWORKS_DATA_KEY, network);
+        const sourceRecord = await database.getById(
+            CUSTOM_NETWORKS_DATA_KEY,
+            network.id,
+        );
+        assert.ok(sourceRecord);
+
+        const dump = await ExportPersistedStorageService.exportPersistedStorage(
+            password,
+            storageOptions,
+        );
+        await metadata.markImportInProgress();
+
+        await StorageAccessGuard.runExclusive(async () => {
+            await ImportPersistedStorageService.importPersistedStorage(
+                dump,
+                password,
+                targetOptions,
+            );
+            await assert.rejects(
+                () => StorageAccessGuard.runShared(async () => {}),
+                StorageBusyError,
+            );
+        });
+
+        const targetSchema = await target.getById(
+            STORAGE_METADATA_DATA_KEY,
+            STORAGE_SCHEMA_RECORD_ID,
+        );
+        assert.equal(targetSchema?.version, dump.schemaVersion);
+        assert.equal(targetSchema?.importInProgress, null);
+        assert.deepEqual(
+            await target.getById(CUSTOM_NETWORKS_DATA_KEY, network.id),
+            sourceRecord,
+        );
+
+        await StorageBootstrap.clear(targetOptions);
+
+        assert.equal(
+            await target.getById(CUSTOM_NETWORKS_DATA_KEY, network.id),
+            null,
+        );
+        assert.equal(
+            await target.getById(
+                STORAGE_METADATA_DATA_KEY,
+                STORAGE_SCHEMA_RECORD_ID,
+            ),
+            null,
+        );
+        assert.deepEqual(
+            await database.getById(CUSTOM_NETWORKS_DATA_KEY, network.id),
+            sourceRecord,
+        );
         assert.equal(await metadata.isImportInProgress(), true);
     } finally {
+        await StorageBootstrap.clear(targetOptions);
         await StorageBootstrap.clear(storageOptions);
     }
 });

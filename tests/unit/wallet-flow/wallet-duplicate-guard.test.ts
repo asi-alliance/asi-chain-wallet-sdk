@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { setImmediate } from "node:timers/promises";
 
 import WalletManager from "@services/WalletManager";
+import WalletOperationGuardService from "@services/WalletOperationGuard";
 import StorageManager from "@services/StorageManager";
 import KeysManager from "@services/KeysManager";
 import KeyDerivationService from "@services/KeyDerivation";
@@ -203,6 +205,86 @@ test("concurrent open of the same signer keeps a single wallet", async () => {
         WalletAction.OPEN,
     );
     assert.equal(walletManager.getAll().length, 1);
+});
+
+test("wallet opening waits for all mutation scopes including nested mutations", async () => {
+    const guard = new WalletOperationGuardService();
+    const signerId: string = "signer";
+    const releaseFirst = Promise.withResolvers<void>();
+    const releaseSecond = Promise.withResolvers<void>();
+    const releaseNested = Promise.withResolvers<void>();
+    const nestedStarted = Promise.withResolvers<void>();
+    const openStarted = Promise.withResolvers<void>();
+    const releaseOpen = Promise.withResolvers<void>();
+    let opening: boolean = false;
+
+    const first = guard.runWalletMutation(signerId, async () => {
+        await releaseFirst.promise;
+
+        await guard.runWalletMutation(signerId, async () => {
+            nestedStarted.resolve();
+            await releaseNested.promise;
+        });
+    });
+    const second = guard.runWalletMutation(
+        signerId,
+        () => releaseSecond.promise,
+    );
+    const open = guard.runWalletAction(WalletAction.OPEN, signerId, async () => {
+        opening = true;
+        openStarted.resolve();
+        await releaseOpen.promise;
+    });
+
+    try {
+        await assert.rejects(
+            () =>
+                guard.runWalletAction(
+                    WalletAction.OPEN,
+                    signerId,
+                    async () => {},
+                ),
+            (error: unknown) =>
+                error instanceof WalletActionInProgressError &&
+                error.action === WalletAction.OPEN,
+        );
+
+        assert.equal(opening, false);
+
+        releaseFirst.resolve();
+        await Promise.race([
+            nestedStarted.promise,
+            first.then(() => assert.fail("Nested mutation did not start")),
+        ]);
+
+        releaseNested.resolve();
+        await first;
+        await setImmediate();
+
+        assert.equal(opening, false);
+
+        releaseSecond.resolve();
+        await second;
+        await Promise.race([
+            openStarted.promise,
+            open.then(() => assert.fail("Wallet opening did not start")),
+        ]);
+
+        await assert.rejects(
+            () => guard.runWalletMutation(signerId, async () => {}),
+            WalletActionInProgressError,
+        );
+        await guard.runWalletMutation("other-signer", async () => {});
+        await guard.runWalletExport(signerId, async () => {});
+    } finally {
+        releaseFirst.resolve();
+        releaseSecond.resolve();
+        releaseNested.resolve();
+        releaseOpen.resolve();
+        await Promise.allSettled([first, second, open]);
+    }
+
+    await guard.runWalletMutation(signerId, async () => {});
 });
 
 test("concurrent account derivation adds a single account", async () => {

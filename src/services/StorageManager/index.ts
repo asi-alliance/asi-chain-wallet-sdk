@@ -18,11 +18,12 @@ import {
     TransactionReservationsStorageRepository,
     ITransactionReservationsStorageRecord,
 } from "@domains/TransactionReservationsStorageRepository";
+import { CustomNetworksStorageRepository } from "@domains/CustomNetworksStorageRepository";
 import {
-    CustomNetworksStorageRepository,
-    ICustomNetworkStorageRecord,
-} from "@domains/CustomNetworksStorageRepository";
-import { IStorageFabricOptions } from "@fabrics/storage";
+    IStorageFabricOptions,
+    runtimeStorageFabric,
+} from "@fabrics/storage";
+import { isPersistedNetworkRecord } from "@utils/guards";
 
 export interface ISaveSignerToStorageOptions {
     id: string;
@@ -63,6 +64,8 @@ class StorageManager {
     public static init = async (
         options?: IStorageFabricOptions,
     ): Promise<void> => {
+        runtimeStorageFabric(options);
+
         await SignersStorageRepository.getInstance(options).initialize();
         await AccountsStorageRepository.getInstance(options).initialize();
         await TransactionReservationsStorageRepository.getInstance(
@@ -366,14 +369,23 @@ class StorageManager {
     public static getCustomNetworks = async (): Promise<
         IPersistedNetworkRecord[]
     > => {
-        const records: ICustomNetworkStorageRecord[] =
+        const records: unknown[] =
             await CustomNetworksStorageRepository.getInstance().getAllCustomNetworks();
+        const networks: IPersistedNetworkRecord[] = [];
 
-        return records.map((record: ICustomNetworkStorageRecord) => ({
-            id: record.id,
-            name: record.name,
-            config: record.config,
-        }));
+        for (const record of records) {
+            if (!isPersistedNetworkRecord(record)) {
+                console.warn(
+                    "StorageManager: Skipped malformed stored network record",
+                );
+                continue;
+            }
+
+            const { id, name, config }: IPersistedNetworkRecord = record;
+            networks.push({ id, name, config });
+        }
+
+        return networks;
     };
 
     public static saveCustomNetwork = async (

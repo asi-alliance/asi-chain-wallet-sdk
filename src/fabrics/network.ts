@@ -101,7 +101,10 @@ export const createUpdatedNetworkRecord = ({
 
     if (update.config) {
         ensureValid(
-            validateNetworkConfigUrls(update.config, { allowEmpty: false }),
+            validateNetworkConfigUrls(update.config, {
+                allowEmpty: false,
+                rejectUndefinedRequiredUrls: true,
+            }),
             { context: "createUpdatedNetworkRecord" },
         );
         ensureValid(

@@ -473,6 +473,8 @@ password, and import takes the JSON file and that same password. While import is
 running, the rest of the playground is disabled. A successful import reloads the
 page so the client starts on restored data. The page also offers a separate
 clear action, with confirmation, through `StorageBootstrap.clear`.
+All three calls omit storage options, so they target the wallet runtime's
+database, or the default browser database before the runtime selects one.
 
 ### TxHistoryPage (`pages/TxHistoryPage/index.tsx`)
 
