@@ -21,6 +21,7 @@
     ],
     "scripts": {
         "dev": "tsc -p tsconfig.build.json && rollup -c -w",
+        "prepare": "npm run build",
         "build": "tsc -p tsconfig.build.json && rollup -c",
         "test:security": "node scripts/security/run-security-tests.mjs",
         "test:unit": "node scripts/security/run-unit-tests.mjs",
