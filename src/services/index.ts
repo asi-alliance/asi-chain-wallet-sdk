@@ -63,6 +63,7 @@ export { default as ExportPersistedStorageService } from "./ExportPersistedStora
 export * from "./ImportPersistedStorageService";
 export { default as ImportPersistedStorageService } from "./ImportPersistedStorageService";
 export * from "./TransactionService";
+export * from "./Protocol7Client";
 export { default as TransactionService } from "./TransactionService";
 export * from "./Wallets";
 export { default as Wallets } from "./Wallets";

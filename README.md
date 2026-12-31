@@ -24,6 +24,7 @@ _Uniting Fetch.ai, SingularityNET, and CUDOS_
 2. [Key Features](#key-features)
 3. [Installation](#installation)
 4. [Quick Start](#quick-start)
+   - [Protocol 7 native ASI payments](#protocol-7-native-asi-payments)
 5. [Architecture](#architecture)
 6. [Project Structure](#project-structure)
 7. [Documentation](#documentation)
@@ -585,6 +586,57 @@ or updating the selected endpoint starts a fresh session. Set `shardId` in
 the network config for a validator that omits it. If an existing root network
 relied on the previous default, set `shardId: "root"` for that network. An
 explicit shard must match the reported shard when available.
+
+### Protocol 7 native ASI payments
+
+`Protocol7Client` is opt-in. The existing network defaults, balance queries,
+transfer terms and watchers stay unchanged. For development before release,
+pin the reviewed SDK Git commit and commit the consumer lockfile. Allow npm
+to run `prepare` so it builds the ESM, CommonJS and type entry points.
+
+Use the same HTTPS base URLs as the wallet's selected `NodeApiProfile.RUST`
+network with `nativeTokenDecimals: 18`. Preserve any validator path prefix
+and omit the trailing `/api`. HTTP is supported on loopback for tests.
+Pin the network ID, shard and full 64-hex genesis hash from a trusted source.
+The SDK checks both node roles, readiness, Protocol 7, authority 8, ASI/18
+and both genesis blocks before signing.
+
+```typescript
+import { Protocol7Client } from "@asichain/asi-wallet-sdk";
+
+const payments = new Protocol7Client({
+    observerUrl, validatorUrl, networkId, shardId, genesisHash,
+    phloPrice: 1n, phloLimit: 20_000,
+});
+const balance = await payments.getBalance(address);
+const maximumFee = await payments.getFeeAllowance();
+const submission = await payments.send(client, {
+    walletId, accountId, to, amount: 25n * 10n ** 18n,
+    onSigned: deployId => savePendingPayment(genesisHash, deployId),
+});
+
+// Also works after a restart with just the profile and persisted deploy ID.
+const result = await payments.reconcile(submission.deployId);
+```
+
+Amounts, balances and maximum fees are `bigint` atomic units (10⁻¹⁸ ASI).
+The amount must be positive and fit uint256. The maximum fee is the price
+times the limit and must fit uint64. If omitted, the SDK chooses the
+validator minimum price (at least 1) and the smaller of 20,000 and the
+validator's cap. Pin both settings to show a fixed allowance before signing.
+
+Implement `savePendingPayment` as a durable write. A rejected promise cancels
+submission. The SDK signs via the open wallet and posts the signed deploy
+once. This flow creates no automatic reservation. Serialize outgoing payments
+and guard against repeat clicks while a payment is unresolved.
+
+Keep the original ID for `pending` or `unknown`, including lost responses
+and missing receipts. Poll `reconcile` with backoff and never resend to check
+the outcome. Confirmation requires a matching finalized ordering block, a
+`Completed` receipt and a positive deploy-ID reply at a later finalized
+height. A negative reply or terminal failure returns `failed`. Refresh the
+finalized balance after settlement. Receipt counters alone do not measure
+the total charge.
 
 ---
 
