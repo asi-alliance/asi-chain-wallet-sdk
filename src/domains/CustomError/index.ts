@@ -51,6 +51,9 @@ export enum CustomErrorCode {
     DEPLOY_VERDICT_FAILED = "DEPLOY_VERDICT_FAILED",
     DEPLOY_QUEUE_UNAVAILABLE = "DEPLOY_QUEUE_UNAVAILABLE",
     DEPLOY_TIMEOUT = "DEPLOY_TIMEOUT",
+    UNSUPPORTED_VALIDATOR_OPERATION = "UNSUPPORTED_VALIDATOR_OPERATION",
+    DEPLOY_EXECUTION_FAILED = "DEPLOY_EXECUTION_FAILED",
+    POS_RESULT_UNAVAILABLE = "POS_RESULT_UNAVAILABLE",
     HD_WALLET_ONLY_OPERATION = "HD_WALLET_ONLY_OPERATION",
     LAST_ACCOUNT_REMOVAL = "LAST_ACCOUNT_REMOVAL",
     UNKNOWN_ACCOUNT = "UNKNOWN_ACCOUNT",
@@ -430,6 +433,39 @@ export class DeployVerdictError extends CustomError {
         this.deployId = deployId;
         this.state = state;
         this.detail = detail;
+    }
+}
+
+export class UnsupportedValidatorOperationError extends CustomError {
+    constructor() {
+        super(
+            CustomErrorCode.UNSUPPORTED_VALIDATOR_OPERATION,
+            "Validator bonding and withdrawal require the Rust node API profile",
+            400,
+        );
+    }
+}
+
+export class DeployExecutionError extends CustomError {
+    constructor(public readonly deployId: string) {
+        super(
+            CustomErrorCode.DEPLOY_EXECUTION_FAILED,
+            `Deploy ${deployId} finalized with an execution error`,
+            422,
+        );
+    }
+}
+
+export class PosResultUnavailableError extends ApiRequestError {
+    constructor(public readonly deployId: string, timing?: RetryTiming) {
+        super(
+            ApiSource.NODE,
+            "getPosResult",
+            `Could not read a valid PoS result for deploy ${deployId}`,
+            CustomErrorCode.POS_RESULT_UNAVAILABLE,
+            timing ? 429 : 502,
+            timing,
+        );
     }
 }
 

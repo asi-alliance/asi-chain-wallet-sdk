@@ -32,7 +32,22 @@ export enum DeployFinalizationState {
 
 interface IRustDeployInfo extends IDeployInfo {
     finalizationState?: DeployFinalizationState;
+    isFinalized?: unknown;
+    errored?: unknown;
+    systemDeployError?: unknown;
 }
+
+// Deploy finality and the finality of this particular inclusion are independent.
+export const getExecutionStatus = (deploy: IRustDeployInfo): "unavailable" | "failed" | "ok" => {
+    if (
+        (deploy.isFinalized !== undefined && deploy.isFinalized !== true) ||
+        (deploy.errored !== undefined && typeof deploy.errored !== "boolean") ||
+        (deploy.systemDeployError != null && typeof deploy.systemDeployError !== "string")
+    ) {
+        return "unavailable";
+    }
+    return deploy.errored || deploy.systemDeployError ? "failed" : "ok";
+};
 
 const LATEST_BLOCK_DEPTH: number = 1;
 
@@ -72,8 +87,15 @@ export default class RustNodeApiAdapter extends NodeApiAdapter {
         deploy: IRustDeployInfo,
     ): IDeployStatusResult {
         switch (deploy.finalizationState) {
-            case DeployFinalizationState.FINALIZED:
-                return { status: DeployStatus.FINALIZED };
+            case DeployFinalizationState.FINALIZED: {
+                const execution = getExecutionStatus(deploy);
+                if (execution === "unavailable") {
+                    return { status: DeployStatus.FINALIZED, executionUnavailable: true };
+                }
+                return execution === "failed"
+                    ? { status: DeployStatus.FINALIZED, executionFailed: true }
+                    : { status: DeployStatus.FINALIZED };
+            }
             case DeployFinalizationState.FAILED:
                 return { status: DeployStatus.FAILED };
             case DeployFinalizationState.EXPIRED:

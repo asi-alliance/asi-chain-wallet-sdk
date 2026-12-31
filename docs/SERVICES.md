@@ -13,6 +13,7 @@ Services split into a few groups:
   `SerialOperationQueue`, `ConcurrentOperationGuardService`,
   `WalletOperationGuardService`, `ReservationOperationGuardService`.
 - **Read models** — `TransactionsHistoryAggregator`, `CollectionQueryService`.
+- **Validator operations** — `ValidatorOperation`, `PosResultReader`.
 - **Persistence orchestration** — `StorageBootstrap`, `StorageMigrationRunner`,
   `StorageManager`, `NetworkManager`, `InsensitiveCacheStorageManager`,
   `InsensitiveCacheStorageSerializer`, `WalletPersistenceService`,
@@ -1274,7 +1275,8 @@ enum DeployStatus {
     FAILED,
 }
 type IDeployStatusResult =
-    | { status: DEPLOYING | INCLUDED_IN_BLOCK | FINALIZED }
+    | { status: DEPLOYING | INCLUDED_IN_BLOCK }
+    | { status: FINALIZED; executionFailed?: true; executionUnavailable?: true }
     | { status: CHECK_ERROR; errorMessage: string }
     | { status: REJECTED | EXPIRED | FAILED; detail?: string };
 ```
@@ -1440,6 +1442,11 @@ assemble the `DeployData` with the price in the adapter's format
 to the node minimum and `shardId` to the resolved shard, and sets
 `validAfterBlockNumber` to the chain head minus one.
 
+For [validator operations](DOMAINS.md#validator-operations), `ValidatorOperation`
+sets `DEFAULT_POS_PHLO_LIMIT` in the prepared deploy. The signing service caps
+the default using the same network status that supplies the price and validates
+any explicit limit.
+
 The adapter is resolved once per call, so the bound, the price format and the
 signed bytes always belong to one profile. `TransactionService` itself does not
 pin the network: a direct `transfer` / `deploy` call (outside `Client`,
@@ -1462,6 +1469,20 @@ afterwards. A refusal (`DeploySubmissionRejectedError` and its
 `DeployRefusalError` subclasses) is the signal the adapter uses to release the
 reservation; `DeploySubmissionUnknownError` keeps it, and the adapter watches
 the locally signed deploy id.
+
+### ValidatorOperation (`src/services/ValidatorOperation/index.ts`)
+
+Validates the network profile, operation kind and bond stake before the client
+opens a signing session. It builds the Rust term, records the stake to reserve
+and captures the original observer for the operation's `PosResultReader`.
+
+### PosResultReader (`src/services/PosResultReader/index.ts`)
+
+Waits for the reservation monitor's execution result, reads the deploy channel
+on the original observer and checks the block and verdict. Concurrent calls to
+`getPosResult()` share a request. The reader caches a verified `TPosResult`
+and lets callers [retry unavailable results](DOMAINS.md#validator-operations)
+without submitting the deploy again.
 
 ### DeployStatusPoller (`src/services/DeployStatusPoller/index.ts`)
 

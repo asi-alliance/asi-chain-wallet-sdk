@@ -1,6 +1,7 @@
 import { Address } from "@domains/Wallet";
 import { MAX_INT64 } from "@utils/constants";
 import { isUint256 } from "@utils/guards";
+import { ensureValid, validatePositiveUint256 } from "@utils/validators";
 import { escapeRholangString } from "./index";
 
 export const createRustCheckBalanceDeploy = (address: Address): string => {
@@ -86,3 +87,27 @@ export const createRustTransferDeploy = (
         }
     `;
 };
+
+const createRustPoSDeploy = (call: string): string => `
+    new deployId(\`rho:system:deployId\`),
+        deployerId(\`rho:system:deployerId\`),
+        rl(\`rho:registry:lookup\`),
+        poSCh,
+        resultCh
+    in {
+        rl!(\`rho:system:pos\`, *poSCh) |
+        for (@(_, PoS) <- poSCh) { ${call} } |
+        for (@result <- resultCh) { deployId!(result) }
+    }
+`;
+
+export const createRustBondDeploy = (stake: bigint): string => {
+    ensureValid(validatePositiveUint256(stake, "Bond stake"), { context: "createRustBondDeploy" });
+
+    return createRustPoSDeploy(
+        `@PoS!("bond", *deployerId, ${stake}n, *resultCh)`,
+    );
+};
+
+export const createRustWithdrawDeploy = (): string =>
+    createRustPoSDeploy(`@PoS!("withdraw", *deployerId, *resultCh)`);

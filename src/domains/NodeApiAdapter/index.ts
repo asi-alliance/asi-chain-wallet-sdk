@@ -20,6 +20,7 @@ import type { IApiClients } from "@domains/ApiClientManager";
 import type { TransactionHistoryQueryData } from "@services/GraphqlParser";
 import type { Pagination } from "@services/GraphqlParser/queryOptions";
 import type { SignedResult } from "@services/Signer";
+import { matchesObserverDeployId } from "./deployId";
 
 export interface IExploratoryDeployClient {
     submitExploratoryDeploy(body: unknown, options?: IReadOptions): Promise<unknown>;
@@ -130,6 +131,13 @@ export default abstract class NodeApiAdapter {
     ): Promise<IDeployStatusResult & { blockHash?: string }> {
         try {
             const deploy = (await this.getDeploy(deployHash, signal, options)) as IDeployInfo;
+
+            if (options?.requireBlockHash && !matchesObserverDeployId(deploy?.deployId, deployHash)) {
+                return {
+                    status: DeployStatus.CHECK_ERROR,
+                    errorMessage: "Observer returned a different deploy",
+                };
+            }
 
             const blockHash = deploy?.blockHash;
             if (!blockHash || (options?.requireBlockHash && (typeof blockHash !== "string" || !blockHash.trim()))) {

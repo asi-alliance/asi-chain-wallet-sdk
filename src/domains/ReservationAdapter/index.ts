@@ -25,6 +25,7 @@ import {
     SUBMISSION_SETTLE_TIMEOUT_MS,
 } from "@config/index";
 import { NodeApiProfile } from "@domains/NodeApiProfile";
+import ValidatorOperation from "@services/ValidatorOperation";
 import { IDeployWatchCallbacks } from "@services/DeployStatusPoller";
 import { IBalanceData } from "@services/AssetsService";
 import Account from "@domains/Account";
@@ -51,6 +52,7 @@ import KeyedLifecycleGuardService from "@services/KeyedLifecycleGuard";
 import { EnsureReservationsManagerActive } from "@utils/decorators/reservationAdapter";
 import {
     ensureValid,
+    isUint256,
     isRestorableReservationData,
     isSerializedReservationPrivateData,
     parseDecryptedJson,
@@ -65,6 +67,19 @@ export interface IReservedOperationResult {
     deployId: string;
     subscribe: (callbacks: IDeployWatchCallbacks) => () => void;
 }
+
+export type TPosResult =
+    | { readonly success: true }
+    | { readonly success: false; readonly reason?: string };
+
+export interface IValidatorOperationResult extends IReservedOperationResult {
+    getPosResult(): Promise<TPosResult>;
+}
+
+export type TValidatorDeployDetails = Omit<TDeployDetails, "term"> & (
+    | { kind: "bond"; stake: bigint }
+    | { kind: "withdraw" }
+);
 
 export interface IReservationAdapterOptions
     extends ITransactionReservationsManagerOptions {
@@ -81,6 +96,7 @@ export default class ReservationAdapter {
         new KeyedLifecycleGuardService();
 
     private readonly reservationsManager: TransactionReservationsManager;
+    private readonly validatorReads = new AbortController();
 
     constructor(
         reservations: ITransactionReservationInput[],
@@ -570,6 +586,7 @@ export default class ReservationAdapter {
     }
 
     public dispose(): void {
+        this.validatorReads.abort();
         this.reservationsManager.close();
     }
 
@@ -799,12 +816,13 @@ export default class ReservationAdapter {
         );
     }
 
-    public async deploy(
+    private async submitDeploy(
         wallet: Wallet,
         accountId: string,
         details: TDeployDetails,
         passwordProvider?: SecretsProvider,
-    ): Promise<IReservedOperationResult> {
+        amount: bigint = 0n,
+    ): Promise<{ operation: IReservedOperationResult; reservation: ITransactionReservation }> {
         const networkId: NetworkId =
             ApiClientManager.getInstance().getCurrentNetworkId();
 
@@ -819,6 +837,7 @@ export default class ReservationAdapter {
                 () =>
                     ApiClientManager.getInstance().runNetworkOperation(
                         async () => {
+                            let gasCost!: bigint;
                             let pendingAmount!: bigint;
 
                             const signedDeploy: SignedResult =
@@ -827,7 +846,11 @@ export default class ReservationAdapter {
                                     deployDetails,
                                     passwordProvider,
                                     async (maxPhloCharge: bigint) => {
-                                        pendingAmount = maxPhloCharge;
+                                        gasCost = maxPhloCharge;
+                                        pendingAmount = amount + gasCost;
+                                        if (!isUint256(pendingAmount)) {
+                                            throw new Error("Reserved amount plus maximum phlo charge exceeds uint256");
+                                        }
                                         await this.ensureSufficientBalance(
                                             account,
                                             pendingAmount,
@@ -844,6 +867,7 @@ export default class ReservationAdapter {
                                     nativeTokenDecimals,
                                     account,
                                     pendingAmount,
+                                    gasCost,
                                     term: deployDetails.term,
                                     expirationTime:
                                         ReservationAdapter.getReservationExpirationTime(
@@ -851,16 +875,51 @@ export default class ReservationAdapter {
                                         ),
                                 });
 
-                            return this.reserveAndSubmit(
+                            const operation = await this.reserveAndSubmit(
                                 wallet,
                                 signedDeploy,
                                 reservation,
                                 passwordProvider,
                             );
+                            return { operation, reservation };
                         },
                         { networkId },
                     ),
             ),
+        );
+    }
+
+    public async deploy(
+        wallet: Wallet,
+        accountId: string,
+        details: TDeployDetails,
+        passwordProvider?: SecretsProvider,
+    ): Promise<IReservedOperationResult> {
+        const { operation } = await this.submitDeploy(
+            wallet, accountId, details, passwordProvider,
+        );
+        return operation;
+    }
+
+    public async deployValidator(
+        wallet: Wallet,
+        accountId: string,
+        details: TValidatorDeployDetails,
+        passwordProvider?: SecretsProvider,
+    ): Promise<IValidatorOperationResult> {
+        const validator = new ValidatorOperation(details);
+        const { operation, reservation } = await this.submitDeploy(
+            wallet,
+            accountId,
+            validator.details,
+            passwordProvider,
+            validator.stake,
+        );
+
+        return validator.result(
+            operation,
+            () => this.reservationsManager.waitForExecution(reservation),
+            this.validatorReads.signal,
         );
     }
 }

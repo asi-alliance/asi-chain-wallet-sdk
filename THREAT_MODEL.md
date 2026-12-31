@@ -174,6 +174,11 @@ Current controls:
     of mutating a shared "active account", so concurrent operations cannot
     redirect each other's signature, and an account is registered as busy for the
     duration of its operation, which blocks its removal mid-flight.
+20. Validator operations use the signing account and fixed Rust terms.
+    A bond locks the exact stake plus its signed fee budget. The SDK reads
+    the PoS decision from the original observer at the finalized block to
+    avoid confusing an earlier fork or a different network with acceptance.
+    This relies on the configured observer reporting chain state honestly.
 
 Planned/required controls:
 

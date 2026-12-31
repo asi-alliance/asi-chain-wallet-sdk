@@ -33,11 +33,14 @@ import Wallet, { Address } from "@domains/Wallet";
 import Account from "@domains/Account";
 import { PhloPrice } from "@domains/Deploy";
 import ClientLifecycleGuard from "@services/ClientLifecycleGuard";
+import ValidatorOperation from "@services/ValidatorOperation";
 import ClosableDomain from "@domains/ClosableDomain";
 import SecretsProvider from "@domains/SecretsProvider";
 import type { ISignerRecord } from "@domains/Signer";
 import ReservationAdapter, {
     IReservedOperationResult,
+    IValidatorOperationResult,
+    TValidatorDeployDetails,
 } from "@domains/ReservationAdapter";
 import {
     ITransactionReservation,
@@ -126,6 +129,11 @@ export interface IDeployRequest {
     phloLimit?: number;
     phloPrice?: PhloPrice;
     shardId?: string;
+}
+
+export type IWithdrawValidatorRequest = Omit<IDeployRequest, "term">;
+export interface IBondValidatorRequest extends IWithdrawValidatorRequest {
+    stake: bigint;
 }
 
 export interface ISignDeployRequest {
@@ -1357,48 +1365,82 @@ export default class Client extends ClosableDomain {
         );
     }
 
+    private async withDeploySession<T extends IReservedOperationResult>(
+        method: "deploy" | "bondValidator" | "withdrawValidator",
+        walletId: string,
+        password: string | undefined,
+        submit: (adapter: ReservationAdapter, wallet: Wallet, provider?: SecretsProvider) => Promise<T>,
+    ): Promise<T> {
+        const wallet = this.getOpenWallet(walletId);
+        const provider = password !== undefined ? this.createPasswordProvider(password) : undefined;
+        await this.ensureSession(wallet, provider);
+
+        const adapter = this.reservationAdapterManager.get(walletId);
+        if (!adapter) {
+            throw new Error(`Client.${method}: Not found reservation adapter`);
+        }
+
+        return submit(adapter, wallet, provider);
+    }
+
     @EnsureActive
     @TrackOperation
-    @SharedStorageAccess
     public deploy(
-        {
-            walletId,
-            accountId,
-            term,
-            phloLimit,
-            phloPrice,
-            shardId,
-        }: IDeployRequest,
+        { walletId, accountId, term, phloLimit, phloPrice, shardId }: IDeployRequest,
         password?: string,
     ): Promise<IReservedOperationResult> {
+        const manager = ApiClientManager.getInstance();
+        const session = manager.getNetworkSession();
+        return StorageAccessGuard.runShared(async () => {
+            if (manager.getNetworkSession() !== session) {
+                throw new Error("Client.deploy: Network changed while waiting for storage access");
+            }
+            return manager.runNetworkOperation(
+                () => this.withDeploySession("deploy", walletId, password, (adapter, wallet, provider) =>
+                    adapter.deploy(wallet, accountId, { term, phloLimit, phloPrice, shardId }, provider),
+                ),
+                { onBusyChanged: this.emitNetworkBusyChanged.bind(this) },
+            );
+        });
+    }
+
+    @EnsureActive
+    @TrackOperation
+    private runValidatorDeploy(
+        walletId: string,
+        accountId: string,
+        details: TValidatorDeployDetails,
+        password?: string,
+    ): Promise<IValidatorOperationResult> {
         return ApiClientManager.getInstance().runNetworkOperation(
-            async () => {
-                const wallet: Wallet = this.getOpenWallet(walletId);
-
-                const passwordProvider: SecretsProvider | undefined =
-                    password !== undefined
-                        ? this.createPasswordProvider(password)
-                        : undefined;
-
-                await this.ensureSession(wallet, passwordProvider);
-
-                const reservationAdapter: ReservationAdapter | null =
-                    this.reservationAdapterManager.get(walletId);
-
-                if (!reservationAdapter) {
-                    throw new Error(
-                        "Client.deploy: Not found reservation adapter",
-                    );
-                }
-
-                return reservationAdapter.deploy(
-                    wallet,
-                    accountId,
-                    { term, phloLimit, phloPrice, shardId },
-                    passwordProvider,
+            () => StorageAccessGuard.runShared(async () => {
+                ValidatorOperation.validate(details);
+                return this.withDeploySession(
+                    details.kind === "bond" ? "bondValidator" : "withdrawValidator",
+                    walletId,
+                    password,
+                    (adapter, wallet, provider) => adapter.deployValidator(wallet, accountId, details, provider),
                 );
-            },
+            }),
             { onBusyChanged: this.emitNetworkBusyChanged.bind(this) },
+        );
+    }
+
+    public bondValidator(
+        { walletId, accountId, stake, phloLimit, phloPrice, shardId }: IBondValidatorRequest,
+        password?: string,
+    ): Promise<IValidatorOperationResult> {
+        return this.runValidatorDeploy(
+            walletId, accountId, { kind: "bond", stake, phloLimit, phloPrice, shardId }, password,
+        );
+    }
+
+    public withdrawValidator(
+        { walletId, accountId, phloLimit, phloPrice, shardId }: IWithdrawValidatorRequest,
+        password?: string,
+    ): Promise<IValidatorOperationResult> {
+        return this.runValidatorDeploy(
+            walletId, accountId, { kind: "withdraw", phloLimit, phloPrice, shardId }, password,
         );
     }
 
