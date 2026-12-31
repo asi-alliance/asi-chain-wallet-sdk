@@ -2,11 +2,13 @@ import { useState, type FormEvent, type ReactElement } from "react";
 import {
     DEFAULT_NODE_API_PROFILE,
     INetworkConfig,
+    MAX_NATIVE_TOKEN_DECIMALS,
+    NATIVE_TOKEN_DECIMALS_AMOUNT,
     NODE_API_PROFILE_DESCRIPTORS,
     NetworkName,
     validateUrl,
 } from "asi-wallet-sdk";
-import { toNodeApiProfile } from "../../sdk-react-kit";
+import { toIntegerRangeError, toNodeApiProfile } from "../../sdk-react-kit";
 
 export interface INetworkModalPayload {
     name: NetworkName;
@@ -47,20 +49,56 @@ const NetworkModal = ({
             return;
         }
 
+        const nativeTokenDecimals = (
+            (formData.get("nativeTokenDecimals") as string) ?? ""
+        ).trim();
+
+        const decimalsError: string | null = toIntegerRangeError(
+            nativeTokenDecimals,
+            {
+                label: "Native token decimals",
+                min: 0,
+                max: MAX_NATIVE_TOKEN_DECIMALS,
+            },
+        );
+
+        if (decimalsError) {
+            setLocalError(decimalsError);
+            return;
+        }
+
         const config: INetworkConfig = {
             ValidatorURL: ((formData.get("validatorUrl") as string) ?? "").trim(),
             ReadOnlyURL: ((formData.get("readOnlyUrl") as string) ?? "").trim(),
             IndexerURL: ((formData.get("indexerUrl") as string) ?? "").trim(),
+            BridgeBackendURL:
+                ((formData.get("bridgeBackendUrl") as string) ?? "").trim() ||
+                undefined,
+            ExplorerURL:
+                ((formData.get("explorerUrl") as string) ?? "").trim() ||
+                undefined,
+            FaucetURL:
+                ((formData.get("faucetUrl") as string) ?? "").trim() ||
+                undefined,
             nodeApiProfile: toNodeApiProfile(formData.get("nodeApiProfile")),
+            nativeTokenDecimals: Number(nativeTokenDecimals),
+            shardId: String(formData.get("shardId") ?? "").trim() || undefined,
         };
 
-        const urlFields: { label: string; value: string }[] = [
+        const urlFields: { label: string; value?: string }[] = [
             { label: "Validator URL", value: config.ValidatorURL },
             { label: "Read-only URL", value: config.ReadOnlyURL },
             { label: "Indexer URL", value: config.IndexerURL },
+            { label: "Bridge backend URL", value: config.BridgeBackendURL },
+            { label: "Explorer URL", value: config.ExplorerURL },
+            { label: "Faucet URL", value: config.FaucetURL },
         ];
 
         for (const { label, value } of urlFields) {
+            if (value === undefined) {
+                continue;
+            }
+
             const { isValid, error } = validateUrl(value);
 
             if (!isValid) {
@@ -124,6 +162,36 @@ const NetworkModal = ({
                     </div>
 
                     <div className="network-modal__row">
+                        <label htmlFor="nativeTokenDecimals">
+                            Native token decimals
+                        </label>
+                        <input
+                            id="nativeTokenDecimals"
+                            name="nativeTokenDecimals"
+                            type="number"
+                            min={0}
+                            max={MAX_NATIVE_TOKEN_DECIMALS}
+                            step={1}
+                            defaultValue={
+                                initialConfig?.nativeTokenDecimals ??
+                                NATIVE_TOKEN_DECIMALS_AMOUNT
+                            }
+                        />
+                    </div>
+
+                    <div className="network-modal__row">
+                        <label htmlFor="shardId">Signing shard (optional)</label>
+                        <input
+                            id="shardId"
+                            name="shardId"
+                            type="text"
+                            autoComplete="off"
+                            defaultValue={initialConfig?.shardId ?? ""}
+                            placeholder="From validator status"
+                        />
+                    </div>
+
+                    <div className="network-modal__row">
                         <label htmlFor="validatorUrl">Validator URL</label>
                         <input
                             id="validatorUrl"
@@ -153,6 +221,41 @@ const NetworkModal = ({
                             type="text"
                             autoComplete="off"
                             defaultValue={initialConfig?.IndexerURL ?? ""}
+                        />
+                    </div>
+
+                    <div className="network-modal__row">
+                        <label htmlFor="bridgeBackendUrl">
+                            Bridge backend URL (optional)
+                        </label>
+                        <input
+                            id="bridgeBackendUrl"
+                            name="bridgeBackendUrl"
+                            type="text"
+                            autoComplete="off"
+                            defaultValue={initialConfig?.BridgeBackendURL ?? ""}
+                        />
+                    </div>
+
+                    <div className="network-modal__row">
+                        <label htmlFor="explorerUrl">Explorer URL (optional)</label>
+                        <input
+                            id="explorerUrl"
+                            name="explorerUrl"
+                            type="text"
+                            autoComplete="off"
+                            defaultValue={initialConfig?.ExplorerURL ?? ""}
+                        />
+                    </div>
+
+                    <div className="network-modal__row">
+                        <label htmlFor="faucetUrl">Faucet URL (optional)</label>
+                        <input
+                            id="faucetUrl"
+                            name="faucetUrl"
+                            type="text"
+                            autoComplete="off"
+                            defaultValue={initialConfig?.FaucetURL ?? ""}
                         />
                     </div>
 

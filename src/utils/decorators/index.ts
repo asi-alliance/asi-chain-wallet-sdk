@@ -1,13 +1,14 @@
 import { ICreateClientFlags } from "@domains/Client";
-import { WalletTypes } from "@domains/Signer";
+import Signer, { WalletTypes } from "@domains/Signer";
 import { ITableRecord, ITableService } from "@domains/TableService";
 import {
-    AccountBusyError,
     DomainClosedError,
     HDWalletOnlyOperationError,
 } from "@domains/CustomError";
 import LifecycleGuard from "@domains/LifecycleGuard";
-import ConcurrentOperationGuardService from "@services/ConcurrentOperationGuard";
+import type AccountOperationsGuardService from "@services/AccountOperationsGuard";
+import type WalletOperationGuardService from "@services/WalletOperationGuard";
+import StorageAccessGuard from "@services/StorageAccessGuard";
 
 export function EnsureDatabaseInitialized<
     This extends ITableService<ITableRecord>,
@@ -24,30 +25,37 @@ export function EnsureDatabaseInitialized<
     };
 }
 
+export const createMissingTableError = (tableName: string): Error =>
+    new Error(`Table '${tableName}' does not exist. Use createTable() first.`);
+
 export function EnsureTableExists<
     This extends ITableService<ITableRecord>,
-    Args extends any[],
-    Return,
->(target: (...args: Args) => Return, _context: ClassMethodDecoratorContext) {
-    return async function (
-        this: This,
-        ...args: Args
-    ): Promise<Awaited<Return>> {
-        const tableName = args[0];
+>(
+    tableExists: (storage: This, tableName: string) => boolean | Promise<boolean> =
+        (storage, tableName) => storage.tableExists(tableName),
+) {
+    return function <Args extends any[], Return>(
+        target: (this: This, ...args: Args) => Return,
+        _context: ClassMethodDecoratorContext,
+    ) {
+        return async function (
+            this: This,
+            ...args: Args
+        ): Promise<Awaited<Return>> {
+            const tableName = args[0];
 
-        if (typeof tableName !== "string") {
-            throw new Error(
-                `Table name must be a string and should be the first argument of the method. Received: ${typeof args[0]}`,
-            );
-        }
+            if (typeof tableName !== "string") {
+                throw new Error(
+                    `Table name must be a string and should be the first argument of the method. Received: ${typeof args[0]}`,
+                );
+            }
 
-        if (!(await this.tableExists(tableName))) {
-            throw new Error(
-                `Table '${tableName}' does not exist. Use createTable() first.`,
-            );
-        }
+            if (!(await tableExists(this, tableName))) {
+                throw createMissingTableError(tableName);
+            }
 
-        return await target.apply(this, args);
+            return await target.apply(this, args);
+        };
     };
 }
 
@@ -61,31 +69,6 @@ export function SkipIfDatabaseNotInitialized<
         ...args: Args
     ): Promise<Awaited<Return> | undefined> {
         if (!this.isInitialized()) {
-            return;
-        }
-
-        return await target.apply(this, args);
-    };
-}
-
-export function SkipIfTableExists<
-    This extends ITableService<ITableRecord>,
-    Args extends any[],
-    Return,
->(target: (...args: Args) => Return, _context: ClassMethodDecoratorContext) {
-    return async function (
-        this: This,
-        ...args: Args
-    ): Promise<Awaited<Return> | undefined> {
-        const tableName = args[0];
-
-        if (typeof tableName !== "string") {
-            throw new Error(
-                `Table name must be a string and should be the first argument of the method. Received: ${typeof args[0]}`,
-            );
-        }
-
-        if (!!(await this.tableExists(tableName))) {
             return;
         }
 
@@ -113,7 +96,7 @@ export function OnlyHDWallet<
 
 interface IAccountOperationsContext {
     getId(): string;
-    accountOperationsGuard: ConcurrentOperationGuardService<string>;
+    accountOperationsGuard: AccountOperationsGuardService;
 }
 
 export function EnsureAccountIsIdle<
@@ -124,10 +107,55 @@ export function EnsureAccountIsIdle<
     return function (this: This, ...args: Args): Return {
         const [accountId] = args;
 
-        if (this.accountOperationsGuard.hasScopeHolders(accountId)) {
-            throw new AccountBusyError(this.getId(), accountId);
-        }
+        this.accountOperationsGuard.ensureAccountIsIdle(
+            this.getId(),
+            accountId,
+        );
 
+        return target.apply(this, args);
+    };
+}
+
+export function EnsureAccountVisibilityIsIdle<
+    This extends IAccountOperationsContext,
+    Args extends any[],
+    Return,
+>(target: (...args: Args) => Return, _context: ClassMethodDecoratorContext) {
+    return function (this: This, ...args: Args): Return {
+        this.accountOperationsGuard.ensureVisibilityIsIdle(this.getId());
+
+        return target.apply(this, args);
+    };
+}
+
+interface IWalletOperationsContext {
+    getSigner(): Signer;
+    walletOperationsGuard: WalletOperationGuardService;
+}
+
+export function EnsureWalletMutationAllowed<
+    This extends IWalletOperationsContext,
+    Args extends any[],
+    Return,
+>(target: (...args: Args) => Return, _context: ClassMethodDecoratorContext) {
+    return function (this: This, ...args: Args): Return {
+        this.walletOperationsGuard.ensureWalletMutationAllowed(
+            this.getSigner().getId(),
+        );
+
+        return target.apply(this, args);
+    };
+}
+
+export function EnsureWalletDerivationIsIdle<
+    This extends IWalletOperationsContext,
+    Args extends any[],
+    Return,
+>(target: (...args: Args) => Return, _context: ClassMethodDecoratorContext) {
+    return function (this: This, ...args: Args): Return {
+        this.walletOperationsGuard.ensureWalletDerivationIsIdle(
+            this.getSigner().getId(),
+        );
         return target.apply(this, args);
     };
 }
@@ -177,6 +205,15 @@ export function TrackOperation<
 ) {
     return function (this: This, ...args: Args): Promise<Return> {
         return this.lifecycleGuard.track(() => target.apply(this, args));
+    };
+}
+
+export function SharedStorageAccess<This, Args extends any[], Return>(
+    target: (this: This, ...args: Args) => Promise<Return>,
+    _context: ClassMethodDecoratorContext,
+) {
+    return function (this: This, ...args: Args): Promise<Return> {
+        return StorageAccessGuard.runShared(() => target.apply(this, args));
     };
 }
 

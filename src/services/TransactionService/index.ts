@@ -1,16 +1,13 @@
 import blakejs from "blakejs";
-import {
-    DEFAULT_PHLO_LIMIT,
-    DEFAULT_PHLO_PRICE,
-} from "@config/index";
 import Asset from "@domains/Asset";
-import { DeployData } from "@domains/Deploy";
+import { DeployData, PhloPrice } from "@domains/Deploy";
 import { IDeployTermFactory } from "@domains/Deploy/factory";
 import NodeApiProvider from "@domains/NodeApiProvider";
 import SecretsProvider from "@domains/SecretsProvider";
 import { Address } from "@domains/Wallet";
 import {
     AddressValidationResult,
+    encodeBase16,
     ensureValid,
     INVALID_BLOCK_NUMBER,
     validateAddress,
@@ -22,6 +19,8 @@ import Account from "@domains/Account";
 import Signer, { TSigningContext, WalletTypes } from "@domains/Signer";
 import DeployService from "@services/DeployService";
 import BlockService from "@services/BlockService";
+import NodeApiAdapter from "@domains/NodeApiAdapter";
+import { createDeployPhlo, IDeployPhlo } from "@fabrics/deployPhlo";
 
 const { blake2bHex } = blakejs;
 
@@ -30,7 +29,7 @@ export interface ITransferDetails {
     amount: bigint;
     asset: Asset;
     phloLimit?: number;
-    phloPrice?: number | string;
+    phloPrice?: PhloPrice;
     shardId?: string;
 }
 
@@ -48,7 +47,7 @@ export interface IDeployPayload {
     signer: Signer;
     term: string;
     phloLimit?: number;
-    phloPrice?: number | string;
+    phloPrice?: PhloPrice;
     shardId?: string;
     passwordProvider?: SecretsProvider;
 }
@@ -57,6 +56,9 @@ export type TDeployDetails = Omit<
     IDeployPayload,
     "walletType" | "account" | "signer" | "passwordProvider"
 >;
+
+/** Runs after fee validation and before the signer is called. */
+export type TBeforeDeploySigning = (maxPhloCharge: bigint) => Promise<void>;
 
 export default class TransactionService {
     private readonly deployService: DeployService;
@@ -74,25 +76,49 @@ export default class TransactionService {
     }
 
     private get terms(): IDeployTermFactory {
-        return createDeployTermFactory(
-            this.nodeApiProvider.getApi().getProfile(),
-        );
+        const api = this.nodeApiProvider.getApi();
+        return createDeployTermFactory(api.getProfile(), api.rustCanary);
     }
 
-    public async signDeploy({
-        walletType,
-        account,
-        signer,
-        term,
-        phloLimit,
-        phloPrice,
-        shardId,
-        passwordProvider,
-    }: IDeployPayload): Promise<SignedResult> {
+    public async signDeploy(
+        {
+            walletType,
+            account,
+            signer,
+            term,
+            phloLimit,
+            phloPrice,
+            shardId,
+            passwordProvider,
+        }: IDeployPayload,
+        beforeSigning?: TBeforeDeploySigning,
+    ): Promise<SignedResult> {
+        const api: NodeApiAdapter = this.nodeApiProvider.getApi();
+        const { minPhloPrice, maxPhloLimit, shardId: signingShard } =
+            await this.nodeApiProvider.getNetworkSession().getSigningParameters(shardId);
+
         ensureValid(
-            validateDeployPayload({ term, phloLimit, phloPrice, shardId }),
+            validateDeployPayload(
+                { term, phloLimit, phloPrice, shardId },
+                {
+                    maxPhloPrice: api.getMaxPhloPrice(),
+                    minPhloPrice,
+                    maxPhloLimit,
+                },
+            ),
             { context: "TransactionService.signDeploy" },
         );
+
+        const deployPhlo: IDeployPhlo = createDeployPhlo(
+            { phloLimit, phloPrice },
+            minPhloPrice,
+            maxPhloLimit,
+            api.rustCanary,
+        );
+
+        if (beforeSigning) {
+            await beforeSigning(deployPhlo.maxPhloCharge);
+        }
 
         const latestBlockNumber: number =
             await this.blockService.getLatestBlockNumber();
@@ -113,46 +139,41 @@ export default class TransactionService {
 
         const deployData: DeployData = {
             term,
-            phloLimit: phloLimit ?? DEFAULT_PHLO_LIMIT,
-            phloPrice: phloPrice ?? DEFAULT_PHLO_PRICE,
-            validAfterBlockNumber: Math.max(latestBlockNumber - 1, 0),
+            phloLimit: deployPhlo.phloLimit,
+            phloPrice: api.toDeployPhloPrice(deployPhlo.phloPrice),
+            validAfterBlockNumber: api.rustCanary
+                ? Math.max(latestBlockNumber - 1, 0)
+                : latestBlockNumber - 1,
             timestamp: Date.now(),
-            shardId: shardId ?? "root",
+            shardId: signingShard,
         };
 
-        const hash = blake2bHex(
-            SignerService.deployDataProtobufSerialize(deployData),
-            undefined,
-            32,
-        );
+        const serialized: Uint8Array = api.serializeDeployData(deployData);
+
+        const hash: string = blake2bHex(serialized, undefined, 32);
 
         const signed = await signer.sign(hash, signingContext);
 
-        return SignerService.finishDeploy(deployData, signed.publicKey, signed.signature);
-    }
-
-    public async submitSignedDeploy(
-        signedDeploy: SignedResult,
-    ): Promise<string> {
-        const submittedDeployId: string | undefined =
-            await this.deployService.submitSignedDeploy(signedDeploy);
-
-        if (!submittedDeployId) {
-            throw new Error(
-                "Error on submitted deploy parsing - not found deploy id",
-            );
+        if (api.rustCanary) {
+            return SignerService.finishDeploy(deployData, signed.publicKey, signed.signature);
         }
 
-        return submittedDeployId;
+        return {
+            data: deployData,
+            deployer: encodeBase16(signed.publicKey),
+            signature: encodeBase16(signed.signature),
+            sigAlgorithm: "secp256k1",
+        };
     }
 
-    public async signTransfer({
-        walletType,
-        account,
-        signer,
-        details,
-        passwordProvider,
-    }: ITransferPayload): Promise<SignedResult> {
+    public submitSignedDeploy(signedDeploy: SignedResult): Promise<string> {
+        return this.deployService.submitSignedDeploy(signedDeploy);
+    }
+
+    public async signTransfer(
+        { walletType, account, signer, details, passwordProvider }: ITransferPayload,
+        beforeSigning?: TBeforeDeploySigning,
+    ): Promise<SignedResult> {
         const fromAddress: Address = account.getAddress();
 
         const validation: AddressValidationResult = validateAddress(details.to);
@@ -173,16 +194,19 @@ export default class TransactionService {
             details.amount,
         );
 
-        return this.signDeploy({
-            walletType,
-            account,
-            signer,
-            term,
-            phloLimit: details.phloLimit,
-            phloPrice: details.phloPrice,
-            shardId: details.shardId,
-            passwordProvider,
-        });
+        return this.signDeploy(
+            {
+                walletType,
+                account,
+                signer,
+                term,
+                phloLimit: details.phloLimit,
+                phloPrice: details.phloPrice,
+                shardId: details.shardId,
+                passwordProvider,
+            },
+            beforeSigning,
+        );
     }
 
     public async transfer(payload: ITransferPayload): Promise<string> {

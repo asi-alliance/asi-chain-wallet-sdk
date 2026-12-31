@@ -23,9 +23,7 @@ export default class ApiServiceRegistry {
 
     //API WORKERS
     public get poller(): DeployStatusPoller {
-        return new DeployStatusPoller(
-            this.apiClientManager.createNetworkContext(),
-        );
+        return new DeployStatusPoller(this.apiClientManager.createNetworkContext());
     }
 
     private constructor(apiClientManager: ApiClientManager) {

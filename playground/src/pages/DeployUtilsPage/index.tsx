@@ -9,7 +9,6 @@ import "./style.css";
 import {
     Account,
     DEFAULT_PHLO_LIMIT,
-    DEFAULT_PHLO_PRICE,
     DEPLOY_STATUS_POLLING_TIMEOUT,
     DeployStatus,
     validateDeployPayload,
@@ -27,6 +26,7 @@ import {
     toDeployIdLengthError,
     toErrorText,
     toIntegerRangeError,
+    toPhloLimitError,
     useSdkContext,
 } from "../../sdk-react-kit";
 import {
@@ -48,9 +48,6 @@ const EXAMPLE_CONTRACT = `new stdout(\`rho:io:stdout\`) in {
 
 const DEFAULT_WATCH_INTERVAL_MS: string = "5000";
 
-const FIXED_SHARD_ID: string = "root";
-
-const MIN_PHLO_LIMIT: number = 1;
 const MAX_PHLO_LIMIT: number = Number.MAX_SAFE_INTEGER;
 
 const MIN_WATCH_INTERVAL_MS: number = 1000;
@@ -83,17 +80,20 @@ const DeployUtilsPage = (): ReactElement => {
         signDeploy,
         watchDeploy,
         exploreDeploy,
+        getMaxPhloLimit,
     } = useSdkContext();
     const runSecureAction = useSecureAction();
     const startRequest: TStartRequest = useRelevantResultGuard(
         currentNetwork?.id,
     );
+    const startPhloLimitRequest: TStartRequest = useRelevantResultGuard(
+        currentNetwork?.id,
+    );
 
     const [selectedAccountId, setSelectedAccountId] = useState<string>("");
     const [term, setTerm] = useState<string>(EXAMPLE_CONTRACT);
-    const [phloLimit, setPhloLimit] = useState<string>(
-        String(DEFAULT_PHLO_LIMIT),
-    );
+    const [phloLimit, setPhloLimit] = useState<string>("");
+    const [maxPhloLimit, setMaxPhloLimit] = useState<bigint | null>(null);
     const [isSigning, setIsSigning] = useState<boolean>(false);
     const [signedResult, setSignedResult] = useState<SignedResult | null>(null);
     const [signError, setSignError] = useState<string | null>(null);
@@ -123,6 +123,22 @@ const DeployUtilsPage = (): ReactElement => {
         },
         [],
     );
+
+    useEffect(() => {
+        if (!currentNetwork) {
+            return;
+        }
+
+        const isResultRelevant: TIsResultRelevant = startPhloLimitRequest();
+
+        setMaxPhloLimit(null);
+
+        void getMaxPhloLimit().then((limit) => {
+            if (isResultRelevant()) {
+                setMaxPhloLimit(limit);
+            }
+        });
+    }, [currentNetwork?.id]);
 
     const accountEntries = useMemo<IAccountEntry[]>(
         () =>
@@ -157,18 +173,14 @@ const DeployUtilsPage = (): ReactElement => {
         [accountEntries, selectedAccountId],
     );
 
-    const phloLimitError: string | null = toIntegerRangeError(phloLimit, {
-        label: "Phlo limit",
-        min: MIN_PHLO_LIMIT,
-        max: MAX_PHLO_LIMIT,
-    });
+    const phloLimitError: string | null = phloLimit.trim()
+        ? toPhloLimitError(phloLimit, maxPhloLimit)
+        : null;
 
     const deployPayloadError: string | null = useMemo(() => {
         const { isValid, error } = validateDeployPayload({
             term,
             phloLimit: phloLimit.trim() ? Number(phloLimit) : undefined,
-            phloPrice: DEFAULT_PHLO_PRICE,
-            shardId: FIXED_SHARD_ID,
         });
 
         return isValid ? null : (error ?? null);
@@ -250,9 +262,9 @@ const DeployUtilsPage = (): ReactElement => {
                             walletId: selectedEntry.walletId,
                             accountId: selectedEntry.account.getId(),
                             term,
-                            phloLimit: Number(phloLimit),
-                            phloPrice: DEFAULT_PHLO_PRICE,
-                            shardId: FIXED_SHARD_ID,
+                            phloLimit: phloLimit.trim()
+                                ? Number(phloLimit)
+                                : undefined,
                         },
                         password,
                     ),
@@ -380,19 +392,9 @@ const DeployUtilsPage = (): ReactElement => {
                 </h3>
 
                 <p className="deploy-utils-page__hint">
-                    <code>Client.signDeploy</code> returns the signed payload
-                    and never sends it, so the deploy can be submitted from
-                    somewhere else. Unlike <code>Client.deploy</code>, it also
-                    accepts a phlo price and a shard id.
-                </p>
-
-                <p className="deploy-utils-page__hint">
-                    The phlo price is pinned to {DEFAULT_PHLO_PRICE} and the
-                    shard id to <code>{FIXED_SHARD_ID}</code> here. The SDK
-                    passes both through as given, but at this stage the chain
-                    does not finalize a deploy priced differently or aimed at
-                    another shard, so such a signed payload would be rejected
-                    downstream and tell nothing about the signing itself.
+                    Copy the signed payload to submit it separately. The SDK
+                    uses the selected network's signing shard and minimum phlo
+                    price.
                 </p>
 
                 {accountEntries.length === 0 ? (
@@ -420,24 +422,12 @@ const DeployUtilsPage = (): ReactElement => {
                                 isIntegerInputAllowed(value, MAX_PHLO_LIMIT)
                             }
                             inputMode="numeric"
-                            hint={`SDK default is ${DEFAULT_PHLO_LIMIT}`}
+                            hint={
+                                maxPhloLimit === null
+                                    ? `empty uses the SDK default ${DEFAULT_PHLO_LIMIT}, capped by the node maximum`
+                                    : `empty uses the SDK default ${DEFAULT_PHLO_LIMIT} or the node maximum ${maxPhloLimit} if lower`
+                            }
                             error={phloLimitError}
-                        />
-
-                        <ConstrainedInput
-                            id="sign-phlo-price"
-                            label="Phlo price:"
-                            value={String(DEFAULT_PHLO_PRICE)}
-                            hint="fixed for now, the chain does not finalize deploys with another price"
-                            readOnly
-                        />
-
-                        <ConstrainedInput
-                            id="sign-shard-id"
-                            label="Shard id:"
-                            value={FIXED_SHARD_ID}
-                            hint="fixed for now, the SDK falls back to the same shard"
-                            readOnly
                         />
                     </div>
                 )}
@@ -501,9 +491,7 @@ const DeployUtilsPage = (): ReactElement => {
                                 type="button"
                                 className="deploy-utils-page__action deploy-utils-page__action--ghost"
                                 onClick={() =>
-                                    // Under protocol v6 the deploy ID is not the signature.
-                                    // setWatchedDeployId(signedResult.signature)
-                                    setWatchedDeployId(signedResult.deployId)
+                                    setWatchedDeployId(signedResult.signature)
                                 }
                             >
                                 Use signature as deploy id

@@ -1,5 +1,6 @@
-import { ITableRecord } from "@domains/TableService";
+import { ITableRecord, ITableService } from "@domains/TableService";
 import { BaseStorageRepository } from "@domains/BaseStorageRepository";
+import { runtimeStorageFabric } from "@fabrics/storage";
 
 const INSENSITIVE_CACHE_TABLE_KEY = "INSENSITIVE_CACHE";
 
@@ -11,14 +12,14 @@ export interface IInsensitiveCacheRecord extends ITableRecord {
 export class InsensitiveCacheStorageRepository extends BaseStorageRepository<IInsensitiveCacheRecord> {
     private static instance: InsensitiveCacheStorageRepository;
 
-    public constructor() {
-        super(INSENSITIVE_CACHE_TABLE_KEY);
+    public constructor(storage?: ITableService<ITableRecord>) {
+        super(INSENSITIVE_CACHE_TABLE_KEY, undefined, storage);
     }
 
     public static getInstance(): InsensitiveCacheStorageRepository {
         if (!InsensitiveCacheStorageRepository.instance) {
             InsensitiveCacheStorageRepository.instance =
-                new InsensitiveCacheStorageRepository();
+                new InsensitiveCacheStorageRepository(runtimeStorageFabric());
         }
 
         return InsensitiveCacheStorageRepository.instance;

@@ -1,5 +1,5 @@
-import { ITableRecord } from "@domains/TableService";
-import { IStorageFabricOptions } from "@fabrics/storage";
+import { ITableRecord, ITableService } from "@domains/TableService";
+import { IStorageFabricOptions, runtimeStorageFabric } from "@fabrics/storage";
 import { BaseStorageRepository } from "@domains/BaseStorageRepository";
 import { BASELINE_STORAGE_VERSION } from "@config/index";
 
@@ -10,6 +10,7 @@ export interface IStorageMetadataRecord extends ITableRecord {
     version: number;
     pendingVersion?: number | null;
     rollbackFailure?: string | null;
+    importInProgress?: boolean | null;
 
     createdAt: number;
     updatedAt?: number;
@@ -18,16 +19,21 @@ export interface IStorageMetadataRecord extends ITableRecord {
 export class StorageMetadataStorageRepository extends BaseStorageRepository<IStorageMetadataRecord> {
     private static instance: StorageMetadataStorageRepository;
 
-    public constructor(options?: IStorageFabricOptions) {
-        super(STORAGE_METADATA_DATA_KEY, options);
+    public constructor(
+        options?: IStorageFabricOptions,
+        storage?: ITableService<ITableRecord>,
+    ) {
+        super(STORAGE_METADATA_DATA_KEY, options, storage);
     }
 
     public static getInstance(
         options?: IStorageFabricOptions,
     ): StorageMetadataStorageRepository {
+        const storage = runtimeStorageFabric(options);
+
         if (!StorageMetadataStorageRepository.instance) {
             StorageMetadataStorageRepository.instance =
-                new StorageMetadataStorageRepository(options);
+                new StorageMetadataStorageRepository(undefined, storage);
         }
         return StorageMetadataStorageRepository.instance;
     }
@@ -50,6 +56,7 @@ export class StorageMetadataStorageRepository extends BaseStorageRepository<ISto
             version: BASELINE_STORAGE_VERSION,
             pendingVersion: null,
             rollbackFailure: null,
+            importInProgress: null,
             createdAt: Date.now(),
             ...updates,
         });
@@ -69,6 +76,31 @@ export class StorageMetadataStorageRepository extends BaseStorageRepository<ISto
 
     public async saveVersion(version: number): Promise<void> {
         await this.updateSchemaRecord({ version, pendingVersion: null });
+    }
+
+    public async restoreVersion(version: number): Promise<void> {
+        await this.updateSchemaRecord({
+            version,
+            pendingVersion: null,
+            rollbackFailure: null,
+            importInProgress: null,
+        });
+    }
+
+    public async isImportInProgress(): Promise<boolean> {
+        const record: IStorageMetadataRecord | null = await this.getRecordById(
+            STORAGE_SCHEMA_RECORD_ID,
+        );
+
+        return !!record?.importInProgress;
+    }
+
+    public async markImportInProgress(): Promise<void> {
+        await this.updateSchemaRecord({ importInProgress: true });
+    }
+
+    public async clearImportInProgress(): Promise<void> {
+        await this.updateSchemaRecord({ importInProgress: null });
     }
 
     public async getPendingVersion(): Promise<number | null> {

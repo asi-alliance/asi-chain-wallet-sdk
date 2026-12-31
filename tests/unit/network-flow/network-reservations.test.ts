@@ -339,7 +339,12 @@ test("removing a network clears its reservations", async () => {
         "scala-1",
     ]);
 
-    await restored.client.removeNetwork(customNetworkId);
+    const customNetwork: INetworkRecord =
+        restored.client.getNetwork(customNetworkId);
+    const removed: INetworkRecord =
+        await restored.client.removeNetworkWithResult(customNetworkId);
+
+    assert.deepEqual(removed, customNetwork);
 
     const storedAfterRemoval: string[] = await readStoredIds(signer.signerId);
 

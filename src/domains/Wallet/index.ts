@@ -4,6 +4,7 @@ import Account, {
     IAccountRecord,
     TCreateAccountPayload,
     TEditableAccountOptions,
+    TImportAccountPayload,
 } from "@domains/Account";
 import {
     createImportedSigner,
@@ -19,22 +20,40 @@ import SecretsProvider, {
 import KeysManager from "@services/KeysManager";
 import Bip44Path from "@domains/Bip44Path";
 import AccountManager, { ICreatedAccountData } from "@services/AccountManager";
-import ConcurrentOperationGuardService, {
-    OperationScopeMode,
-} from "@services/ConcurrentOperationGuard";
-import { EnsureAccountIsIdle, OnlyHDWallet } from "@utils/decorators";
-import { ITransferDetails, TDeployDetails } from "@services/TransactionService";
+import AccountOperationsGuardService from "@services/AccountOperationsGuard";
+import WalletOperationGuardService from "@services/WalletOperationGuard";
+import {
+    EnsureAccountIsIdle,
+    EnsureAccountVisibilityIsIdle,
+    EnsureWalletDerivationIsIdle,
+    EnsureWalletMutationAllowed,
+    OnlyHDWallet,
+} from "@utils/decorators";
+import {
+    ITransferDetails,
+    TBeforeDeploySigning,
+    TDeployDetails,
+} from "@services/TransactionService";
 import { SignedResult } from "@services/Signer";
 import ApiServiceRegistry from "@domains/ApiServiceRegistry";
 import ApiClientManager from "@domains/ApiClientManager";
 import CryptoService, { EncryptedData } from "@services/Crypto";
 import KeyFingerprintService from "@services/KeyFingerprint";
+import KeyDerivationService from "@services/KeyDerivation";
 import {
-    AccountBusyError,
+    AccountHideRejectedError,
+    AccountHideRejectionReason,
+    HDWalletOnlyOperationError,
+    InvalidKeyfileError,
     LastAccountRemovalError,
     UnknownAccountError,
 } from "@domains/CustomError";
 import ImportKeyfileService from "@services/ImportKeyfileService";
+import AccountsService from "@services/Accounts";
+import {
+    isPrivateKeySecretData,
+    isValidNextDerivationIndex,
+} from "@utils/guards";
 
 type AddressBrand = { readonly __brand: unique symbol };
 export type Address = `1111${string & AddressBrand}`;
@@ -44,6 +63,8 @@ export interface IWalletOptions {
     type: WalletTypes;
     signer: Signer;
     accounts: Map<string, Account>;
+    rootIndex?: number;
+    nextDerivationIndex?: number;
 }
 
 export type TCreateHDPathWalletOptions =
@@ -67,7 +88,14 @@ export interface IRestoreWalletPayload {
 export interface IImportKeyfileWalletPayload {
     walletType: WalletTypes;
     encryptedSecret: EncryptedData;
-    accounts: TCreateAccountPayload[];
+    accounts: TImportAccountPayload[];
+    nextDerivationIndex?: number;
+}
+
+export interface IAccountDerivationPersistence {
+    nextDerivationIndex: number;
+    reserveNextDerivationIndex: (nextDerivationIndex: number) => Promise<void>;
+    saveAccount: (created: ICreatedAccountData) => Promise<void>;
 }
 
 export default class Wallet {
@@ -75,14 +103,53 @@ export default class Wallet {
     private readonly type: WalletTypes;
     private readonly signer: Signer;
     private readonly accountManager: AccountManager;
-    private readonly accountOperationsGuard: ConcurrentOperationGuardService<string> =
-        new ConcurrentOperationGuardService();
+    private readonly rootIndex: number | null;
+    private nextDerivationIndex: number | null;
+    private readonly accountOperationsGuard: AccountOperationsGuardService =
+        AccountOperationsGuardService.getInstance();
+    private readonly walletOperationsGuard: WalletOperationGuardService =
+        WalletOperationGuardService.getInstance();
 
-    private constructor({ id, type, signer, accounts }: IWalletOptions) {
+    private resolveNextDerivationIndex(
+        accounts: Account[],
+        nextDerivationIndex?: number,
+    ): number | null {
+        if (this.rootIndex === null) {
+            return null;
+        }
+
+        return KeyDerivationService.getNextDerivationIndex(
+            accounts.map((account: Account) => account.getIndex()),
+            this.rootIndex,
+            nextDerivationIndex,
+        );
+    }
+
+    private constructor({
+        id,
+        type,
+        signer,
+        accounts,
+        rootIndex,
+        nextDerivationIndex,
+    }: IWalletOptions) {
         this.id = id ?? generateRandomId();
         this.type = type;
         this.signer = signer;
         this.accountManager = new AccountManager(accounts);
+        this.rootIndex = rootIndex ?? null;
+        this.nextDerivationIndex = this.resolveNextDerivationIndex(
+            this.accountManager.getAllAccounts(),
+            nextDerivationIndex,
+        );
+    }
+
+    private static getRootIndex(secret: TDecryptedSecret): number | undefined {
+        if (isPrivateKeySecretData(secret)) {
+            return undefined;
+        }
+
+        return secret.rootHDPath.getIndex();
     }
 
     public getId(): string {
@@ -126,6 +193,10 @@ export default class Wallet {
         return this.accountManager.getAccountsMap();
     }
 
+    public getHiddenAccounts(): Account[] {
+        return this.accountManager.getHiddenAccounts();
+    }
+
     public getAccount(id: string): Account {
         const account: Account | null = this.accountManager.getAccount(id);
 
@@ -142,83 +213,217 @@ export default class Wallet {
     ): Promise<TResult> {
         const account: Account = this.getAccount(accountId);
 
-        return this.accountOperationsGuard.run(
-            new Map(),
-            () => new AccountBusyError(this.id, accountId),
+        return this.accountOperationsGuard.runAccountOperation(
+            this.id,
+            accountId,
             () => operation(account),
-            {
-                key: accountId,
-                mode: OperationScopeMode.SHARED,
-                owner: accountId,
-            },
         );
     }
 
-    private getDerivationIndex(initialHDPath: Bip44Path): number | null {
-        const initialAccountIndex = initialHDPath.getIndex();
+    public getRootAccountIndex(): number | null {
+        return this.rootIndex;
+    }
 
-        const indexes = this.getAccounts()
-            .map((account: Account) => account.getIndex())
-            .filter((index: number | null): index is number => index !== null);
+    public getNextDerivationIndex(): number | null {
+        return this.nextDerivationIndex;
+    }
 
-        if (!indexes.length) {
-            return initialAccountIndex;
+    @OnlyHDWallet
+    @EnsureWalletMutationAllowed
+    @EnsureWalletDerivationIsIdle
+    public advanceNextDerivationIndex(index: number): void {
+        if (!isValidNextDerivationIndex(index)) {
+            throw new Error("Invalid next derivation index");
         }
 
-        let expectedIndex = initialAccountIndex + 1;
-
-        for (const index of indexes) {
-            if (index === expectedIndex) {
-                expectedIndex++;
-
-                continue;
-            }
-
-            if (index > expectedIndex) {
-                return expectedIndex;
-            }
-        }
-
-        return expectedIndex;
+        this.nextDerivationIndex = Math.max(
+            this.nextDerivationIndex ?? 0,
+            index,
+        );
     }
 
     @OnlyHDWallet
     public async deriveAccount(
         payload: Omit<TCreateAccountPayload, "index">,
         passwordProvider: SecretsProvider,
+        persistence?: IAccountDerivationPersistence,
     ): Promise<ICreatedAccountData> {
-        const secretData = (await CryptoService.decryptSignerData(
-            this.signer.getEncryptedSecret(),
-            passwordProvider,
-        )) as IHDSecret;
-        const secretProvider = new SecretsProvider(() => secretData);
+        return this.walletOperationsGuard.runWalletDerivation(
+            this.signer.getId(),
+            async () => {
+                const secretData = (await CryptoService.decryptSignerData(
+                    this.signer.getEncryptedSecret(),
+                    passwordProvider,
+                )) as IHDSecret;
+                const secretProvider = new SecretsProvider(() => secretData);
 
-        const derivationIndex: number | null = this.getDerivationIndex(
-            secretData.rootHDPath,
-        );
+                const derivationIndex: number = Math.max(
+                    this.nextDerivationIndex ?? secretData.rootHDPath.getIndex(),
+                    persistence?.nextDerivationIndex ?? 0,
+                );
+                const nextDerivationIndex: number = derivationIndex + 1;
 
-        return this.accountManager.create(
-            { ...payload, index: derivationIndex ?? undefined },
-            secretProvider,
+                return this.accountManager.create(
+                    { ...payload, index: derivationIndex },
+                    secretProvider,
+                    async (created: ICreatedAccountData) => {
+                        if (persistence) {
+                            await persistence.reserveNextDerivationIndex(
+                                nextDerivationIndex,
+                            );
+                        }
+
+                        this.nextDerivationIndex = nextDerivationIndex;
+
+                        if (persistence) {
+                            await persistence.saveAccount(created);
+                        }
+                    },
+                );
+            },
         );
     }
 
+    @EnsureWalletDerivationIsIdle
+    public ensureCanAddAccounts(accounts: Account[]): void {
+        this.accountManager.ensureCanAddAccounts(accounts);
+    }
+
+    @EnsureWalletMutationAllowed
+    @EnsureWalletDerivationIsIdle
     public addAccounts(accounts: Account[]): void {
+        const nextDerivationIndex: number | null =
+            this.resolveNextDerivationIndex(
+                accounts,
+                this.nextDerivationIndex ?? undefined,
+            );
+
         this.accountManager.addAccounts(accounts);
+        this.nextDerivationIndex = nextDerivationIndex;
     }
 
-    @OnlyHDWallet
-    @EnsureAccountIsIdle
-    public removeAccount(id: string): Account {
+    private getAccountToRemove(id: string): Account {
+        const account: Account = this.getAccount(id);
+
         if (this.getAccounts().length === 1) {
             throw new LastAccountRemovalError(this.id, id);
         }
 
-        return this.accountManager.remove(id);
+        return account;
     }
 
+    /** @deprecated Use {@link Wallet.hideAccount} instead. */
+    @OnlyHDWallet
+    @EnsureAccountIsIdle
+    @EnsureAccountVisibilityIsIdle
+    @EnsureWalletMutationAllowed
+    public removeAccount(id: string): Account {
+        const account: Account = this.getAccountToRemove(id);
+
+        return this.accountManager.remove(account.getId());
+    }
+
+    // TODO(next-major): Remove together with Wallet.removeAccount.
+    /** @deprecated Use {@link Wallet.hideAccount} instead. */
+    public async removeAccountWithPersistence(
+        id: string,
+        persist: () => Promise<void>,
+    ): Promise<Account> {
+        if (this.type !== WalletTypes.HD) {
+            throw new HDWalletOnlyOperationError("removeAccount");
+        }
+
+        return this.walletOperationsGuard.runWalletMutation(
+            this.signer.getId(),
+            () =>
+                this.accountOperationsGuard.runAccountVisibilityOperation(
+                    this.id,
+                    id,
+                    async () => {
+                        const account: Account = this.getAccountToRemove(id);
+
+                        await persist();
+
+                        return this.accountManager.remove(account.getId());
+                    },
+                ),
+        );
+    }
+
+    private getAccountToHide(id: string): Account {
+        const account: Account = this.getAccount(id);
+
+        if (account.getIndex() === this.rootIndex) {
+            throw new AccountHideRejectedError(
+                this.id,
+                id,
+                AccountHideRejectionReason.ROOT_ACCOUNT,
+            );
+        }
+
+        if (this.getAccounts().length === 1) {
+            throw new AccountHideRejectedError(
+                this.id,
+                id,
+                AccountHideRejectionReason.LAST_VISIBLE_ACCOUNT,
+            );
+        }
+
+        return account;
+    }
+
+    private getAccountToUnhide(id: string): Account {
+        const account: Account | null = this.accountManager.getHiddenAccount(id);
+
+        if (!account) {
+            throw new UnknownAccountError(this.id, id);
+        }
+
+        return account;
+    }
+
+    @OnlyHDWallet
+    @EnsureAccountIsIdle
+    @EnsureAccountVisibilityIsIdle
+    @EnsureWalletMutationAllowed
+    public hideAccount(id: string): Account {
+        const account: Account = this.getAccountToHide(id);
+
+        account.setHidden(true);
+
+        return account;
+    }
+
+    @OnlyHDWallet
+    @EnsureAccountVisibilityIsIdle
+    @EnsureWalletMutationAllowed
+    public unhideAccount(id: string): Account {
+        const account: Account = this.getAccountToUnhide(id);
+
+        account.setHidden(false);
+
+        return account;
+    }
+
+    public getAccountForVisibilityChange(id: string, hidden: boolean): Account {
+        if (this.type !== WalletTypes.HD) {
+            throw new HDWalletOnlyOperationError(
+                hidden ? "hideAccount" : "unhideAccount",
+            );
+        }
+
+        return hidden ? this.getAccountToHide(id) : this.getAccountToUnhide(id);
+    }
+
+    @EnsureWalletMutationAllowed
     public updateAccount(id: string, payload: TEditableAccountOptions): void {
-        this.accountManager.update(id, payload);
+        const account: Account | null = this.accountManager.get(id);
+
+        if (!account) {
+            throw new UnknownAccountError(this.id, id);
+        }
+
+        account.update(payload);
     }
 
     public static async createPk(
@@ -254,6 +459,8 @@ export default class Wallet {
         const rootHDPath = await KeysManager.getInitialHDPathFromOptions(
             options.pathOptions,
         );
+
+        const rootIndex: number = rootHDPath.getIndex();
 
         const secretProviderFromSigner: SecretsProvider = new SecretsProvider(
             () => {
@@ -297,11 +504,17 @@ export default class Wallet {
             type: WalletTypes.HD,
             signer,
             accounts,
+            rootIndex,
         });
     }
 
     public static async importKeyfile(
-        { walletType, encryptedSecret, accounts }: IImportKeyfileWalletPayload,
+        {
+            walletType,
+            encryptedSecret,
+            accounts,
+            nextDerivationIndex,
+        }: IImportKeyfileWalletPayload,
         passwordProvider: SecretsProvider,
     ): Promise<Wallet> {
         const secret: TDecryptedSecret =
@@ -310,6 +523,10 @@ export default class Wallet {
                 encryptedSecret,
                 passwordProvider,
             );
+
+        if (accounts.length && accounts.every((account) => account.hidden)) {
+            throw new InvalidKeyfileError("Wallet must have a visible account");
+        }
 
         const signer: Signer = await createImportedSigner({
             secret,
@@ -320,21 +537,24 @@ export default class Wallet {
             () => secret,
         );
 
-        const accountsMap: Map<string, Account> = new Map();
+        const rootIndex: number | undefined = Wallet.getRootIndex(secret);
 
-        for (const accountOptions of accounts) {
-            const account: Account = await Account.create(
-                accountOptions,
-                secretProvider,
-            );
+        const importedAccounts: Account[] =
+            await AccountsService.createAccounts(accounts, secretProvider);
 
-            accountsMap.set(account.getId(), account);
-        }
+        const accountsMap: Map<string, Account> = new Map(
+            importedAccounts.map((account: Account) => [
+                account.getId(),
+                account,
+            ]),
+        );
 
         return new Wallet({
             type: walletType,
             signer,
             accounts: accountsMap,
+            rootIndex,
+            nextDerivationIndex,
         });
     }
 
@@ -359,25 +579,46 @@ export default class Wallet {
 
         const secretProvider = new SecretsProvider(() => secretData);
 
+        const rootIndex: number | undefined = Wallet.getRootIndex(secretData);
+        const walletId = generateRandomId();
+
         const accountsMap: Map<string, Account> = new Map();
 
         for (const record of accountRecords) {
-            const account = await Account.create(
-                {
-                    id: record.id,
-                    name: record.name,
-                    index: record.index ?? undefined,
-                },
+            if (record.hidden && record.index === rootIndex) {
+                throw new AccountHideRejectedError(
+                    walletId,
+                    record.id,
+                    AccountHideRejectionReason.ROOT_ACCOUNT,
+                );
+            }
+
+            const account: Account = await Account.restore(
+                record,
                 secretProvider,
             );
 
             accountsMap.set(account.getId(), account);
         }
 
+        let nextDerivationIndex: number | undefined =
+            signerRecord.nextDerivationIndex;
+
+        if (
+            nextDerivationIndex === undefined &&
+            rootIndex !== undefined &&
+            accountsMap.size > 0
+        ) {
+            nextDerivationIndex = rootIndex + 1;
+        }
+
         return new Wallet({
+            id: walletId,
             type: signerRecord.type,
             signer,
             accounts: accountsMap,
+            rootIndex,
+            nextDerivationIndex,
         });
     }
 
@@ -421,16 +662,20 @@ export default class Wallet {
         accountId: string,
         payload: TDeployDetails,
         passwordProvider?: SecretsProvider,
+        beforeSigning?: TBeforeDeploySigning,
     ): Promise<SignedResult> {
         return this.runAccountOperation(accountId, (account: Account) =>
             ApiClientManager.getInstance().runNetworkOperation(() =>
-                ApiServiceRegistry.getInstance().transactions.signDeploy({
-                    walletType: this.type,
-                    account,
-                    signer: this.signer,
-                    ...payload,
-                    passwordProvider,
-                }),
+                ApiServiceRegistry.getInstance().transactions.signDeploy(
+                    {
+                        walletType: this.type,
+                        account,
+                        signer: this.signer,
+                        ...payload,
+                        passwordProvider,
+                    },
+                    beforeSigning,
+                ),
             ),
         );
     }
@@ -439,16 +684,20 @@ export default class Wallet {
         accountId: string,
         payload: ITransferDetails,
         passwordProvider?: SecretsProvider,
+        beforeSigning?: TBeforeDeploySigning,
     ): Promise<SignedResult> {
         return this.runAccountOperation(accountId, (account: Account) =>
             ApiClientManager.getInstance().runNetworkOperation(() =>
-                ApiServiceRegistry.getInstance().transactions.signTransfer({
-                    walletType: this.type,
-                    account,
-                    signer: this.signer,
-                    details: payload,
-                    passwordProvider,
-                }),
+                ApiServiceRegistry.getInstance().transactions.signTransfer(
+                    {
+                        walletType: this.type,
+                        account,
+                        signer: this.signer,
+                        details: payload,
+                        passwordProvider,
+                    },
+                    beforeSigning,
+                ),
             ),
         );
     }

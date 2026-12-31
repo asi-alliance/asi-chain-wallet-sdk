@@ -1,3 +1,4 @@
+import ReadRateLimiter from "@services/ReadRateLimiter";
 import IndexerClient from "@domains/IndexerClient";
 import ObserverClient from "@domains/ObserverClient";
 import ValidatorClient from "@domains/ValidatorClient";
@@ -23,7 +24,13 @@ const createNodeAxiosConfig = (
         ? { headers: JSON_CONTENT_TYPE_HEADERS, timeout: DEFAULT_REQUEST_TIMEOUT }
         : { timeout: DEFAULT_REQUEST_TIMEOUT };
 
-export const createApiClients = (config: INetworkConfig): IApiClients => {
+export const createApiClients = (
+    config: INetworkConfig,
+    limiter?: ReadRateLimiter,
+): IApiClients => {
+    const readRateLimiter = config.nodeApiProfile === NodeApiProfile.RUST
+        ? limiter
+        : undefined;
     const nodeAxiosConfig: AxiosRequestConfig = createNodeAxiosConfig(
         config.nodeApiProfile,
     );
@@ -32,11 +39,13 @@ export const createApiClients = (config: INetworkConfig): IApiClients => {
         validator: new ValidatorClient({
             baseUrl: config.ValidatorURL,
             axiosConfig: nodeAxiosConfig,
+            readRateLimiter,
         }),
 
         observer: new ObserverClient({
             baseUrl: config.ReadOnlyURL,
             axiosConfig: nodeAxiosConfig,
+            readRateLimiter,
         }),
 
         indexer: new IndexerClient({

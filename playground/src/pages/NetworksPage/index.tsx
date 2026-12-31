@@ -91,8 +91,24 @@ const NetworksPage = (): ReactElement => {
                                     <dd>{config.IndexerURL || "—"}</dd>
                                 </div>
                                 <div className="network-card__config-row">
+                                    <dt>Bridge</dt>
+                                    <dd>{config.BridgeBackendURL || "—"}</dd>
+                                </div>
+                                <div className="network-card__config-row">
+                                    <dt>Explorer</dt>
+                                    <dd>{config.ExplorerURL || "—"}</dd>
+                                </div>
+                                <div className="network-card__config-row">
+                                    <dt>Faucet</dt>
+                                    <dd>{config.FaucetURL || "—"}</dd>
+                                </div>
+                                <div className="network-card__config-row">
                                     <dt>Node API</dt>
                                     <dd>{config.nodeApiProfile}</dd>
+                                </div>
+                                <div className="network-card__config-row">
+                                    <dt>Decimals</dt>
+                                    <dd>{config.nativeTokenDecimals}</dd>
                                 </div>
                             </dl>
 

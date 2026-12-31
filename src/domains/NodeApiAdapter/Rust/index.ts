@@ -1,16 +1,65 @@
-import NodeApiAdapter from "@domains/NodeApiAdapter";
+import { ReadRateLimitError } from "@services/ReadRateLimiter";
+import NodeApiAdapter, { IDeployReadOptions, ValidatorProbe } from "@domains/NodeApiAdapter";
+import { IGetBlocksParams } from "@domains/ObserverClient";
+import { MAX_UINT256 } from "@utils/constants";
+import {
+    HTTP_NOT_FOUND_STATUS,
+    getErrorResponse,
+    getResponseDataField,
+    isDeployTerminalStatus,
+    isRecord,
+} from "@utils/index";
+import { ensureValid, validateBlockNumber } from "@utils/validators";
 import { NodeApiProfile } from "@domains/NodeApiProfile";
-import { DeployStatus, IDeployInfo, IDeployStatusResult } from "@domains/Deploy";
-import { getErrorMessage } from "@utils/index";
-import { UnknownErrorReason } from "@domains/CustomError";
+import {
+    DeployData,
+    DeployStatus,
+    IDeployInfo,
+    IDeployStatusResult,
+} from "@domains/Deploy";
+import SignerService from "@services/Signer";
 
 interface ISimpleExploreDeployRequest {
     term: string;
 }
 
+export enum DeployFinalizationState {
+    FINALIZED = "Finalized",
+    FAILED = "Failed",
+    PENDING = "Pending",
+    EXPIRED = "Expired",
+}
+
+interface IRustDeployInfo extends IDeployInfo {
+    finalizationState?: DeployFinalizationState;
+}
+
+const LATEST_BLOCK_DEPTH: number = 1;
+
+const LATEST_BLOCK_PARAMS: IGetBlocksParams = {
+    depth: LATEST_BLOCK_DEPTH,
+    view: "summary",
+};
+
 export default class RustNodeApiAdapter extends NodeApiAdapter {
     public getProfile(): NodeApiProfile {
         return NodeApiProfile.RUST;
+    }
+
+    public getMaxPhloPrice(): bigint {
+        return MAX_UINT256;
+    }
+
+    public toDeployPhloPrice(phloPrice: bigint): DeployData["phloPrice"] {
+        return phloPrice.toString();
+    }
+
+    public serializeDeployData(deployData: DeployData): Uint8Array {
+        return SignerService.deployDataUint256ProtobufSerialize(deployData);
+    }
+
+    public getTransferGasReserve(maxPhloCharge: bigint): bigint {
+        return maxPhloCharge;
     }
 
     protected buildExploreDeployBody(
@@ -19,56 +68,131 @@ export default class RustNodeApiAdapter extends NodeApiAdapter {
         return { term };
     }
 
-    public isDeployFinalized(deploy: IDeployInfo): boolean {
-        return deploy.isFinalized === true;
+    protected getIncludedDeployStatus(
+        deploy: IRustDeployInfo,
+    ): IDeployStatusResult {
+        switch (deploy.finalizationState) {
+            case DeployFinalizationState.FINALIZED:
+                return { status: DeployStatus.FINALIZED };
+            case DeployFinalizationState.FAILED:
+                return { status: DeployStatus.FAILED };
+            case DeployFinalizationState.EXPIRED:
+                return { status: DeployStatus.EXPIRED };
+            default:
+                return { status: DeployStatus.INCLUDED_IN_BLOCK };
+        }
     }
 
-    public async getDeployStatus(deployHash: string): Promise<IDeployStatusResult> {
+    public isDeployFinalized(deploy: IRustDeployInfo): boolean {
+        return (
+            this.getIncludedDeployStatus(deploy).status ===
+            DeployStatus.FINALIZED
+        );
+    }
+
+    public async getValidatorDeployStatus(
+        deployHash: string,
+        signal?: AbortSignal,
+        options?: IDeployReadOptions,
+    ): Promise<ValidatorProbe | undefined> {
+        let answer: unknown;
+
         try {
-            const finalization = await this.clients.observer.getDeployFinalization(deployHash);
-            if (finalization.state === "Failed" || finalization.state === "Expired") {
-                throw new Error(`Deploy ${finalization.state}`);
-            }
-            if (finalization.state !== "Pending" && finalization.state !== "Finalized") {
-                throw new Error("Unknown deploy finalization state");
-            }
-            const execution = await this.clients.observer.getDeployExecution(deployHash);
-            if (execution.deployId !== deployHash) {
-                throw new Error("Execution receipt deploy ID mismatch");
-            }
-            if (execution.status === "notRetained") {
-                throw new Error("Deploy execution receipt is no longer retained");
-            }
-            if (execution.status === "rejected") {
-                throw new Error("Deploy rejected by the node");
-            }
-            if (execution.status === "unknown" || execution.status === "pending") {
-                return { status: DeployStatus.DEPLOYING };
-            }
-            if (execution.status === "ordered") {
-                return { status: DeployStatus.INCLUDED_IN_BLOCK };
-            }
-            if (execution.status !== "executed" || !execution.blockHash || !execution.receipt) {
-                throw new Error("Missing or unknown deploy execution receipt");
-            }
-            if (![
-                "NotRun", "Completed", "UserFailure", "Exhausted", "Conflicted", "Overdrawn", "Voided",
-            ].includes(execution.receipt.outcome)) {
-                throw new Error("Unknown deploy execution outcome");
-            }
-            if (finalization.state !== "Finalized" ||
-                execution.blockHash !== finalization.latest_block_hash) {
-                return { status: DeployStatus.INCLUDED_IN_BLOCK };
-            }
-            if (execution.receipt.outcome !== "Completed") {
-                throw new Error(`Deploy execution failed: ${execution.receipt.outcome}`);
-            }
-            return { status: DeployStatus.FINALIZED };
+            answer = await this.clients.validator.getDeployFinalizationStatus(
+                deployHash,
+                signal,
+                options,
+            );
         } catch (error) {
-            return {
-                status: DeployStatus.CHECK_ERROR,
-                errorMessage: getErrorMessage(error, UnknownErrorReason.NODE_API),
-            };
+            if (options?.propagateRateLimit && error instanceof ReadRateLimitError) {
+                throw error;
+            }
+
+            return undefined;
         }
+
+        if (!isRecord(answer)) {
+            return undefined;
+        }
+
+        switch (answer.state) {
+            case DeployStatus.REJECTED:
+            case DeployStatus.EXPIRED:
+                return {
+                    verdict:
+                        typeof answer.detail === "string" && answer.detail
+                            ? { status: answer.state, detail: answer.detail }
+                            : { status: answer.state },
+                };
+            case DeployFinalizationState.PENDING:
+            case DeployFinalizationState.FINALIZED:
+            case DeployFinalizationState.FAILED:
+                return { state: answer.state };
+            default:
+                return undefined;
+        }
+    }
+
+    public getObserverDeployStatus(
+        deployHash: string,
+        signal?: AbortSignal,
+        options?: IDeployReadOptions,
+    ): Promise<IDeployStatusResult & { blockHash?: string }> {
+        return this.readDeployStatus(deployHash, signal, options);
+    }
+
+    protected getDeployStatusErrorResult(error: unknown): IDeployStatusResult {
+        const response = getErrorResponse(error);
+
+        if (
+            response?.status === HTTP_NOT_FOUND_STATUS &&
+            getResponseDataField(response, "error") === "deploy_not_found"
+        ) {
+            return { status: DeployStatus.DEPLOYING };
+        }
+
+        return super.getDeployStatusErrorResult(error);
+    }
+
+    public getDeployStatus(deployHash: string): Promise<IDeployStatusResult> {
+        const validator = this.getValidatorDeployStatus(deployHash);
+        const observedStatus = this.getObserverDeployStatus(deployHash);
+
+        return new Promise<IDeployStatusResult>((resolve) => {
+            void observedStatus.then((status) => {
+                if (isDeployTerminalStatus(status.status)) {
+                    resolve(status);
+                }
+            });
+
+            void validator.then((probe) => {
+                if (probe?.verdict) {
+                    resolve(probe.verdict);
+                }
+            });
+
+            void Promise.all([validator, observedStatus]).then(
+                ([probe, observed]) => resolve(probe?.verdict ?? observed),
+            );
+        });
+    }
+
+    public async getLatestBlockNumber(): Promise<number> {
+        // TODO(next-major): read a Rust block DTO checked by its guard once
+        // ObserverClient.getBlocks types the response for both profiles.
+        const [latestBlock]: unknown[] = await this.clients.observer.getBlocks(
+            LATEST_BLOCK_PARAMS,
+        );
+
+        const blockNumber: unknown =
+            isRecord(latestBlock) && isRecord(latestBlock.blockInfo)
+                ? latestBlock.blockInfo.blockNumber
+                : undefined;
+
+        ensureValid(validateBlockNumber(blockNumber), {
+            context: "RustNodeApiAdapter.getLatestBlockNumber",
+        });
+
+        return Number(blockNumber);
     }
 }

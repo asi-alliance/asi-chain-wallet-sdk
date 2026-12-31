@@ -1,12 +1,22 @@
+import { watchRustDeploy } from "@services/DeployMonitorRegistry";
+import DeployStatusPoller, {
+    IDeployWatchCallbacks,
+    IDeployWatchHandle,
+    IDeployWatchOptions,
+} from "@services/DeployStatusPoller";
+import RustNodeApiAdapter from "@domains/NodeApiAdapter/Rust";
+import ReadRateLimiter, { ReadRateLimitKey } from "@services/ReadRateLimiter";
 import IndexerClient from "@domains/IndexerClient";
 import ObserverClient from "@domains/ObserverClient";
 import ValidatorClient from "@domains/ValidatorClient";
 import NetworkConfigProvider from "@domains/NetworkConfigProvider";
 import NetworkBusyRegistry from "@domains/NetworkBusyRegistry";
+import NetworkSession from "@domains/NetworkSession";
 import {
     INetworkConfig,
     INetworkContext,
     INetworkRecord,
+    INetworkRecordInput,
     INetworksState,
     INetworkUpdate,
     IPersistedNetworkRecord,
@@ -46,7 +56,29 @@ export default class ApiClientManager {
     private observerClient: ObserverClient | null = null;
     private indexerClient: IndexerClient | null = null;
 
+    private networkSession: NetworkSession | null = null;
+
     private currentNetworkId: NetworkId | null = null;
+
+    private rateLimiter = new ReadRateLimiter();
+
+    public watchDeploy(
+        context: INetworkContext,
+        deployId: string,
+        callbacks?: IDeployWatchCallbacks,
+        options?: IDeployWatchOptions,
+        reservationExpiresAtMs?: number,
+    ): IDeployWatchHandle {
+        if (context.api instanceof RustNodeApiAdapter) {
+            return watchRustDeploy(context, deployId, callbacks, options, { reservationExpiresAtMs });
+        }
+
+        return new DeployStatusPoller(context).watch(deployId, callbacks, options);
+    }
+
+    public get readRateLimiter(): ReadRateLimiter {
+        return this.rateLimiter;
+    }
 
     private isInitialized: boolean = false;
 
@@ -67,6 +99,7 @@ export default class ApiClientManager {
         networksConfig: TNetworksConfig,
         customNetworks: IPersistedNetworkRecord[] = [],
         networkName?: NetworkName,
+        readRateLimitKey?: ReadRateLimitKey,
     ): void {
         if (this.isInitialized) {
             return;
@@ -81,6 +114,7 @@ export default class ApiClientManager {
                 ? records.find((record) => record.name === networkName)
                 : records[0]) ?? records[0];
 
+        this.rateLimiter = this.rateLimiter.forNextClient(readRateLimitKey);
         this.switchNetwork(defaultRecord.id);
 
         this.isInitialized = true;
@@ -92,11 +126,20 @@ export default class ApiClientManager {
         const { config } = this.networkConfigProvider.get(networkId);
 
         const { validator, observer, indexer }: IApiClients =
-            createApiClients(config);
+            createApiClients(config, this.readRateLimiter);
 
         this.validatorClient = validator;
         this.observerClient = observer;
         this.indexerClient = indexer;
+
+        this.networkSession = new NetworkSession(
+            createNodeApiAdapter(config.nodeApiProfile, {
+                validator,
+                observer,
+                indexer,
+            }, config.rustCanary),
+            config.shardId,
+        );
 
         this.currentNetworkId = networkId;
     }
@@ -114,6 +157,11 @@ export default class ApiClientManager {
     @EnsureApiClientManagerInitialized
     public getIndexerClient(): IndexerClient {
         return this.indexerClient!;
+    }
+
+    @EnsureApiClientManagerInitialized
+    public getNetworkSession(): NetworkSession {
+        return this.networkSession!;
     }
 
     @EnsureApiClientManagerInitialized
@@ -184,14 +232,14 @@ export default class ApiClientManager {
         const { id, name, config }: INetworkRecord =
             this.networkConfigProvider.get(networkId ?? this.currentNetworkId!);
 
-        const clients: IApiClients = createApiClients(config);
+        const clients: IApiClients = createApiClients(config, this.readRateLimiter);
 
         return {
             networkId: id,
             name,
             config,
             clients,
-            api: createNodeApiAdapter(config.nodeApiProfile, clients),
+            api: createNodeApiAdapter(config.nodeApiProfile, clients, config.rustCanary),
         };
     }
 
@@ -206,7 +254,7 @@ export default class ApiClientManager {
     }
 
     @EnsureApiClientManagerInitialized
-    public applyNetwork(record: INetworkRecord): void {
+    public applyNetwork(record: INetworkRecordInput): void {
         this.networkConfigProvider.set(record);
 
         if (this.currentNetworkId === record.id) {
@@ -232,10 +280,16 @@ export default class ApiClientManager {
         }
     }
 
+    // TODO(next-major): Remove this wrapper and rename removeNetworkWithResult to removeNetwork.
+    /** @deprecated Use {@link ApiClientManager.removeNetworkWithResult} instead. */
+    public removeNetwork(id: NetworkId): void {
+        this.removeNetworkWithResult(id);
+    }
+
     @EnsureApiClientManagerInitialized
     @EnsureTargetNetworkNotBusy
-    public removeNetwork(id: NetworkId): void {
-        this.networkConfigProvider.remove(id);
+    public removeNetworkWithResult(id: NetworkId): INetworkRecord {
+        const removed: INetworkRecord = this.networkConfigProvider.remove(id);
 
         if (this.currentNetworkId === id) {
             const firstNetworkId: NetworkId =
@@ -243,6 +297,8 @@ export default class ApiClientManager {
 
             this.switchNetwork(firstNetworkId);
         }
+
+        return removed;
     }
 
     public isReady(): boolean {
@@ -253,6 +309,8 @@ export default class ApiClientManager {
         this.validatorClient = null;
         this.observerClient = null;
         this.indexerClient = null;
+
+        this.networkSession = null;
 
         this.currentNetworkId = null;
 

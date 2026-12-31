@@ -17,6 +17,10 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+.app-content {
+  display: contents;
+}
+
 .app-navigation {
   display: flex;
   flex-wrap: wrap;

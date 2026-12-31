@@ -1,6 +1,6 @@
 import type { Address } from "@domains/Wallet";
 import type { IErrorContext } from "@domains/CustomError";
-import type { ITransactionReservation } from "@domains/Transaction";
+import type { ITransactionReservationInput } from "@domains/Transaction";
 import type { TCreateTransactionReservationPayload } from "@fabrics/transactionReservation";
 import type { TDeployDetails } from "@services/TransactionService";
 import type { IWalletKeyfile } from "@services/ExportKeyfileService";
@@ -11,21 +11,29 @@ import {
     KeyfileTypes,
     MAX_KEYFILE_ACCOUNT_NAME_LENGTH,
     MAX_KEYFILE_ACCOUNTS,
+    MAX_NATIVE_TOKEN_DECIMALS,
 } from "@config/index";
 import Bip44Path from "@domains/Bip44Path";
 import { NODE_API_PROFILES } from "@domains/NodeApiProfile";
 import { WalletTypes } from "@domains/Signer";
 import blakejs from "blakejs";
 import {
+    isBlockNumber,
     isEncryptedData,
     isKeyfileWalletAccount,
+    isNativeTokenDecimals,
     isNodeApiProfile,
+    isNonEmptyString,
+    isRecord,
+    isUint256,
+    isValidNextDerivationIndex,
 } from "@utils/guards";
-import { ASI_CHAIN_PREFIX } from "@utils/constants";
+import { ASI_CHAIN_PREFIX, MAX_CLASSIC_PHLO_PRICE } from "@utils/constants";
 import {
+    NETWORK_SERVICE_URL_FIELDS,
     NETWORK_URL_FIELDS,
     type INetworkConfig,
-    type INetworkRecord,
+    type INetworkRecordInput,
     type NetworkName,
 } from "@domains/Network";
 import {
@@ -36,30 +44,40 @@ import {
 } from "@utils/codec";
 import { isSameNetworkConfig } from "@utils/functions";
 import { isIntegerInRange } from "./primitives";
+import { validateUrl } from "./url";
 
 const { blake2bHex } = blakejs;
 
-const INVALID_ACCOUNT_NAME_CHARS: RegExp = /[<>:"/\\|?*]/;
-
 export const validateAccountName = (
     name: string,
-    maxLength: number = 30,
+    maxLength: number = MAX_KEYFILE_ACCOUNT_NAME_LENGTH,
 ): { isValid: boolean; error?: string } => {
-    if (!name || name.trim().length === 0) {
+    if (!isNonEmptyString(name)) {
         return { isValid: false, error: "Account name is required" };
     }
 
-    if (name.length > maxLength) {
+    const limit: number =
+        maxLength < MAX_KEYFILE_ACCOUNT_NAME_LENGTH
+            ? maxLength
+            : MAX_KEYFILE_ACCOUNT_NAME_LENGTH;
+
+    if (name.length > limit) {
         return {
             isValid: false,
-            error: `Account name must be ${maxLength} characters or less`,
+            error: `Account name must be ${limit} characters or less`,
         };
     }
 
-    if (INVALID_ACCOUNT_NAME_CHARS.test(name)) {
+    return { isValid: true };
+};
+
+export const validateWalletAccountCount = (
+    count: number,
+): { isValid: boolean; error?: string } => {
+    if (!isIntegerInRange(count, 0, MAX_KEYFILE_ACCOUNTS)) {
         return {
             isValid: false,
-            error: "Account name contains invalid characters",
+            error: `Wallet must contain ${MAX_KEYFILE_ACCOUNTS} accounts or less`,
         };
     }
 
@@ -158,39 +176,6 @@ export const isAddress = (address: string): address is Address => {
     return validateAddress(address).isValid;
 };
 
-const ALLOWED_URL_PROTOCOLS: readonly string[] = ["http:", "https:"];
-
-export const validateUrl = (
-    url: string,
-): { isValid: boolean; error?: string } => {
-    const trimmed: string = url?.trim() ?? "";
-
-    if (trimmed.length === 0) {
-        return { isValid: false, error: "URL is required" };
-    }
-
-    let parsed: URL;
-
-    try {
-        parsed = new URL(trimmed);
-    } catch {
-        return { isValid: false, error: "URL is not valid" };
-    }
-
-    if (!ALLOWED_URL_PROTOCOLS.includes(parsed.protocol)) {
-        return {
-            isValid: false,
-            error: "URL must use http or https protocol",
-        };
-    }
-
-    if (parsed.hostname.length === 0) {
-        return { isValid: false, error: "URL must contain a host" };
-    }
-
-    return { isValid: true };
-};
-
 export const isValidUrl = (url: string): boolean => validateUrl(url).isValid;
 
 export const validateNodeApiProfile = (
@@ -210,12 +195,69 @@ export const validateNodeApiProfile = (
     return { isValid: true };
 };
 
+export const validateNativeTokenDecimals = (
+    decimals: unknown,
+): { isValid: boolean; error?: string } => {
+    if (decimals === undefined) {
+        return { isValid: true };
+    }
+
+    if (!isNativeTokenDecimals(decimals)) {
+        return {
+            isValid: false,
+            error: `Native token decimals must be an integer from 0 to ${MAX_NATIVE_TOKEN_DECIMALS}`,
+        };
+    }
+
+    return { isValid: true };
+};
+
+export const validateNetworkShardId = (
+    shardId: unknown,
+): { isValid: boolean; error?: string } => {
+    if (
+        shardId !== undefined &&
+        (typeof shardId !== "string" || !shardId.trim())
+    ) {
+        return {
+            isValid: false,
+            error: "Network shard id must be a non-empty string",
+        };
+    }
+
+    return { isValid: true };
+};
+
+export const validateBlockNumber = (
+    blockNumber: unknown,
+): { isValid: boolean; error?: string } => {
+    if (!isBlockNumber(blockNumber)) {
+        return {
+            isValid: false,
+            error: "Block number must be a non-negative safe integer",
+        };
+    }
+
+    return { isValid: true };
+};
+
 export const validateNetworkConfigUrls = (
     config: Partial<INetworkConfig>,
-    { allowEmpty }: { allowEmpty: boolean },
+    {
+        allowEmpty,
+        rejectUndefinedRequiredUrls = false,
+    }: { allowEmpty: boolean; rejectUndefinedRequiredUrls?: boolean },
 ): { isValid: boolean; error?: string } => {
     for (const field of NETWORK_URL_FIELDS) {
         const url: string | undefined = config[field];
+
+        if (
+            url === undefined &&
+            rejectUndefinedRequiredUrls &&
+            Object.prototype.hasOwnProperty.call(config, field)
+        ) {
+            return { isValid: false, error: `Invalid ${field}: URL is required` };
+        }
 
         if (url === undefined) {
             continue;
@@ -232,16 +274,40 @@ export const validateNetworkConfigUrls = (
         }
     }
 
+    for (const field of NETWORK_SERVICE_URL_FIELDS) {
+        const url: string | undefined = config[field];
+
+        if (url === undefined) {
+            continue;
+        }
+
+        const { isValid, error } = validateUrl(url);
+
+        if (!isValid) {
+            return { isValid: false, error: `Invalid ${field}: ${error}` };
+        }
+    }
+
+    return { isValid: true };
+};
+
+export const validateNetworkName = (
+    name: NetworkName,
+): { isValid: boolean; error?: string } => {
+    if (!isNonEmptyString(name)) {
+        return { isValid: false, error: "Network name is required" };
+    }
+
     return { isValid: true };
 };
 
 export const validateNetworkUniqueness = (
     name: NetworkName,
     config: INetworkConfig,
-    otherRecords: INetworkRecord[],
+    otherRecords: INetworkRecordInput[],
 ): { isValid: boolean; error?: string } => {
     if (
-        otherRecords.some((record: INetworkRecord) =>
+        otherRecords.some((record: INetworkRecordInput) =>
             isSameNetworkConfig(record.config, config),
         )
     ) {
@@ -251,7 +317,9 @@ export const validateNetworkUniqueness = (
         };
     }
 
-    if (otherRecords.some((record: INetworkRecord) => record.name === name)) {
+    if (
+        otherRecords.some((record: INetworkRecordInput) => record.name === name)
+    ) {
         return {
             isValid: false,
             error: "Network with the same name already exists",
@@ -283,6 +351,13 @@ export const validatePositiveAmount = (
 export const validateReservationPayload = (
     payload: TCreateTransactionReservationPayload,
 ): { isValid: boolean; error?: string } => {
+    const decimalsValidation: { isValid: boolean; error?: string } =
+        validateNativeTokenDecimals(payload.nativeTokenDecimals);
+
+    if (!decimalsValidation.isValid) {
+        return decimalsValidation;
+    }
+
     if (!payload.deployId.trim()) {
         return { isValid: false, error: "Deploy id is required" };
     }
@@ -343,7 +418,7 @@ export const validateReservationPayload = (
 };
 
 export const validateReservationUpdateTarget = (
-    currentReservation: ITransactionReservation,
+    currentReservation: ITransactionReservationInput,
     payload: TCreateTransactionReservationPayload,
 ): { isValid: boolean; error?: string } => {
     if (currentReservation.accountId !== payload.account.getId()) {
@@ -366,16 +441,20 @@ export const validateReservationUpdateTarget = (
 const MIN_PHLO_VALUE: number = 1;
 const MAX_PHLO_VALUE: number = Number.MAX_SAFE_INTEGER;
 
-export const validateDeployPayload = ({
-    term,
-    phloLimit,
-    phloPrice,
-    shardId,
-}: TDeployDetails): { isValid: boolean; error?: string } => {
-    if (!term.trim()) {
-        return { isValid: false, error: "Deploy term must not be empty" };
-    }
+export interface IPhloPriceBounds {
+    maxPhloPrice: bigint;
+    minPhloPrice?: bigint;
+    maxPhloLimit?: bigint | null;
+}
 
+export const validatePhloSettings = (
+    { phloLimit, phloPrice }: Pick<TDeployDetails, "phloLimit" | "phloPrice">,
+    {
+        maxPhloPrice,
+        minPhloPrice = BigInt(MIN_PHLO_VALUE),
+        maxPhloLimit = null,
+    }: IPhloPriceBounds,
+): { isValid: boolean; error?: string } => {
     if (
         phloLimit !== undefined &&
         !isIntegerInRange(phloLimit, MIN_PHLO_VALUE, MAX_PHLO_VALUE)
@@ -387,17 +466,56 @@ export const validateDeployPayload = ({
     }
 
     if (
-        phloPrice !== undefined &&
-        !(
-            typeof phloPrice === "number"
-                ? isIntegerInRange(phloPrice, MIN_PHLO_VALUE, MAX_PHLO_VALUE)
-                : /^[1-9][0-9]*$/.test(phloPrice) && BigInt(phloPrice) < (1n << 256n)
-        )
+        phloLimit !== undefined &&
+        maxPhloLimit !== null &&
+        BigInt(phloLimit) > maxPhloLimit
     ) {
         return {
             isValid: false,
-            error: "Phlo price must be a positive safe integer or an exact uint256 decimal string",
+            error: `Phlo limit ${phloLimit} must not be greater than the node maximum ${maxPhloLimit}`,
         };
+    }
+
+    if (phloPrice === undefined) {
+        return { isValid: true };
+    }
+
+    if (
+        !isUint256(phloPrice) ||
+        BigInt(phloPrice) < BigInt(MIN_PHLO_VALUE) ||
+        BigInt(phloPrice) > maxPhloPrice
+    ) {
+        return {
+            isValid: false,
+            error: `Phlo price must be a positive integer not greater than ${maxPhloPrice}`,
+        };
+    }
+
+    if (BigInt(phloPrice) < minPhloPrice) {
+        return {
+            isValid: false,
+            error: `Phlo price must not be less than the node minimum ${minPhloPrice}`,
+        };
+    }
+
+    return { isValid: true };
+};
+
+export const validateDeployPayload = (
+    { term, phloLimit, phloPrice, shardId }: TDeployDetails,
+    phloPriceBounds: IPhloPriceBounds = {
+        maxPhloPrice: MAX_CLASSIC_PHLO_PRICE,
+    },
+): { isValid: boolean; error?: string } => {
+    if (!term.trim()) {
+        return { isValid: false, error: "Deploy term must not be empty" };
+    }
+
+    const phloValidation: { isValid: boolean; error?: string } =
+        validatePhloSettings({ phloLimit, phloPrice }, phloPriceBounds);
+
+    if (!phloValidation.isValid) {
+        return phloValidation;
     }
 
     if (shardId !== undefined && !shardId.trim()) {
@@ -478,18 +596,20 @@ const validateKeyfileAccountIndex = (
 };
 
 const validateKeyfileAccount = (
-    { name, index }: IKeyfileWalletAccount,
+    { name, index, hidden }: IKeyfileWalletAccount,
     walletType: WalletTypes,
 ): { isValid: boolean; error?: string } => {
-    if (!name.trim().length) {
-        return { isValid: false, error: "Keyfile account name is empty" };
+    const nameValidation = validateAccountName(name);
+    if (!nameValidation.isValid) {
+        return nameValidation;
     }
 
-    if (name.length > MAX_KEYFILE_ACCOUNT_NAME_LENGTH) {
-        return {
-            isValid: false,
-            error: `Keyfile account name must be ${MAX_KEYFILE_ACCOUNT_NAME_LENGTH} characters or less`,
-        };
+    if (
+        hidden !== undefined &&
+        (typeof hidden !== "boolean" ||
+            (hidden && walletType !== WalletTypes.HD))
+    ) {
+        return { isValid: false, error: "Invalid keyfile account visibility" };
     }
 
     return validateKeyfileAccountIndex(index, walletType);
@@ -507,7 +627,7 @@ export const validateWalletKeyfileAccounts = (
         return { isValid: false, error: "Keyfile has no valid accounts" };
     }
 
-    if (source.length > MAX_KEYFILE_ACCOUNTS) {
+    if (!validateWalletAccountCount(source.length).isValid) {
         return {
             isValid: false,
             error: `Keyfile must contain ${MAX_KEYFILE_ACCOUNTS} accounts or less`,
@@ -542,4 +662,41 @@ export const validateWalletKeyfileAccounts = (
     }
 
     return { isValid: true };
+};
+
+export const validateWalletKeyfileDerivationIndex = (
+    nextDerivationIndex: unknown,
+    walletType: WalletTypes,
+): { isValid: boolean; error?: string } => {
+    if (
+        nextDerivationIndex !== undefined &&
+        (walletType !== WalletTypes.HD ||
+            !isValidNextDerivationIndex(nextDerivationIndex))
+    ) {
+        return { isValid: false, error: "Invalid next derivation index" };
+    }
+
+    return { isValid: true };
+};
+
+export const validateWalletKeyfileAccountsPayload = (
+    source: unknown,
+    walletType: WalletTypes,
+): { isValid: boolean; error?: string } => {
+    if (!isRecord(source)) {
+        return { isValid: false, error: "Keyfile has no valid accounts" };
+    }
+
+    const { accounts, nextDerivationIndex } = source;
+
+    const { isValid, error } = validateWalletKeyfileAccounts(
+        accounts,
+        walletType,
+    );
+
+    if (!isValid) {
+        return { isValid: false, error };
+    }
+
+    return validateWalletKeyfileDerivationIndex(nextDerivationIndex, walletType);
 };

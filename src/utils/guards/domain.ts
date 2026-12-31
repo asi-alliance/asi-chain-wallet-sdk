@@ -1,4 +1,5 @@
 import Bip44Path from "@domains/Bip44Path";
+import { MAX_NATIVE_TOKEN_DECIMALS } from "@config/index";
 import {
     IHDSecret,
     IPrivateKeyCredentials,
@@ -10,12 +11,36 @@ import {
     TRANSACTION_RESERVATION_KINDS,
     TSerializedTransactionReservationDetails,
 } from "@domains/Transaction";
-import type { NetworkId } from "@domains/Network";
+import {
+    NETWORK_SERVICE_URL_FIELDS,
+    NETWORK_URL_FIELDS,
+    type IPersistedNetworkRecord,
+    type NetworkId,
+} from "@domains/Network";
 import { NODE_API_PROFILES, NodeApiProfile } from "@domains/NodeApiProfile";
+import {
+    DEPLOY_ADMISSION_CODES,
+    DEPLOY_QUEUE_CAUSES,
+    DEPLOY_QUEUE_REFUSAL_CODES,
+    DEPLOY_REJECTION_CODES,
+    DEPLOY_VERDICT_STATUSES,
+    DeployAdmissionCode,
+    DeployQueueCause,
+    DeployQueueRefusalCode,
+    DeployRejectionCode,
+    DeployStatus,
+    DeployVerdictStatus,
+} from "@domains/Deploy";
 import MnemonicService from "@services/Mnemonic";
 import { toUint8Array } from "@utils/codec";
-import { isPrivateKeyValid } from "@utils/validators/primitives";
+import { CANONICAL_INTEGER_REGEX, MAX_UINT256 } from "@utils/constants";
 import {
+    isIntegerInRange,
+    isPrivateKeyValid,
+} from "@utils/validators/primitives";
+import { validateUrl } from "@utils/validators/url";
+import {
+    isNonEmptyString,
     isRecord,
     isSerializedDecimal,
     isSerializedInteger,
@@ -42,6 +67,119 @@ export const isPrivateKeySecretData = (
 export const isNodeApiProfile = (value: unknown): value is NodeApiProfile => {
     return isValueInConst(value, NODE_API_PROFILES);
 };
+
+export const isDeployAdmissionCode = (
+    value: unknown,
+): value is DeployAdmissionCode => {
+    return isValueInConst(value, DEPLOY_ADMISSION_CODES);
+};
+
+export const isDeployRejectionCode = (
+    value: unknown,
+): value is DeployRejectionCode => {
+    return isValueInConst(value, DEPLOY_REJECTION_CODES);
+};
+
+export const isDeployQueueRefusalCode = (
+    value: unknown,
+): value is DeployQueueRefusalCode => {
+    return isValueInConst(value, DEPLOY_QUEUE_REFUSAL_CODES);
+};
+
+export const isDeployQueueCause = (
+    value: unknown,
+): value is DeployQueueCause => {
+    return isValueInConst(value, DEPLOY_QUEUE_CAUSES);
+};
+
+export const isDeployVerdictStatus = (
+    value: unknown,
+): value is DeployVerdictStatus => {
+    return isValueInConst(value, DEPLOY_VERDICT_STATUSES);
+};
+
+export const isDeployTerminalStatus = (status: DeployStatus): boolean => {
+    return status === DeployStatus.FINALIZED || isDeployVerdictStatus(status);
+};
+
+export const isNativeTokenDecimals = (value: unknown): value is number => {
+    return (
+        typeof value === "number" &&
+        isIntegerInRange(value, 0, MAX_NATIVE_TOKEN_DECIMALS)
+    );
+};
+
+const isStoredNetworkUrl = (value: unknown): boolean =>
+    typeof value === "string" && validateUrl(value).isValid;
+
+export const isRustCanarySetting = (
+    value: unknown,
+    profile: NodeApiProfile,
+): value is boolean | undefined =>
+    value === undefined || value === false ||
+    (value === true && profile === NodeApiProfile.RUST);
+
+export const isPersistedNetworkRecord = (
+    value: unknown,
+): value is IPersistedNetworkRecord => {
+    // TODO(next-major): Require non-blank names after migrating legacy records.
+    if (
+        !isRecord(value) ||
+        !isNonEmptyString(value.id) ||
+        typeof value.name !== "string" ||
+        !isRecord(value.config)
+    ) {
+        return false;
+    }
+
+    const config: Record<string, unknown> = value.config;
+
+    return (
+        isNodeApiProfile(config.nodeApiProfile) &&
+        isRustCanarySetting(config.rustCanary, config.nodeApiProfile) &&
+        (config.nativeTokenDecimals === undefined ||
+            isNativeTokenDecimals(config.nativeTokenDecimals)) &&
+        (config.shardId === undefined || isNonEmptyString(config.shardId)) &&
+        NETWORK_URL_FIELDS.every((field) => isStoredNetworkUrl(config[field])) &&
+        NETWORK_SERVICE_URL_FIELDS.every((field) => {
+            const url: unknown = config[field];
+
+            return url === undefined || isStoredNetworkUrl(url);
+        })
+    );
+};
+
+export const isBlockNumber = (value: unknown): value is number | string => {
+    const blockNumber: unknown =
+        typeof value === "string" && CANONICAL_INTEGER_REGEX.test(value)
+            ? Number(value)
+            : value;
+
+    return (
+        typeof blockNumber === "number" &&
+        isIntegerInRange(blockNumber, 0, Number.MAX_SAFE_INTEGER)
+    );
+};
+
+export const isUint256 = (
+    value: unknown,
+): value is number | string | bigint => {
+    if (typeof value === "number") {
+        return isIntegerInRange(value, 0, Number.MAX_SAFE_INTEGER);
+    }
+
+    if (typeof value === "string") {
+        return (
+            CANONICAL_INTEGER_REGEX.test(value) && BigInt(value) <= MAX_UINT256
+        );
+    }
+
+    return typeof value === "bigint" && value >= 0n && value <= MAX_UINT256;
+};
+
+export const isPhloPrice = (
+    value: unknown,
+): value is number | string | bigint => isUint256(value) && BigInt(value) > 0n;
 
 const isStoredPrivateKey = (value: unknown): boolean => {
     try {
@@ -114,6 +252,13 @@ export const isSerializedReservationPrivateData = (
 
     const { accountId, pendingAmount, expirationTime, kind, details } = value;
 
+    if (
+        "nativeTokenDecimals" in value &&
+        !isNativeTokenDecimals(value.nativeTokenDecimals)
+    ) {
+        return false;
+    }
+
     return (
         typeof accountId === "string" &&
         isSerializedInteger(pendingAmount) &&
@@ -166,6 +311,13 @@ export const isKeyfileAccount = (value: unknown): value is IKeyfileAccount => {
         typeof name === "string" &&
         typeof address === "string" &&
         (index === null || typeof index === "number")
+    );
+};
+
+export const isValidNextDerivationIndex = (value: unknown): value is number => {
+    return (
+        typeof value === "number" &&
+        isIntegerInRange(value, 0, Bip44Path.MAX_COMPONENT_VALUE + 1)
     );
 };
 

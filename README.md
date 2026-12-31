@@ -37,32 +37,27 @@ _Uniting Fetch.ai, SingularityNET, and CUDOS_
 
 ASI Chain Wallet SDK is a modular TypeScript library designed to simplify wallet integration and key management for [ASI Chain](https://github.com/asi-alliance/asi-chain) applications. It is organized around a high-level [`Client`](docs/DOMAINS.md) facade that manages multi-account HD wallets, secure encrypted storage, multi-network access, and reservation-aware transfers, while keeping secret material behind a strict signing boundary.
 
-### Canary migration branch
+### Protocol 7 canary
 
-This branch targets protocol 7 on `f1r3node-rust`'s `ca-canary` branch.
-Target commit: `9593b72777031d86d6d9a182da346dc136c5c389`.
-Earlier protocol-6 live evidence uses commit `1b72244ea1f3fcd92b2a4e7aa23eb23c445e3cea`.
-Only commits merged into `ca-canary` can become release pins.
+For a compatible Protocol 7 network, set `nodeApiProfile: NodeApiProfile.RUST`
+and `rustCanary: true` together in its network config. Other Rust networks keep
+the standard vault, fee defaults and deploy status checks. The canary terms
+target [the Protocol 7 canary node](https://github.com/F1R3FLY-io/f1r3node-rust/commit/9593b72777031d86d6d9a182da346dc136c5c389).
 
-Deploy submission uses `/api/deploy`. The signature is the deploy ID.
-Signed data contains `phloPrice` as an exact decimal string; callers can supply
-a safe integer or a canonical uint256 decimal string. Reservations hold the
-transfer amount plus `phloLimit * phloPrice`, without the previous fixed fee.
-Rust-profile transfers use the native wallet and require an amount from 1 through
-`i64::MAX`. Rust-profile confirmation requires a completed execution receipt for
-the same block that the node reports as canonically finalized.
+Canary balances and transfers use `rho:rev:wallet`. The transfer amount must
+be between 1 and `i64::MAX` atomic units. The default phlo limit is
+`RUST_CANARY_PHLO_LIMIT` (765000), capped at the validator maximum. The SDK
+reserves the amount plus `phloLimit * phloPrice`. The signed price is an exact
+decimal string. The signature is the deploy ID.
 
-The legacy `OwnerOffer` exports describe the earlier protocol. They are not used
-by the canary signing and submission path. Parameterized deploy signing has not
-been added to the SDK.
-
-At the protocol-7 pin, the build, 241 unit tests, and 57 security tests pass.
-A live SDK hello deploy completed and finalized; the public watcher confirmed
-it. The public balance method returned the exact native balance. It uses the
-native wallet query and does not depend on the node's failing HTTP balance route.
-The secret-log check and production dependency audit passed with the initial
-migration implementation. Full application acceptance and live transfer/reservation
-checks remain pending. No package or commit has been published.
+For detached submission, pass the result of `client.signDeploy` to
+`SignerService.canaryDeployRequest(signed)` before posting its return value to
+`/api/deploy`. This verifies the signature, deploy ID and encoded bytes and
+omits local verification fields from the request. The watcher only confirms
+a deploy with a completed execution receipt for the same deploy ID and the
+canonically finalized block. A finalized deploy does not establish that the
+application accepted a transfer. The legacy `OwnerOffer` codec remains
+available separately. Parameterized deploys are unsupported.
 
 ---
 
@@ -74,6 +69,7 @@ checks remain pending. No package or commit has been published.
 - **Event Subscriptions** - Typed, isolated listeners attachable at any time through `client.getEventBus()`, including a single `networksChanged` event that carries the whole network list and selection, via [ClientEventBus](docs/SERVICES.md)
 - **Duplicate Protection** - Wallets and accounts are matched on non-reversible key fingerprints, so re-importing the same secret is refused even while everything is locked; an HD wallet is identified by its mnemonic together with its root HD path, via [KeyFingerprintService](docs/SERVICES.md)
 - **Encrypted Wallet Keyfiles** - Password-protected export and import of a whole wallet, with a preview that reports which accounts are new before anything is written, via [Client](docs/DOMAINS.md#keyfile-export--import)
+- **Encrypted Storage Backups** - Export the SDK's persisted tables and restore them into empty storage without a running client. See [Back Up and Restore SDK Storage](#back-up-and-restore-sdk-storage).
 - **Versioned Storage with Migrations** - Persisted data carries a schema version; incompatible or interrupted state is refused up front instead of being silently rewritten, via [StorageMigrationRunner](docs/SERVICES.md)
 - **Secure Key Handling** - PBKDF2 + AES-GCM encryption with key zeroization and a no-raw-export signing boundary via [CryptoService](docs/SERVICES.md) and [Signer](docs/DOMAINS.md)
 - **Cross-Environment Storage** - IndexedDB (browser) and node-persist (Node.js) behind a shared table abstraction via [storage layer](docs/DOMAINS.md)
@@ -83,7 +79,10 @@ checks remain pending. No package or commit has been published.
 - **Explicit Account Targeting** - No active-account state: every call names its wallet and account, so concurrent operations on one wallet cannot sign for the wrong account, via [Client](docs/DOMAINS.md#no-active-account)
 - **Typed Failures** - Decryption, storage, and node errors carry a machine-readable code and structured fields instead of an assembled message string, via [CustomError](docs/DOMAINS.md#customerror-srcdomainscustomerrorindexts)
 - **Multi-Network Access** - Runtime network switching over validator, read-only, and GraphQL indexer clients via [ApiClientManager](docs/DOMAINS.md)
-- **Per-Network Node Profiles** - Legacy Scala and new Rust f1r3node request contracts behind one interface via [NodeApiAdapter](docs/DOMAINS.md)
+- **Per-Network Node Profiles** - Legacy Scala and new Rust f1r3node request contracts behind one interface, including the uint256 deploy signing of the Rust node API, via [NodeApiAdapter](docs/DOMAINS.md)
+- **Per-Network Token Precision** - Each network declares its native token decimals (8 by default, up to 18), and balances, transfers, reservations, and conversions follow the precision of their network, via [Network](docs/DOMAINS.md#network-srcdomainsnetworkindexts)
+- **Exact Wide Amounts** - Amounts, balances, and phlo prices up to `2^256 - 1` are handled as `bigint` and exact decimal strings, never rounded through `Number`, via [amount conversion](docs/UTILS.md#amount-conversion)
+- **Node Minimum Phlo Price** - Deploys and transfers are signed and reserved with the minimum phlo price the node of the selected network reports, read once per network, and a lower explicit price is refused before signing; an explicit phlo limit above the maximum the node reports is refused the same way, via [NetworkSession](docs/DOMAINS.md#networksession-srcdomainsnetworksessionindexts)
 - **Transaction History** - Indexed transfer history through a GraphQL anti-corruption layer via [AccountDataService](docs/SERVICES.md)
 
 ---
@@ -93,6 +92,9 @@ checks remain pending. No package or commit has been published.
 ```bash
 npm install @asichain/asi-wallet-sdk
 ```
+
+For Node.js applications, use a supported LTS line (22.x, 24.x or 26.x).
+The package provides both ESM and CommonJS entry points.
 
 ---
 
@@ -122,6 +124,7 @@ const networksConfig: TNetworksConfig = {
         ReadOnlyURL: "",
         IndexerURL: "",
         nodeApiProfile: NodeApiProfile.RUST,
+        nativeTokenDecimals: 18, // optional, defaults to 8
     },
     MainNet: {
         ValidatorURL: "",
@@ -129,11 +132,12 @@ const networksConfig: TNetworksConfig = {
         IndexerURL: "",
         nodeApiProfile: NodeApiProfile.SCALA,
     },
-    TestNet: {
+    Testnet: {
         ValidatorURL: "",
         ReadOnlyURL: "",
         IndexerURL: "",
-        nodeApiProfile: NodeApiProfile.SCALA,
+        nodeApiProfile: NodeApiProfile.RUST,
+        nativeTokenDecimals: 18,
     },
 };
 
@@ -142,6 +146,11 @@ const client = await Client.create({
     defaultNetwork: "DevNet",
 });
 ```
+
+To use a custom wallet database, pass `storageOptions: { browserStorageName }`
+in the browser or `storageOptions: { nodeStorageDir }` in Node.js. The first
+initialization binds the SDK runtime to that location. Later clients in the
+same runtime use the same location, even after the original client closes.
 
 `Client.create` also brings storage up to date. Persisted data carries a schema
 version, and startup refuses to touch anything it cannot safely handle: data
@@ -156,7 +165,21 @@ one — and that choice drives the HTTP request shape, the endpoint a given call
 targets, and which Rholang vault contract the built-in terms address. There is no
 default: an omitted or unknown profile throws at `Client.create`, because guessing
 it would silently send legacy-shaped requests to a new node. Custom networks added
-at runtime through `client.addNetwork` must supply it too.
+at runtime through `client.addNetwork` must supply it too. The `RUST` profile
+targets the Rust node API with uint256 deploy signing (node #881 and later);
+older Rust nodes are not supported.
+
+`nativeTokenDecimals` is the precision of the network's native token: 1 ASI is
+`10^nativeTokenDecimals` atomic units. It is optional, an integer from `0` to
+`18`, and defaults to `8`; the SDK takes it from the config and does not ask the
+node. Every network record the SDK returns has it set, so read it as
+`client.getCurrentNetwork().config.nativeTokenDecimals`.
+
+Each network can also specify `BridgeBackendURL`, `ExplorerURL`, and `FaucetURL`.
+These optional fields carry the base URLs for applications using the SDK. When
+provided, each must be a non-empty absolute HTTP(S) URL. Read them from
+`client.getCurrentNetwork().config`; custom network values are persisted with the
+network. Existing configurations and stored networks can omit them.
 
 ### Create Wallets
 
@@ -280,15 +303,72 @@ the user choose. `source` accepts either the object or its JSON string.
 
 A keyfile is matched to a stored wallet by its secret and, for HD wallets, its
 root HD path, so accounts are never merged into a wallet that would derive other
-keys. The decrypted account list is validated before anything is derived: at
-most `MAX_KEYFILE_ACCOUNTS` (1000) accounts, non-blank names of at most
-`MAX_KEYFILE_ACCOUNT_NAME_LENGTH` (128) characters, and HD indexes within the
-BIP-32 range. The SDK does not apply these limits when an account is created or
-renamed, so keep account names within them if the wallet is meant to be exported.
+keys. Account creation, renaming, and keyfile import use the same name limit
+of 128 characters and require a non-blank name. An HD wallet can hold up to
+1000 accounts, including hidden accounts. HD keyfiles preserve the next
+derivation index so a restore can continue deriving without reusing the index
+of a removed account.
 
 Note that `getExportedAccountData` is a different thing: a public, passwordless
 descriptor of one account (name, address, index). It carries no key material and
 cannot restore anything. See [keyfile export & import](docs/DOMAINS.md#keyfile-export--import).
+
+### Hide or Restore an HD Account
+
+Use `client.hideAccount(walletId, accountId)` to remove an account from the
+visible list while keeping its address and derivation index. List hidden
+accounts with `client.getHiddenAccounts(walletId)` and restore one with
+`client.unhideAccount(walletId, accountId)`. These calls use the ID of an open
+HD wallet. The root account, the last visible account, and accounts with an
+operation in progress cannot be hidden. Unhide an account before using it for
+transfers or signing. `removeAccount` still deletes an account and is deprecated.
+
+### Back Up and Restore SDK Storage
+
+Use a storage dump to back up all wallets and accounts, custom networks,
+transaction reservations, and any persisted cache in one database. Keep the
+backup password and the original wallet passwords. The backup password protects
+the dump, and the wallet passwords still unlock their respective wallets after
+restore.
+
+```ts
+import {
+    ExportPersistedStorageService,
+    SecretsProvider,
+} from "@asichain/asi-wallet-sdk";
+
+const backupPasswordProvider = new SecretsProvider(() => ({ password: backupPassword }));
+const dump = await ExportPersistedStorageService.exportPersistedStorage(backupPasswordProvider);
+const backupJson = JSON.stringify(dump);
+```
+
+Load the saved `backupJson` at the destination and restore into empty storage
+before creating the client.
+
+```ts
+import {
+    ImportPersistedStorageService,
+    SecretsProvider,
+} from "@asichain/asi-wallet-sdk";
+
+const backupPasswordProvider = new SecretsProvider(() => ({ password: backupPassword }));
+await ImportPersistedStorageService.importPersistedStorage(backupJson, backupPasswordProvider);
+```
+
+The backup services and `StorageBootstrap.clear` work without a running
+`Client`. With no storage location supplied, they use the wallet runtime's
+database, including after `client.close()`. Before the runtime has selected
+a database, the defaults are `AppDatabase` in the browser and `./storage`
+in Node.js.
+
+To select a database explicitly, pass `{ browserStorageName: "wallet-backup" }`
+in a browser or `{ nodeStorageDir: "./wallet-backup" }` in Node.js. Pass the
+options last to export and import, or as the argument to
+`StorageBootstrap.clear`. Import requires an empty destination. Close the
+client before clearing or restoring its database, then create a fresh client
+to load the restored state. See
+[Persisted storage backups](docs/SERVICES.md#persisted-storage-backups) for
+validation and recovery details.
 
 ### Subscribe to Events
 
@@ -343,13 +423,13 @@ const available = await client.getAvailableBalance(
 );
 console.log("Balance:", client.toDisplayAmount(balance));
 
-// Transfer tokens (amount in atomic units)
+// Transfer tokens (amount in atomic units of the current network)
 const reserved = await client.transfer(
     {
         walletId: hdWallet.getId(),
         accountId: account.getId(),
         to: recipientAddress,
-        amount: client.toAtomicAmount("10"), // 10 ASI
+        amount: client.toExactAtomicAmount("10"), // 10 ASI
     },
     "wallet-password",
 );
@@ -363,20 +443,38 @@ const unsubscribe = reserved.subscribe({
 ```
 
 `transfer` and `deploy` store the reservation **before** they send the deploy,
-and `deployId` is the deploy signature, known before the node answers. If the
-submission fails, what happens to the locked funds depends on the error:
+and `deployId` is the deploy signature, known before the node answers. What
+happens to the locked funds depends on how the submission ends:
 
-- `DeploySubmissionRejectedError` (`400`): the node refused the deploy, the
-  reservation is released;
-- `ApiRequestError` (`502`): the outcome is unknown (dropped connection,
-  timeout, `5xx`), the reservation is kept until the deploy is confirmed or the
-  reservation expires;
+- the node acknowledged the same deploy id, or answered HTTP `409`
+  `duplicate_deploy`: the reservation is kept and the deploy is watched;
+- `DeploySubmissionRejectedError`: the node refused the deploy, the reservation
+  is released. A refusal the SDK recognizes by the node's error code is one of
+  the typed `DeployRefusalError` subclasses (`DeployAdmissionRefusedError`,
+  `DeployRefusedError`, `DeployQueueRefusedError`), which carry `deployId`,
+  `retryable` and `retryAfterMs`; any other HTTP `4xx` stays a plain
+  `DeploySubmissionRejectedError`. In both cases `reason` is the node's
+  `message` when the response body carries one;
+- `DeploySubmissionUnknownError` (`502`, code `API_REQUEST_FAILED`, extends
+  `ApiRequestError`): the outcome is unknown (dropped connection, timeout, an
+  unrecognized server error, or an acknowledgement without the expected deploy
+  id). It carries `deployId`, and the reservation is kept until the deploy is
+  confirmed, gets a verdict or the reservation expires;
 - `DomainClosedError` (`410`): the wallet was closed before the deploy was sent,
   nothing reached the node and the reservation is released.
 
-`DeploySubmissionRejectedError` extends `ApiRequestError`, so existing
-`ApiRequestError` handling keeps working. See
-[Client](docs/DOMAINS.md#client-srcdomainsclientindexts).
+The SDK never resends a refused deploy on its own. When `retryable` is `true`,
+the caller may try again after `retryAfterMs` (when the node sent one) with a
+new `transfer` or `deploy`, which signs a new deploy.
+
+While the deploy is watched, a `Rejected`, `Expired` or `Failed` verdict ends
+the watch with `DeployVerdictError` (passed to `onVerdict`, then `onError`) and
+releases the reservation. A watch timeout (`DeployTimeoutError`) keeps the
+reservation until it expires, because the deploy may still land. Both
+`DeploySubmissionRejectedError` and `DeploySubmissionUnknownError` extend
+`ApiRequestError`, so existing `ApiRequestError` handling keeps working. See
+[Client](docs/DOMAINS.md#client-srcdomainsclientindexts) and
+[CustomError](docs/DOMAINS.md#customerror-srcdomainscustomerrorindexts).
 
 A balance read that cannot be trusted now throws `BalanceUnavailableError`
 (status `502`) carrying the address and a reason, instead of resolving to `0n`.
@@ -384,7 +482,40 @@ A node that is unreachable, a vault that reports an error, and an account with n
 funds are three different outcomes, so handle the error rather than reading a
 falsy balance as "empty".
 
-See [Client](docs/DOMAINS.md) for the full API reference. For amount conversions, see [functions utilities](docs/UTILS.md).
+Amounts are atomic `bigint` values in the precision of the current network.
+`client.toExactAtomicAmount(string)` converts user input exactly: extra
+fractional zeros are accepted, and a nonzero digit beyond the network's decimals
+is rejected; `client.toDisplayAmount`
+formats back. Both read the decimals of the network selected at the time of the
+call. `client.toAtomicAmount` still works but is deprecated: it accepts numbers
+and truncates excess digits.
+
+A transfer reserves `amount` plus the transfer gas reserve of the current
+network: `GasFee.MAX` on `SCALA`, the signed budget `phloLimit * phloPrice` on
+`RUST`. Use `client.getTransferGasReserve()` for a "Max" button or a
+confirmation total, so the UI shows exactly what the SDK will lock.
+
+Without an explicit `phloPrice`, `transfer`, `deploy` and `signDeploy` sign the
+minimum phlo price of the current network's node (`minPhloPrice` from the
+validator's `GET /api/status`). The SDK reads it on the first operation after a
+network is selected and keeps it until the network is switched; a failed read is
+not kept and the operation falls back to `DEFAULT_PHLO_PRICE`. An explicit
+`phloPrice` below that minimum is rejected before anything is signed or
+reserved. `await client.getMinPhloPrice()` returns the minimum and reads it if
+needed; `getTransferGasReserve()` is synchronous and uses the minimum already
+read, so call `getMinPhloPrice()` first when a network has just been selected.
+On Testnet the minimum is `100000000000`, so the default deploy budget and the
+transfer gas reserve are `500000 * 10^11` atomic units (0.05 ASI).
+
+The same status read also gives the largest phlo limit the node accepts
+(`maxPhloLimit`, reported by Rust nodes since node PR #1081). An explicit
+`phloLimit` above it is rejected before anything is signed or reserved ("Phlo
+limit N must not be greater than the node maximum M"), and an omitted limit is
+`DEFAULT_PHLO_LIMIT` (500000), or the node maximum when that is lower. `await
+client.getMaxPhloLimit()` returns the maximum, or `null` when the node does not
+report one (Scala nodes, older Rust nodes); then no limit is checked, as before.
+
+See [Client](docs/DOMAINS.md) for the full API reference. For amount conversions, see [functions utilities](docs/UTILS.md#amount-conversion).
 
 ### Reserve Funds for a Deploy You Submit Yourself
 
@@ -400,9 +531,9 @@ const request = {
     kind: "transfer" as const,
     deployId, // the deploy you submitted yourself
     to: recipientAddress,
-    amount: client.toAtomicAmount("10"),
-    gasCost: client.toAtomicAmount("0.1"),
-    pendingAmount: client.toAtomicAmount("10.1"), // must cover amount + gasCost
+    amount: client.toExactAtomicAmount("10"),
+    gasCost: client.toExactAtomicAmount("0.1"),
+    pendingAmount: client.toExactAtomicAmount("10.1"), // must cover amount + gasCost
 };
 
 const reservation = await client.addTransactionReservation(
@@ -413,8 +544,8 @@ const reservation = await client.addTransactionReservation(
 // Correct it while it is still pending, keeping the same reservation id
 await client.updateTransactionReservation(reservation.id, {
     ...request,
-    amount: client.toAtomicAmount("12"),
-    pendingAmount: client.toAtomicAmount("12.1"),
+    amount: client.toExactAtomicAmount("12"),
+    pendingAmount: client.toExactAtomicAmount("12.1"),
 });
 
 // Or release the funds early
@@ -424,8 +555,10 @@ await client.removeTransactionReservation(hdWallet.getId(), reservation.id);
 `pendingAmount` is the total to lock and must cover `amount + gasCost`; a
 reservation that does not is rejected rather than under-locking the balance. The
 whole available balance may be reserved. A reservation still expires on its own
-after `RESERVATION_EXPIRATION_TIME` and is released when the deploy is confirmed,
-so these calls are a correction channel, not a lifecycle to manage by hand.
+after `RESERVATION_EXPIRATION_TIME` on the `scala` profile, or after
+`DEPLOY_PENDING_EXPIRATION_TIME` on the `rust` profile, and is released when the
+deploy is confirmed or receives a terminal verdict, so these calls are a
+correction channel, not a lifecycle to manage by hand.
 
 Concurrent actions on the same account, deploy, or reservation are refused with
 `ReservationActionInProgressError` (status `409`) rather than interleaved. See
@@ -444,9 +577,9 @@ const signed = await client.signDeploy(
         walletId: hdWallet.getId(),
         accountId: account.getId(),
         term: rholangTerm,
-        phloLimit: 500_000, // optional, defaults from config
-        phloPrice: 1, // optional, defaults from config
-        shardId: "root", // optional, defaults to "root"
+        phloLimit: 500_000, // optional, defaults from config; not above await client.getMaxPhloLimit() when it is not null
+        phloPrice: await client.getMinPhloPrice(), // optional, the node minimum is also the default; a number, decimal string, or bigint not below it
+        // shardId: "my-shard", // optional explicit signing shard
     },
     "wallet-password", // omit while a signing session is active
 );
@@ -457,8 +590,23 @@ await submitToNode(signed);
 
 `validAfterBlockNumber` and `timestamp` are filled in by the SDK from the current
 chain head, so the call still needs the network. The payload is validated before
-anything is signed: a blank term, a non-positive or unsafe `phloLimit` /
-`phloPrice`, or a blank `shardId` are rejected.
+anything is signed: a blank term, a non-positive or unsafe `phloLimit`, a
+`phloLimit` above the node maximum, a
+`phloPrice` below 1 or above the bound of the profile (`Number.MAX_SAFE_INTEGER`
+on `SCALA`, `2^256 - 1` on `RUST`), a `phloPrice` below the node minimum, a
+`phloLimit * phloPrice` above `2^256 - 1`, or a blank `shardId` are rejected.
+
+The signed bytes follow the node API profile of the current network: on `RUST`
+the price is signed as a 32-byte uint256 field and `signed.data.phloPrice` is a
+decimal string, on `SCALA` it is an int64 field and a number. Submit a signed
+deploy to a node of the profile it was signed for, and do not switch networks
+between signing and submitting. `client.deploy` accepts the same `phloPrice`
+and `shardId` options. Transfers and deploys use the validator's
+`/api/status` shard ID from the selected network session. Switching networks
+or updating the selected endpoint starts a fresh session. Set `shardId` in
+the network config for a validator that omits it. If an existing root network
+relied on the previous default, set `shardId: "root"` for that network. An
+explicit shard must match the reported shard when available.
 
 ---
 
@@ -588,7 +736,7 @@ asi-chain-wallet-sdk/
 
 | Document                                 | Description                                                                                                                                        |
 | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [docs/DOMAINS.md](docs/DOMAINS.md)       | Domain models & transport (`Client`, `Wallet`, `Account`, `Signer`, `ReservationAdapter`, `ApiClientManager`, `NodeApiAdapter`, storage repositories, and types) |
+| [docs/DOMAINS.md](docs/DOMAINS.md)       | Domain models & transport (`Client`, `Wallet`, `Account`, `Signer`, `ReservationAdapter`, `ApiClientManager`, `NetworkSession`, `NodeApiAdapter`, storage repositories, and types) |
 | [docs/SERVICES.md](docs/SERVICES.md)     | Managers & services (`WalletManager`, `AccountManager`, `StorageManager`, `DeployService`, `AssetsService`, `TransactionService`, `CryptoService`) |
 | [docs/UTILS.md](docs/UTILS.md)           | Utilities & config (`codec`, `constants`, `validators`, `functions`, `guards`, `decorators`, `fabrics`, `polyfills`)                               |
 | [docs/PLAYGROUND.md](docs/PLAYGROUND.md) | Playground components, the `sdk-react-kit` integration layer, and usage examples                                                                   |
@@ -620,14 +768,16 @@ asi-chain-wallet-sdk/
 
 ### Prerequisites
 
-- Node.js 18.x or higher
-- npm 9.x or higher
+Use Node.js 26 LTS and its bundled npm for SDK development and the Playground.
+If you use nvm, run `nvm install` and `nvm use` from the repository root.
+The CI gate and release build read the same version from [`.nvmrc`](.nvmrc).
+Rollup 4 packages the SDK's ESM and CommonJS builds.
 
 ### Setup
 
 ```bash
 # Install SDK dependencies
-npm install
+npm ci
 
 # Build the SDK
 npm run build
@@ -722,12 +872,21 @@ Rules:
 - `@deprecated` is for an old API kept next to its replacement;
   `TODO(next-major)` is for behavior inside an API that stays.
 
-Open marker groups as of 2.1.0:
+The following markers are open on `dev`.
 
 | Group | Where | Major release change |
 | --- | --- | --- |
 | Legacy HD fingerprints | `LegacyFingerprintService`, `KeyFingerprintService.fromMnemonic`, `WalletUniquenessService`, `WalletManager.persist`, `Wallet.restore`, `Client.openWallet`, `ClientEvent.WALLET_FINGERPRINT_UPGRADED`, `onWalletFingerprintUpgraded` | remove the legacy lookup, the upgrade on open, and the transitional event |
 | Non-positive `autoLockMs` | `Client` constructor, `SigningSession.hold` | validate the policy and throw instead of silently disabling the session; both must change together |
+| Native token precision | `INetworkConfig`, `INetworkRecordInput`, `INetworkContextInput`, `ITransactionReservationInput`, `TransactionReservationFabric` | require `nativeTokenDecimals`, migrate custom networks that lack it, and remove the compatibility input types and fallback |
+| Unknown deploy submission outcome | `DeploySubmissionUnknownError` | use `DEPLOY_SUBMISSION_UNKNOWN` and identify the unknown outcome in the reason |
+| Block response types | `ObserverClient.getBlocks`, `RustNodeApiAdapter.getLatestBlockNumber` | type the response for both profiles and read the Rust DTO through its guard |
+| Rust finalization threshold | `RUST_FAULT_TOLERANCE_THRESHOLD` | remove the deprecated threshold now that the Rust API reports `finalizationState` |
+| Signed deploy data | `SignedResult.data` | replace `any` with `DeployData` |
+| Hidden account metadata | `IWalletMetadata.hiddenAccounts` | make the hidden account list required |
+| Network removal result | `Client.removeNetwork`, `Client.removeNetworkWithResult` | remove the legacy wrapper and rename the result-returning method to `removeNetwork` |
+| Account balances | `Account.getBalance` | remove the deprecated method and legacy primary asset selection |
+| Legacy custom network names | `isPersistedNetworkRecord` | migrate legacy records and require non-blank names |
 
 ### Before a Major Release
 
@@ -763,6 +922,13 @@ npm install
 # VITE_DEVNET_VALIDATOR_URL=...
 # VITE_DEVNET_READONLY_URL=...
 # VITE_DEVNET_INDEXER_URL=...
+# VITE_DEVNET_BRIDGE_BACKEND_URL=...
+# VITE_DEVNET_EXPLORER_URL=...
+# VITE_DEVNET_FAUCET_URL=...
+# VITE_DEVNET_NODE_API_PROFILE=scala
+# VITE_DEVNET_SHARD_ID=root          # optional when the validator omits its shard
+# VITE_DEV_NODE_API_PROFILE=rust
+# VITE_DEV_NATIVE_TOKEN_DECIMALS=18   # optional per network, defaults to 8
 
 npm run dev
 ```
@@ -777,7 +943,7 @@ the same address. See [docs/PLAYGROUND.md](docs/PLAYGROUND.md) for component det
 
 | Package                                                          | Version | Purpose                                   |
 | ---------------------------------------------------------------- | ------- | ----------------------------------------- |
-| [axios](https://github.com/axios/axios)                          | 1.13.2  | HTTP client for node communication        |
+| [axios](https://github.com/axios/axios)                          | 1.23.0  | HTTP client for node communication        |
 | [bip32](https://github.com/bitcoinjs/bip32)                      | 4.0.0   | BIP-32 hierarchical deterministic wallets |
 | [bip39](https://github.com/bitcoinjs/bip39)                      | 3.1.0   | BIP-39 mnemonic generation                |
 | [blakejs](https://github.com/dcposch/blakejs)                    | 1.2.1   | BLAKE2b hashing for addresses             |
@@ -786,6 +952,7 @@ the same address. See [docs/PLAYGROUND.md](docs/PLAYGROUND.md) for component det
 | [@noble/secp256k1](https://github.com/paulmillr/noble-secp256k1) | 1.7.0   | secp256k1 key generation and signing      |
 | [js-sha3](https://github.com/nicknisi/js-sha3)                   | 0.9.3   | keccak256 hashing                         |
 | [node-persist](https://github.com/simonlast/node-persist)        | 4.0.4   | Node.js storage backend                   |
+| [fs-native-extensions](https://www.npmjs.com/package/fs-native-extensions) | 1.5.3 | Cross-process Node.js storage locking |
 | [buffer](https://github.com/feross/buffer)                       | 6.0.3   | Browser Buffer compatibility              |
 
 **Playground** ([playground/package.json](playground/package.json)):

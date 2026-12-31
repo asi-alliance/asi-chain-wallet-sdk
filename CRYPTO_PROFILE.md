@@ -46,7 +46,8 @@ parsed and structurally validated before use:
   (integers `0 … 255`), and an index-keyed object must carry contiguous ordered
   keys, so the decoded bytes cannot differ from what the record declares;
 - a stored reservation must match its serialized structure, including
-  digits-only amounts and a parseable timestamp.
+  serialized decimal amounts, a parseable timestamp, and, when present, a native token
+  precision that is an integer from `0` to `18`.
 
 A failure raises `CorruptedDataError`, never `InvalidPasswordError`.
 
@@ -82,7 +83,10 @@ A failure raises `CorruptedDataError`, never `InvalidPasswordError`.
 - Secret: the signer's existing `encryptedSecret`, copied unchanged. Export never
   decrypts it, so no plaintext key exists during export.
 - Account list: encrypted with the wallet password under the profile in
-  section 1, so a keyfile leaks neither keys nor the wallet's account layout.
+  section 1. An HD export stores an object containing `accounts` and
+  `nextDerivationIndex`. Hidden entries carry `hidden: true`. Import also
+  accepts the legacy account array and reconstructs the HD derivation counter
+  from the declared indexes and root path.
 - Import: the decrypted secret is re-encrypted locally through the normal signer
   fabric, producing a new signer id, new salts, and a **newly generated data
   key**. The exporting side's ciphertext is never adopted as local at-rest data.
@@ -93,6 +97,18 @@ A failure raises `CorruptedDataError`, never `InvalidPasswordError`.
   - `src/services/ExportKeyfileService/index.ts`
   - `src/services/ImportKeyfileService/index.ts`
   - `src/fabrics/signer.ts`
+
+## 1a-2. Persisted Storage Dump Profile
+
+- Format `asi-wallet-storage-dump`, version `1`. The backup password encrypts
+  the data tables using the password-based profile in section 1. Existing
+  signer and reservation ciphertext is copied as stored.
+- The encrypted payload includes the schema version and interrupted-migration
+  marker. Import checks these against the outer header. The envelope also
+  carries the dump format, version, and creation time.
+- Restoring storage preserves the wallets' existing encryption and passwords.
+  The caller chooses the destination separately from the dump.
+  See [Persisted storage backups](docs/SERVICES.md#persisted-storage-backups).
 
 ## 1b. Key Fingerprint Profile
 
@@ -174,8 +190,24 @@ would not be the one the path string names.
   - The signed digest is `blake2b-256` over the protobuf-serialized `DeployData`,
     whose `validAfterBlockNumber` and `timestamp` are filled in by the SDK from
     the current chain head rather than by the caller.
-  - The payload is validated before it is hashed: non-empty term, phlo limit and
-    phlo price within the positive safe integer range, non-blank shard id.
+  - The protobuf layout follows the node API profile of the current network:
+    `scala` writes the phlo price as int64 in field 7 (classic layout), `rust`
+    writes it as exactly 32 unsigned big-endian bytes in field 15 and leaves
+    field 7 out (uint256 layout, Rust node API #881). The same payload therefore
+    has a different digest per profile, and a signature made for one profile does
+    not verify on the other.
+  - The payload is validated before it is hashed: non-empty term, phlo limit
+    within the positive safe integer range and not above the node maximum
+    (`maxPhloLimit` of the same `/api/status`, not checked when it is not
+    reported), phlo price from the node minimum
+    (`minPhloPrice` of the validator's `/api/status`, 1 when it is not reported)
+    up to the bound of
+    the profile (`Number.MAX_SAFE_INTEGER` on `scala`, `2^256 - 1` on `rust`),
+    a maximum phlo charge (`phloLimit * phloPrice`) within `2^256 - 1`, non-blank
+    shard id. The uint256 serializer checks the price once more and refuses a
+    value that does not fit 32 bytes.
+  - Integer fields are written only from safe integers (anything else throws),
+    and a negative `validAfterBlockNumber` is encoded as a valid 10-byte varint.
   - A deploy may be signed without being submitted (`Client.signDeploy`), which
     returns the signature, the deployer public key, the algorithm name, and the
     signed `DeployData` — never key material. Submitting it is the caller's step
@@ -183,6 +215,9 @@ would not be the one the path string names.
 - Source of truth:
   - `src/services/Signer/index.ts`
   - `src/services/TransactionService/index.ts`
+  - `src/domains/NodeApiAdapter/index.ts`, `src/domains/NodeApiAdapter/Rust/index.ts`
+  - `src/domains/BinaryWriter/index.ts`
+  - `src/fabrics/deployPhlo.ts`
   - `src/domains/Signer/index.ts`
   - `src/domains/SigningSession/index.ts`
   - `src/domains/AutoTimer/index.ts`

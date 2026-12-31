@@ -1,8 +1,10 @@
 import {
     INetworkConfig,
     INetworkRecord,
+    INetworkRecordInput,
     INetworkUpdate,
     IPersistedNetworkRecord,
+    IResolvedNetworkConfig,
     NetworkId,
     NetworkName,
     TNetworksConfig,
@@ -10,17 +12,36 @@ import {
 import {
     ensureValid,
     generateRandomId,
+    isSameNetworkConfig,
+    validateNativeTokenDecimals,
     validateNetworkConfigUrls,
+    validateNetworkName,
     validateNetworkUniqueness,
     validateNodeApiProfile,
 } from "@utils/index";
-import { isNodeApiProfile } from "@utils/guards";
+import { isPersistedNetworkRecord } from "@utils/guards";
+import { createNetworkConfigSnapshot } from "@fabrics/network";
 import {
     EnsureNetworkConfigProviderReady,
     EnsureNetworkExist,
     EnsureNetworkNotDefault,
     EnsureNetworkRecordNotDefault,
 } from "@utils/decorators/networkConfigProvider";
+
+const revisions = new WeakMap<INetworkConfig, INetworkConfig>();
+
+export const getConnectionRevision = (config: INetworkConfig): INetworkConfig =>
+    revisions.get(config) ?? config;
+
+const preserveRevision = (
+    candidate: IResolvedNetworkConfig,
+    previous?: IResolvedNetworkConfig,
+): IResolvedNetworkConfig => {
+    if (previous && isSameNetworkConfig(previous, candidate) && previous.shardId === candidate.shardId) {
+        revisions.set(candidate, getConnectionRevision(previous));
+    }
+    return candidate;
+};
 
 export default class NetworkConfigProvider {
     private networksRecords: Map<NetworkId, INetworkRecord> | null = null;
@@ -34,6 +55,10 @@ export default class NetworkConfigProvider {
             ensureValid(validateNodeApiProfile(networkConfig.nodeApiProfile), {
                 context: "NetworkConfigProvider.initialize",
             });
+            ensureValid(
+                validateNativeTokenDecimals(networkConfig.nativeTokenDecimals),
+                { context: "NetworkConfigProvider.initialize" },
+            );
         });
 
         this.networksRecords = new Map<NetworkId, INetworkRecord>(
@@ -42,7 +67,7 @@ export default class NetworkConfigProvider {
                 {
                     id: name,
                     name,
-                    config: networkConfig,
+                    config: createNetworkConfigSnapshot(networkConfig),
                     isDefault: true,
                 },
             ]),
@@ -51,33 +76,34 @@ export default class NetworkConfigProvider {
 
     @EnsureNetworkConfigProviderReady
     public restoreCustomNetworks(records: IPersistedNetworkRecord[]): void {
-        records.forEach((record: IPersistedNetworkRecord) => {
-            if (!isNodeApiProfile(record.config.nodeApiProfile)) {
+        for (const record of records) {
+            if (!isPersistedNetworkRecord(record)) {
                 console.warn(
-                    `NetworkConfigProvider: Skipped stored network "${record.name}" with unknown nodeApiProfile "${String(record.config.nodeApiProfile)}"`,
+                    "NetworkConfigProvider: Skipped malformed stored network record",
                 );
-
-                return;
+                continue;
             }
 
             this.networksRecords!.set(record.id, {
                 id: record.id,
                 name: record.name,
-                config: record.config,
+                config: createNetworkConfigSnapshot(record.config),
                 isDefault: false,
             });
-        });
+        }
     }
 
     @EnsureNetworkConfigProviderReady
     public getAll(): INetworkRecord[] {
-        return Array.from(this.networksRecords!.values());
+        return Array.from(this.networksRecords!.values()).map(
+            (record: INetworkRecord) => ({ ...record }),
+        );
     }
 
     @EnsureNetworkConfigProviderReady
     @EnsureNetworkExist
     public get(id: NetworkId): INetworkRecord {
-        return this.networksRecords!.get(id)!;
+        return { ...this.networksRecords!.get(id)! };
     }
 
     @EnsureNetworkConfigProviderReady
@@ -87,7 +113,10 @@ export default class NetworkConfigProvider {
 
     @EnsureNetworkConfigProviderReady
     @EnsureNetworkRecordNotDefault
-    public set(record: INetworkRecord): void {
+    public set(record: INetworkRecordInput): void {
+        ensureValid(validateNetworkName(record.name), {
+            context: "NetworkConfigProvider.set",
+        });
         ensureValid(
             validateNetworkConfigUrls(record.config, { allowEmpty: false }),
             { context: "NetworkConfigProvider.set" },
@@ -96,9 +125,19 @@ export default class NetworkConfigProvider {
             context: "NetworkConfigProvider.set",
         });
         ensureValid(
+            validateNativeTokenDecimals(record.config.nativeTokenDecimals),
+            { context: "NetworkConfigProvider.set" },
+        );
+
+        const config = preserveRevision(
+            createNetworkConfigSnapshot(record.config),
+            this.networksRecords!.get(record.id)?.config,
+        );
+
+        ensureValid(
             validateNetworkUniqueness(
                 record.name,
-                record.config,
+                config,
                 this.getAll().filter(
                     (otherRecord: INetworkRecord) =>
                         otherRecord.id !== record.id,
@@ -107,7 +146,7 @@ export default class NetworkConfigProvider {
             { context: "NetworkConfigProvider.set" },
         );
 
-        this.networksRecords!.set(record.id, record);
+        this.networksRecords!.set(record.id, { ...record, config });
     }
 
     @EnsureNetworkConfigProviderReady
@@ -115,6 +154,9 @@ export default class NetworkConfigProvider {
         name: NetworkName,
         networkConfig: INetworkConfig,
     ): INetworkRecord {
+        ensureValid(validateNetworkName(name), {
+            context: "NetworkConfigProvider.add",
+        });
         ensureValid(
             validateNetworkConfigUrls(networkConfig, { allowEmpty: false }),
             { context: "NetworkConfigProvider.add" },
@@ -123,18 +165,25 @@ export default class NetworkConfigProvider {
             context: "NetworkConfigProvider.add",
         });
         ensureValid(
-            validateNetworkUniqueness(name, networkConfig, this.getAll()),
+            validateNativeTokenDecimals(networkConfig.nativeTokenDecimals),
             { context: "NetworkConfigProvider.add" },
         );
+
+        const config: IResolvedNetworkConfig =
+            createNetworkConfigSnapshot(networkConfig);
+
+        ensureValid(validateNetworkUniqueness(name, config, this.getAll()), {
+            context: "NetworkConfigProvider.add",
+        });
 
         const record: INetworkRecord = {
             id: generateRandomId(),
             name,
-            config: networkConfig,
+            config,
             isDefault: false,
         };
 
-        this.networksRecords!.set(record.id, record);
+        this.networksRecords!.set(record.id, { ...record });
 
         return record;
     }
@@ -154,9 +203,22 @@ export default class NetworkConfigProvider {
     @EnsureNetworkExist
     @EnsureNetworkNotDefault
     public update(id: NetworkId, update: INetworkUpdate): void {
+        if (update.name !== undefined) {
+            ensureValid(validateNetworkName(update.name), {
+                context: "NetworkConfigProvider.update",
+            });
+        }
+
         if (update.config) {
             ensureValid(
-                validateNetworkConfigUrls(update.config, { allowEmpty: false }),
+                validateNetworkConfigUrls(update.config, {
+                    allowEmpty: false,
+                    rejectUndefinedRequiredUrls: true,
+                }),
+                { context: "NetworkConfigProvider.update" },
+            );
+            ensureValid(
+                validateNativeTokenDecimals(update.config.nativeTokenDecimals),
                 { context: "NetworkConfigProvider.update" },
             );
         }
@@ -171,14 +233,17 @@ export default class NetworkConfigProvider {
 
         const name: NetworkName = update.name ?? record.name;
 
-        const config: INetworkConfig = update.config
-            ? {
+        const config: IResolvedNetworkConfig = update.config
+            ? createNetworkConfigSnapshot({
                   ...record.config,
                   ...update.config,
                   nodeApiProfile:
                       update.config.nodeApiProfile ??
                       record.config.nodeApiProfile,
-              }
+                  nativeTokenDecimals:
+                      update.config.nativeTokenDecimals ??
+                      record.config.nativeTokenDecimals,
+              })
             : record.config;
 
         ensureValid(
@@ -193,7 +258,7 @@ export default class NetworkConfigProvider {
         );
 
         record.name = name;
-        record.config = config;
+        record.config = preserveRevision(config, record.config);
     }
 
     public isReady(): boolean {

@@ -1,6 +1,6 @@
-import { IStorageFabricOptions } from "@fabrics/storage";
+import { IStorageFabricOptions, runtimeStorageFabric } from "@fabrics/storage";
 import { BaseStorageRepository } from "@domains/BaseStorageRepository";
-import { ITableRecord } from "@domains/TableService";
+import { ITableRecord, ITableService } from "@domains/TableService";
 import { EncryptedData } from "@services/Crypto";
 import { WalletTypes } from "@domains/Signer";
 
@@ -29,6 +29,7 @@ export interface IAccountStorageRecord extends ITableRecord {
     name: string;
     index: number | null;
     fingerprint: string;
+    hidden?: boolean;
 
     createdAt: number;
     updatedAt?: number;
@@ -37,16 +38,22 @@ export interface IAccountStorageRecord extends ITableRecord {
 export class AccountsStorageRepository extends BaseStorageRepository<IAccountStorageRecord> {
     private static instance: AccountsStorageRepository;
 
-    public constructor(options?: IStorageFabricOptions) {
-        super(ACCOUNTS_DATA_KEY, options);
+    public constructor(
+        options?: IStorageFabricOptions,
+        storage?: ITableService<ITableRecord>,
+    ) {
+        super(ACCOUNTS_DATA_KEY, options, storage);
     }
 
     public static getInstance(
         options?: IStorageFabricOptions,
     ): AccountsStorageRepository {
+        const storage = runtimeStorageFabric(options);
+
         if (!AccountsStorageRepository.instance) {
             AccountsStorageRepository.instance = new AccountsStorageRepository(
-                options,
+                undefined,
+                storage,
             );
         }
         return AccountsStorageRepository.instance;

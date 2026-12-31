@@ -4,7 +4,11 @@ import Bip44Path, { IBip44PathOptions } from "@domains/Bip44Path";
 import { setupBufferPolyfill } from "@utils/polyfills";
 import { BIP32Factory, type BIP32Interface } from "bip32";
 import { mnemonicToSeed } from "bip39";
-import { DEFAULT_BIP_44_PATH_OPTIONS } from "@utils/index";
+import {
+    DEFAULT_BIP_44_PATH_OPTIONS,
+    isIntegerInRange,
+    isValidNextDerivationIndex,
+} from "@utils/index";
 
 setupBufferPolyfill();
 
@@ -81,6 +85,37 @@ export default class KeyDerivationService {
         }
 
         return firstIndex - secondIndex;
+    }
+
+    public static getNextDerivationIndex(
+        indexes: Iterable<number | null>,
+        rootIndex: number,
+        nextDerivationIndex: number = rootIndex,
+    ): number {
+        if (
+            !isIntegerInRange(rootIndex, 0, Bip44Path.MAX_COMPONENT_VALUE) ||
+            !isValidNextDerivationIndex(nextDerivationIndex)
+        ) {
+            throw new Error("Invalid next derivation index");
+        }
+
+        let nextIndex: number = Math.max(rootIndex, nextDerivationIndex);
+
+        for (const index of indexes) {
+            if (index === null) {
+                continue;
+            }
+
+            if (!isIntegerInRange(index, 0, Bip44Path.MAX_COMPONENT_VALUE)) {
+                throw new Error(
+                    `index must be an integer between 0 and ${Bip44Path.MAX_COMPONENT_VALUE}`,
+                );
+            }
+
+            nextIndex = Math.max(nextIndex, index + 1);
+        }
+
+        return nextIndex;
     }
 
     public static async deriveNextKeyFromMnemonic(

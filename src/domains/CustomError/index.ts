@@ -1,14 +1,27 @@
 import { NetworkId } from "@domains/Network";
 import type { Address } from "@domains/Wallet";
+import {
+    DeployAdmissionCode,
+    DeployQueueCause,
+    DeployQueueRefusalCode,
+    DeployRejectionCode,
+    DeployStatus,
+    DeployVerdictStatus,
+} from "@domains/Deploy";
 
 export enum CustomErrorCode {
     WALLET_LOCKED = "WALLET_LOCKED",
     NETWORK_BUSY = "NETWORK_BUSY",
+    STORAGE_BUSY = "STORAGE_BUSY",
     STORAGE_VERSION_DOWNGRADE = "STORAGE_VERSION_DOWNGRADE",
     STORAGE_MIGRATION_FAILED = "STORAGE_MIGRATION_FAILED",
     STORAGE_MIGRATION_INTERRUPTED = "STORAGE_MIGRATION_INTERRUPTED",
     STORAGE_MIGRATION_ROLLBACK_FAILED = "STORAGE_MIGRATION_ROLLBACK_FAILED",
     STORAGE_MIGRATION_CHAIN_INVALID = "STORAGE_MIGRATION_CHAIN_INVALID",
+    PERSISTED_STORAGE_EXPORT_FAILED = "PERSISTED_STORAGE_EXPORT_FAILED",
+    PERSISTED_STORAGE_IMPORT_REJECTED = "PERSISTED_STORAGE_IMPORT_REJECTED",
+    PERSISTED_STORAGE_IMPORT_FAILED = "PERSISTED_STORAGE_IMPORT_FAILED",
+    PERSISTED_STORAGE_IMPORT_INTERRUPTED = "PERSISTED_STORAGE_IMPORT_INTERRUPTED",
     BALANCE_UNAVAILABLE = "BALANCE_UNAVAILABLE",
     DUPLICATE_WALLET = "DUPLICATE_WALLET",
     DUPLICATE_ACCOUNT = "DUPLICATE_ACCOUNT",
@@ -27,18 +40,34 @@ export enum CustomErrorCode {
     STORAGE_OPERATION_FAILED = "STORAGE_OPERATION_FAILED",
     API_REQUEST_FAILED = "API_REQUEST_FAILED",
     DEPLOY_SUBMISSION_REJECTED = "DEPLOY_SUBMISSION_REJECTED",
+    DEPLOY_ADMISSION_REFUSED = "DEPLOY_ADMISSION_REFUSED",
+    DEPLOY_TOO_LARGE = "DEPLOY_TOO_LARGE",
+    DEPLOY_EXPIRED = "DEPLOY_EXPIRED",
+    DEPLOY_WINDOW_INVALID = "DEPLOY_WINDOW_INVALID",
+    VALIDATOR_NOT_BONDED = "VALIDATOR_NOT_BONDED",
+    DEPLOY_QUEUE_FULL = "DEPLOY_QUEUE_FULL",
+    DEPLOY_VERDICT_REJECTED = "DEPLOY_VERDICT_REJECTED",
+    DEPLOY_VERDICT_EXPIRED = "DEPLOY_VERDICT_EXPIRED",
+    DEPLOY_VERDICT_FAILED = "DEPLOY_VERDICT_FAILED",
+    DEPLOY_QUEUE_UNAVAILABLE = "DEPLOY_QUEUE_UNAVAILABLE",
     DEPLOY_TIMEOUT = "DEPLOY_TIMEOUT",
     HD_WALLET_ONLY_OPERATION = "HD_WALLET_ONLY_OPERATION",
     LAST_ACCOUNT_REMOVAL = "LAST_ACCOUNT_REMOVAL",
     UNKNOWN_ACCOUNT = "UNKNOWN_ACCOUNT",
     ACCOUNT_BUSY = "ACCOUNT_BUSY",
+    ACCOUNT_HIDE_REJECTED = "ACCOUNT_HIDE_REJECTED",
+    HIDDEN_ACCOUNT_UPDATE = "HIDDEN_ACCOUNT_UPDATE",
 }
 
 export enum WalletAction {
     OPEN = "OPEN",
+    // TODO(next-major): Remove DERIVE_ACCOUNT, use SAVE_ACCOUNTS for derivation and simplify the guard key.
+    /** @deprecated Use {@link WalletAction.SAVE_ACCOUNTS} instead. */
     DERIVE_ACCOUNT = "DERIVE_ACCOUNT",
     SAVE_ACCOUNTS = "SAVE_ACCOUNTS",
     SUBMIT_DEPLOY = "SUBMIT_DEPLOY",
+    EXPORT_KEYFILE = "EXPORT_KEYFILE",
+    UPDATE_WALLET = "UPDATE_WALLET",
 }
 
 export enum ReservationAction {
@@ -62,6 +91,21 @@ export enum StorageMigrationInterruptionReason {
     MIGRATION_NOT_FOUND = "MIGRATION_NOT_FOUND",
 }
 
+export enum AccountHideRejectionReason {
+    LAST_VISIBLE_ACCOUNT = "LAST_VISIBLE_ACCOUNT",
+    ROOT_ACCOUNT = "ROOT_ACCOUNT",
+}
+
+export enum PersistedStorageImportRejection {
+    INVALID_FORMAT = "INVALID_FORMAT",
+    UNKNOWN_ENVELOPE = "UNKNOWN_ENVELOPE",
+    INVALID_PASSWORD = "INVALID_PASSWORD",
+    NEWER_SCHEMA = "NEWER_SCHEMA",
+    INTERRUPTED_MIGRATION = "INTERRUPTED_MIGRATION",
+    UNKNOWN_TABLE = "UNKNOWN_TABLE",
+    STORAGE_NOT_EMPTY = "STORAGE_NOT_EMPTY",
+}
+
 export enum UnknownErrorReason {
     STORAGE = "browser storage did not report a reason",
     STORAGE_MIGRATION = "the storage migration did not report a reason",
@@ -80,6 +124,7 @@ export enum CorruptedDataSource {
 
 export enum StorageOperation {
     OPEN_DATABASE = "open the database",
+    CLEAR_DATABASE = "clear the database",
     CREATE_TABLE = "create the table",
     DROP_TABLE = "drop the table",
     RUN_TRANSACTION = "run a transaction on the table",
@@ -204,7 +249,14 @@ export class StorageOperationError extends CustomError {
     }
 }
 
+interface RetryTiming {
+    retryAtMs?: number;
+    resumeAtMs?: number;
+}
+
 export class ApiRequestError extends CustomError {
+    public readonly retryAtMs?: number;
+    public readonly resumeAtMs?: number;
     public readonly source: ApiSource;
     public readonly operation: string;
     public readonly reason: string;
@@ -215,6 +267,7 @@ export class ApiRequestError extends CustomError {
         reason: string,
         code: CustomErrorCode = CustomErrorCode.API_REQUEST_FAILED,
         status: number = 502,
+        timing?: RetryTiming,
     ) {
         super(
             code,
@@ -222,6 +275,8 @@ export class ApiRequestError extends CustomError {
             status,
         );
 
+        this.retryAtMs = timing?.retryAtMs;
+        this.resumeAtMs = timing?.resumeAtMs;
         this.source = source;
         this.operation = operation;
         this.reason = reason;
@@ -229,14 +284,166 @@ export class ApiRequestError extends CustomError {
 }
 
 export class DeploySubmissionRejectedError extends ApiRequestError {
-    constructor(operation: string, reason: string) {
+    constructor(
+        operation: string,
+        reason: string,
+        code: CustomErrorCode = CustomErrorCode.DEPLOY_SUBMISSION_REJECTED,
+        status: number = 400,
+    ) {
+        super(ApiSource.NODE, operation, reason, code, status);
+    }
+}
+
+export class DeployRefusalError extends DeploySubmissionRejectedError {
+    public readonly deployId: string;
+    public readonly retryable: boolean;
+    public readonly retryAfterMs: number | undefined;
+
+    constructor(
+        operation: string,
+        reason: string,
+        code: CustomErrorCode,
+        status: number,
+        deployId: string,
+        retryable: boolean,
+        retryAfterMs?: number,
+    ) {
+        super(operation, reason, code, status);
+
+        this.deployId = deployId;
+        this.retryable = retryable;
+        this.retryAfterMs = retryAfterMs;
+    }
+}
+
+export class DeployAdmissionRefusedError extends DeployRefusalError {
+    public readonly admissionCode: DeployAdmissionCode;
+
+    constructor(
+        operation: string,
+        reason: string,
+        admissionCode: DeployAdmissionCode,
+        deployId: string,
+    ) {
         super(
-            ApiSource.NODE,
             operation,
             reason,
-            CustomErrorCode.DEPLOY_SUBMISSION_REJECTED,
-            400,
+            CustomErrorCode.DEPLOY_ADMISSION_REFUSED,
+            503,
+            deployId,
+            true,
         );
+
+        this.admissionCode = admissionCode;
+    }
+}
+
+const DEPLOY_REJECTION_ERROR_CODES: Readonly<Record<DeployRejectionCode, CustomErrorCode>> = {
+    deploy_too_large: CustomErrorCode.DEPLOY_TOO_LARGE,
+    deploy_expired: CustomErrorCode.DEPLOY_EXPIRED,
+    invalid_deploy_window: CustomErrorCode.DEPLOY_WINDOW_INVALID,
+    validator_not_bonded: CustomErrorCode.VALIDATOR_NOT_BONDED,
+};
+
+export class DeployRefusedError extends DeployRefusalError {
+    public readonly rejectionCode: DeployRejectionCode;
+
+    constructor(
+        operation: string,
+        reason: string,
+        rejectionCode: DeployRejectionCode,
+        deployId: string,
+        status: number,
+    ) {
+        super(
+            operation,
+            reason,
+            DEPLOY_REJECTION_ERROR_CODES[rejectionCode],
+            status,
+            deployId,
+            rejectionCode === "invalid_deploy_window",
+        );
+
+        this.rejectionCode = rejectionCode;
+    }
+}
+
+export class DeployQueueRefusedError extends DeployRefusalError {
+    public readonly queueCode: DeployQueueRefusalCode;
+    public readonly queueCause?: DeployQueueCause;
+
+    constructor(
+        operation: string,
+        reason: string,
+        queueCode: DeployQueueRefusalCode,
+        deployId: string,
+        retryAfterMs: number | undefined,
+        queueCause?: DeployQueueCause,
+    ) {
+        super(
+            operation,
+            reason,
+            queueCode === "deploy_queue_full"
+                ? CustomErrorCode.DEPLOY_QUEUE_FULL
+                : CustomErrorCode.DEPLOY_QUEUE_UNAVAILABLE,
+            503,
+            deployId,
+            queueCode !== "deploy_queue_full" ||
+                queueCause === "deployer_share",
+            retryAfterMs,
+        );
+
+        this.queueCode = queueCode;
+        this.queueCause =
+            queueCode === "deploy_queue_full" ? queueCause : undefined;
+    }
+}
+
+const DEPLOY_VERDICT_ERROR_CODES: Readonly<
+    Record<DeployVerdictStatus, CustomErrorCode>
+> = {
+    [DeployStatus.REJECTED]: CustomErrorCode.DEPLOY_VERDICT_REJECTED,
+    [DeployStatus.EXPIRED]: CustomErrorCode.DEPLOY_VERDICT_EXPIRED,
+    [DeployStatus.FAILED]: CustomErrorCode.DEPLOY_VERDICT_FAILED,
+};
+
+const DEPLOY_VERDICT_MESSAGES: Readonly<Record<DeployVerdictStatus, string>> = {
+    [DeployStatus.REJECTED]:
+        "was rejected by the node when its deploy queue released it, and never executed",
+    [DeployStatus.EXPIRED]:
+        "expired without its effects reaching finalized state",
+    [DeployStatus.FAILED]: "executed and failed, so its effects did not apply",
+};
+
+export class DeployVerdictError extends CustomError {
+    public readonly deployId: string;
+    public readonly state: DeployVerdictStatus;
+    public readonly detail: string | undefined;
+
+    constructor(deployId: string, state: DeployVerdictStatus, detail?: string) {
+        super(
+            DEPLOY_VERDICT_ERROR_CODES[state],
+            `Deploy ${deployId} ${DEPLOY_VERDICT_MESSAGES[state]}${detail ? `: ${detail}` : ""}`,
+            422,
+        );
+
+        this.deployId = deployId;
+        this.state = state;
+        this.detail = detail;
+    }
+}
+
+export class DeploySubmissionUnknownError extends ApiRequestError {
+    public readonly deployId: string;
+
+    constructor(operation: string, reason: string, deployId: string) {
+        // TODO(next-major): Report a dedicated DEPLOY_SUBMISSION_UNKNOWN code
+        // and say in the reason that the outcome is unknown; it keeps the
+        // API_REQUEST_FAILED code and the reason that a failed submission
+        // had before.
+        super(ApiSource.NODE, operation, reason);
+
+        this.deployId = deployId;
     }
 }
 
@@ -388,6 +595,35 @@ export class AccountBusyError extends CustomError {
     }
 }
 
+export class AccountHideRejectedError extends CustomError {
+    public readonly walletId: string;
+    public readonly accountId: string;
+    public readonly reason: AccountHideRejectionReason;
+
+    constructor(
+        walletId: string,
+        accountId: string,
+        reason: AccountHideRejectionReason,
+        message: string = `Account ${accountId} of the wallet ${walletId} cannot be hidden (${reason})`,
+    ) {
+        super(CustomErrorCode.ACCOUNT_HIDE_REJECTED, message, 409);
+
+        this.walletId = walletId;
+        this.accountId = accountId;
+        this.reason = reason;
+    }
+}
+
+export class HiddenAccountUpdateError extends CustomError {
+    constructor(public readonly accountId: string) {
+        super(
+            CustomErrorCode.HIDDEN_ACCOUNT_UPDATE,
+            `Hidden account ${accountId} cannot be updated`,
+            409,
+        );
+    }
+}
+
 export class UnknownAccountError extends CustomError {
     public readonly walletId: string;
     public readonly accountId: string;
@@ -438,6 +674,14 @@ export class NetworkBusyError extends CustomError {
         super(CustomErrorCode.NETWORK_BUSY, message, 409);
 
         this.networkId = networkId;
+    }
+}
+
+export class StorageBusyError extends CustomError {
+    constructor(
+        message: string = "Persisted storage is busy: a storage export, import or clear cannot run together with storage writes. Try again when the running operation finishes",
+    ) {
+        super(CustomErrorCode.STORAGE_BUSY, message, 409);
     }
 }
 
@@ -555,11 +799,94 @@ export class StorageMigrationRollbackError extends StorageSchemaError {
     }
 }
 
+export class PersistedStorageExportError extends StorageSchemaError {
+    public readonly reason: string;
+    public readonly exportError: unknown;
+
+    constructor(
+        reason: string,
+        exportError: unknown,
+        message: string = `Persisted storage could not be exported: ${reason}. Storage was only read and is left untouched`,
+    ) {
+        super(
+            CustomErrorCode.PERSISTED_STORAGE_EXPORT_FAILED,
+            message,
+            500,
+            true,
+        );
+
+        this.reason = reason;
+        this.exportError = exportError;
+    }
+}
+
+export class PersistedStorageImportRejectedError extends StorageSchemaError {
+    public readonly rejection: PersistedStorageImportRejection;
+    public readonly reason: string;
+
+    constructor(
+        rejection: PersistedStorageImportRejection,
+        reason: string,
+        message: string = `Persisted storage dump was rejected (${rejection}): ${reason}. Storage was left untouched`,
+    ) {
+        super(
+            CustomErrorCode.PERSISTED_STORAGE_IMPORT_REJECTED,
+            message,
+            422,
+            true,
+        );
+
+        this.rejection = rejection;
+        this.reason = reason;
+    }
+}
+
+export class PersistedStorageImportError extends StorageSchemaError {
+    public readonly reason: string;
+    public readonly importError: unknown;
+    public readonly rollbackFailures: string[];
+
+    constructor(
+        reason: string,
+        importError: unknown,
+        rollbackFailures: string[],
+        message: string = rollbackFailures.length
+            ? `Persisted storage dump could not be imported (${reason}) and its rollback did not complete (${rollbackFailures.join("; ")}). Storage holds part of the dump`
+            : `Persisted storage dump could not be imported: ${reason}. Storage holds none of the dump records`,
+    ) {
+        super(
+            CustomErrorCode.PERSISTED_STORAGE_IMPORT_FAILED,
+            message,
+            500,
+            !rollbackFailures.length,
+        );
+
+        this.reason = reason;
+        this.importError = importError;
+        this.rollbackFailures = rollbackFailures;
+    }
+}
+
+export class PersistedStorageImportInterruptedError extends StorageSchemaError {
+    constructor(
+        message: string = "A persisted storage import did not finish, so the storage holds part of a dump. Import the dump again or clear the storage",
+    ) {
+        super(
+            CustomErrorCode.PERSISTED_STORAGE_IMPORT_INTERRUPTED,
+            message,
+            409,
+            false,
+        );
+    }
+}
+
 export class BalanceUnavailableError extends CustomError {
+    public readonly retryAtMs?: number;
+    public readonly resumeAtMs?: number;
     public readonly address: Address;
     public readonly reason: string;
 
-    constructor(address: Address, reason: string) {
+    constructor(address: Address, reason: string, timing?: RetryTiming) {
         super(
             CustomErrorCode.BALANCE_UNAVAILABLE,
             `Balance of ${address} could not be read: ${reason}`,
@@ -568,5 +895,7 @@ export class BalanceUnavailableError extends CustomError {
 
         this.address = address;
         this.reason = reason;
+        this.retryAtMs = timing?.retryAtMs;
+        this.resumeAtMs = timing?.resumeAtMs;
     }
 }

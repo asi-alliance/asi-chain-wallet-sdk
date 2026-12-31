@@ -73,7 +73,9 @@ delete(id: string): Promise<Wallet>              // drops it from memory, then d
 deletePersisted(wallet: Wallet): Promise<void>   // removes accounts, reservations, and signer from storage
 getBySignerId(signerId: string): Wallet | null
 deriveAccount(walletId, accountName, passwordProvider): Promise<IDerivedAccount>
-removeAccount(walletId, accountId): Promise<Account>
+hideAccount(walletId, accountId): Promise<Account>
+unhideAccount(walletId, accountId): Promise<Account>
+removeAccount(walletId, accountId): Promise<Account> // @deprecated, use hideAccount
 renameAccount(walletId, accountId, name): Promise<void>
 getAccount(walletId, accountId): Account          // delegates to Wallet.getAccount
 getPublicWalletsMetadata(): Promise<IWalletMetadata[]>
@@ -89,9 +91,11 @@ arrives through the `SecretsProvider` instead (see
 keyfiles and stored records identify a wallet by its `signerId`. Keyfile account
 import uses it to find the open wallet a set of accounts belongs to.
 
-`IWalletMetadata = { signerId, type, accounts: IAccountMetadata[] }` is the
-lightweight, non-secret listing used by UIs to render closed wallets. Its
-`accounts` are sorted by derivation index through
+`IWalletMetadata = { signerId, type, accounts, hiddenAccounts? }` is the
+lightweight, non-secret listing used by UIs to render closed wallets. `accounts`
+contains visible entries. The SDK supplies `hiddenAccounts` separately, and
+the property stays optional for callers that construct metadata themselves.
+Both lists are sorted by derivation index through
 `KeyDerivationService.compareIndexes`, the same rule `AccountManager` applies, so
 a closed wallet lists its accounts in the order they will appear once it is
 opened rather than in storage insertion order.
@@ -209,7 +213,9 @@ This manager owns the reservation change notification. `Client` passes a single
 the picture re-fires it: `create`, `remove`, `removeByFilter`, `clear`,
 `removeNetworkReservations` (in a `finally`, so a partial failure still notifies),
 plus the `onAdded` / `onReplaced` / `onRemoved` / `onConfirmed` / `onExpired`
-callbacks it subscribes on each adapter. `Client` turns that one callback into
+/ `onReleased` / `onReleaseFailed` callbacks it subscribes on each adapter (a
+verdict release notifies like a confirmation, and so does a release whose
+storage delete failed, because the reservation already left memory). `Client` turns that one callback into
 the `reservationsChanged` event with `getReservationsByWallet()` as the payload,
 so no caller has to wire adapter callbacks itself. `onReplaced` and `onRemoved`
 are new: an externally managed reservation can be rewritten or dropped without
@@ -246,11 +252,17 @@ reads.
 In-memory tracker for active reservations. Each reservation is watched by a
 `DeployStatusPoller` bound to that reservation's own network (through
 `ApiClientManager.createNetworkContext`) and also gets an expiration timer;
-confirmation or expiry removes it and fires the matching callback. A poller
-failure (error or watch timeout) only stops the watcher and fires `onFailed` —
-the reservation and its expiration timer stay, so the deploy status being unknown
-keeps the funds locked until the reservation genuinely expires. Implements
-`IClosable` (see [ClosableDomain](DOMAINS.md#closabledomain-srcdomainsclosabledomainindexts)).
+confirmation, a deploy verdict (`Rejected`, `Expired`, `Failed`) or expiry
+removes it and fires the matching callback. Any other poller failure (a polling
+error or the watch timeout) only stops the watcher and fires `onFailed` — the
+reservation and its expiration timer stay, so the deploy status being unknown
+keeps the funds locked until the reservation genuinely expires. On the `rust`
+profile the watch timeout is the reservation's remaining lifetime instead of
+the fixed `DEPLOY_STATUS_POLLING_TIMEOUT`, because a queued deploy can outlive
+the fixed timeout and still land. The expiration timer is set through
+`setLongTimeout`, so an expiry further away than `MAX_TIMER_DELAY_MS` (about
+24.8 days) does not fire early. Implements `IClosable` (see
+[ClosableDomain](DOMAINS.md#closabledomain-srcdomainsclosabledomainindexts)).
 
 It extends `ItemManager<ITransactionReservation>`, so the map, the filtered
 reads, and `clear` come from there instead of being reimplemented over a private
@@ -317,6 +329,7 @@ interface ITransactionReservationsManagerOptions {
     onConfirmed?(reservation): void;
     onExpired?(reservation): void;
     onFailed?(reservation, error: Error): void;
+    onReleased?(reservation, verdict: DeployVerdictError): void;
     watchCallbacks?: IDeployWatchCallbacks;
     watchOptions?: IDeployWatchOptions;
 }
@@ -329,8 +342,16 @@ does not fire `onRemoved` per reservation: it is the bulk path behind a network
 wipe, which notifies once at the manager level instead of once per record.
 
 `onFailed` is a notification, not a release signal: the reservation survives it
-and is dropped only by `onConfirmed` or `onExpired`, which are the two callbacks
-`ReservationAdapter` uses to delete the stored record.
+and is dropped only by `onConfirmed`, `onExpired` or `onReleased`, which are the
+callbacks `ReservationAdapter` uses to delete the stored record.
+
+On a verdict the manager notifies the watch subscribers' `onVerdict`, releases
+the reservation, and waits for the release callback to settle before notifying
+watch subscribers' `onError` with the same `DeployVerdictError`. Subscribers
+that join during release can receive the verdict immediately and receive
+`onError` when release finishes. Option callbacks and subscribers run in isolation
+(`runProtected`, failures go to `console.error`), so a throwing or rejecting
+callback neither blocks the other subscribers nor the release.
 
 ---
 
@@ -646,8 +667,10 @@ sorts the rest newest-first. `paginatePendingTransactions` serves the
 pending-only source and is a plain slice of that list.
 
 A pending row is not necessarily newer than every indexed one — a reservation
-lives up to `RESERVATION_EXPIRATION_TIME`, and the indexer keeps returning older
-history — so the requested page cannot be split between the two sources.
+lives up to its profile's reservation TTL (`RESERVATION_EXPIRATION_TIME` on
+`scala`, `DEPLOY_PENDING_EXPIRATION_TIME` on `rust`), and the indexer keeps
+returning older history — so the requested page cannot be split between the two
+sources.
 `createHistoryWindow` widens the indexer request instead: the executed offset is
 the caller's offset minus the pending count (floored at `0`) and the executed
 limit is the caller's limit plus the pending count, which guarantees the merged
@@ -685,13 +708,60 @@ the indexer has caught up resolves them.
 
 ## Persistence orchestration
 
+### Persisted storage backups
+
+```ts
+ExportPersistedStorageService.exportPersistedStorage(passwordProvider: SecretsProvider, options?: IStorageFabricOptions): Promise<IPersistedStorageDump>
+ImportPersistedStorageService.importPersistedStorage(source: unknown, passwordProvider: SecretsProvider, options?: IStorageFabricOptions): Promise<void>
+StorageBootstrap.clear(storageOptions?: IStorageFabricOptions): Promise<void>
+```
+
+These operations open the selected storage driver directly and work without a
+booted `Client`. Pass `browserStorageName` to select an IndexedDB database or
+`nodeStorageDir` to select a Node.js directory. With no location supplied, they
+use the database already bound to the wallet runtime, even after the client
+closes. Before the runtime selects a database, they use the environment default
+(`AppDatabase` or `./storage`). An explicit location applies to that operation
+alone. Export reads the chosen source. Import and clear affect only the chosen
+destination.
+
+- Export returns an `asi-wallet-storage-dump` object (format version `1`). It
+  stores the SDK's data tables together under the backup password. Existing
+  wallet and reservation ciphertext remains encrypted inside the dump. The
+  envelope exposes the format version, creation time, storage schema version,
+  and any interrupted-migration marker. The encrypted content includes a copy
+  of the schema version and migration marker that import checks against the
+  envelope.
+- Import accepts parsed data or a JSON string. It checks the format and storage
+  versions, decrypts and validates the table records and their references, and
+  checks the destination for existing records before restoring data. A dump
+  with an interrupted migration or a newer schema is rejected. Export also
+  rejects invalid records in a compatible, clean schema. A legacy custom
+  network with a blank name is one example. Rename that network before export.
+- `StorageAccessGuard` takes an exclusive lock for export, import, and clear
+  on the selected database. Conflicting guarded access to the same database
+  can raise `StorageBusyError`. Browser coordination uses a Web Lock per database
+  where available, with an in-process fallback. Node.js coordinates across
+  processes using a lock scoped to the resolved storage directory.
+- If restore fails after starting to write, it rolls back its writes in the
+  destination. If restore is interrupted, its marker blocks startup and export
+  for that database. A subsequent import into the same database clears the
+  incomplete restore before applying the validated dump.
+- `StorageBootstrap.clear` explicitly deletes data from the SDK's tables and
+  removes the schema record, even when startup fails. It refuses to clear a store
+  with records in unrecognized tables. When clearing or restoring the wallet
+  runtime's database, await `client.close()` first and create a fresh client
+  afterwards to load the restored state.
+
 ### StorageBootstrap (`src/services/StorageBootstrap/index.ts`)
 
 The ordered startup of the whole storage layer. `Client.create` calls it instead
-of `StorageManager.init` directly.
+of `StorageManager.init` directly. Startup binds the runtime's repositories,
+schema metadata, and optional insensitive account cache to the same storage.
 
 ```ts
 StorageBootstrap.init(options?: IStorageBootstrapOptions): Promise<void>
+StorageBootstrap.clear(storageOptions?: IStorageFabricOptions): Promise<void>
 StorageBootstrap.close(): void
 
 interface IStorageBootstrapOptions {
@@ -703,7 +773,8 @@ interface IStorageBootstrapOptions {
 The order is the point:
 
 1. Open the schema metadata table on its own. It has to be readable before
-   anything else is touched.
+   anything else is touched. An unfinished import raises
+   `PersistedStorageImportInterruptedError`.
 2. `runner.assertCompatible()` — **before** any other table is created. A newer
    schema, a malformed migration chain, or an interrupted previous migration
    aborts here, while storage is still untouched.
@@ -782,7 +853,8 @@ fresh storage gets stamped on first use.
 ### StorageManager (`src/services/StorageManager/index.ts`)
 
 Static façade over the four repositories (signers, accounts, transaction
-reservations, custom networks). Signer secrets and reservations are encrypted on
+reservations, custom networks) in the wallet runtime's selected database.
+Signer secrets and reservations are encrypted on
 write (the former with the wallet password, the latter with the signer's data
 key); custom-network records are non-secret and stored as plaintext. Also
 composes/decomposes the `Wallet` aggregate.
@@ -813,8 +885,8 @@ deleteTransactionReservationsBySignerId(signerId) // used when a wallet is delet
 
 // custom networks
 getCustomNetworks(): Promise<IPersistedNetworkRecord[]> // no isDefault: restore assigns it
-saveCustomNetwork(network: INetworkRecord): Promise<void>
-updateCustomNetwork(network: INetworkRecord): Promise<void>
+saveCustomNetwork(network: INetworkRecordInput): Promise<void>   // accepts a config without nativeTokenDecimals
+updateCustomNetwork(network: INetworkRecordInput): Promise<void>
 deleteCustomNetwork(id: NetworkId): Promise<void>
 
 clear(): Promise<void>
@@ -844,7 +916,7 @@ NetworkManager.initialize(networksConfig: TNetworksConfig, defaultNetwork?: Netw
 
 addNetwork(name: NetworkName, config: INetworkConfig): Promise<INetworkRecord> // @SerializeNetworkWrite
 updateNetwork(id: NetworkId, update: INetworkUpdate): Promise<void>            // @EnsureNetworkIsIdle @SerializeNetworkWrite
-removeNetwork(id: NetworkId): Promise<void>                                    // @EnsureNetworkIsIdle @SerializeNetworkWrite
+removeNetwork(id: NetworkId): Promise<INetworkRecord>                          // @EnsureNetworkIsIdle @SerializeNetworkWrite
 ```
 
 Every write follows the same order: build and validate the new record with the
@@ -866,13 +938,24 @@ through storage. The fabric refuses to update a built-in record, and
 `NetworkConfigProvider.set` refuses to store one (see `DOMAINS.md`).
 
 Because the record is validated before it is persisted, a stored config always
-carries a validated `nodeApiProfile`.
+carries a validated `nodeApiProfile` and the resolved `nativeTokenDecimals` (8
+when the caller did not set it); only rows stored before that field existed lack
+it. On startup, malformed custom network rows are skipped with a warning and
+left in storage.
 
 ### InsensitiveCacheStorageManager (`src/services/InsensitiveCacheStorageManager/index.ts`)
 
 Static façade over `InsensitiveCacheStorageRepository`. Opt-in via the
 `withInsensitiveCacheStorage` client flag; caches non-secret account data
-(currently `{ id, address }`) so addresses can be listed while wallets are locked.
+(`{ id, address, publicKey }`) so addresses can be listed while wallets are locked.
+
+The SDK reconciles the cache with persisted accounts when
+`Client.getInsensitiveAccountsData()` reads it. It also repairs missing or
+stale entries for available accounts when a wallet opens. Recovery uses the
+live account when available and verifies existing cached public keys against
+stored account fingerprints. Removed and hidden accounts are filtered from
+results even if a stale entry could not be deleted. Cache recovery and clear
+are coordinated so that a late write cannot repopulate the cleared cache.
 
 ```ts
 init(): Promise<void>
@@ -890,7 +973,6 @@ close(): void
 
 ```ts
 InsensitiveCacheStorageSerializer.serialize(account: Account): IInsensitiveCacheRecord
-// { id: account.getId(), address: account.getAddress() }
 ```
 
 ---
@@ -946,7 +1028,7 @@ Builds keyfile envelopes and serializes transaction exports. Replaces the former
 
 ```ts
 ExportKeyfileService.exportAccountKeyfile(account: Account): IAccountKeyfile
-ExportKeyfileService.exportWalletKeyfile(wallet, passwordProvider): Promise<IWalletKeyfile>
+ExportKeyfileService.exportWalletKeyfile(wallet, passwordProvider, persistedNextDerivationIndex?): Promise<IWalletKeyfile>
 ExportKeyfileService.exportTransactions(transactions: Transaction[], format?: ExportFormat): string
 ExportKeyfileService.transactionsToCsv(transactions: Transaction[]): string
 ExportKeyfileService.toJSON(data: unknown): string
@@ -964,11 +1046,18 @@ now names the underlying reason through `getErrorMessage` instead of the flat
 `Wallet keyfile cannot be created` — the error class stays the same, so the
 taxonomy is unchanged, but a failed export is diagnosable.
 
+Export takes a wallet guard scoped to the signer, so conflicting account
+mutations, imports, and wallet removal can raise `WalletActionInProgressError`.
+For HD wallets, export carries the higher of the wallet's counter and the
+persisted counter supplied by the client.
+
 The keyfile builders return objects; only `exportTransactions` returns a string
 (pretty-printed JSON by default, or CSV built from `TRANSACTIONS_CSV_HEADERS`
 with RFC-4180 quoting). `toJSON` is exposed so a caller that wants a downloadable
-file gets the same 2-space formatting the SDK uses. The CSV no longer has a
-`Note` column: `Transaction.note` was removed, and the column was always empty.
+file gets the same 2-space formatting the SDK uses. CSV cells starting with
+`=`, `+`, `-`, `@`, a tab, or a carriage return are prefixed with an
+apostrophe before CSV quoting to prevent spreadsheet formula interpretation.
+JSON preserves the original field values.
 
 ### ImportKeyfileService (`src/services/ImportKeyfileService/index.ts`)
 
@@ -1156,7 +1245,8 @@ private get api(): NodeApiAdapter {
 ```
 
 `AccountDataService` also keeps an `ApiClientManager` because it needs
-`getCurrentNetworkId()` for history mapping. `AssetsService` and
+`getCurrentNetworkId()` for history mapping and `createNetworkContext` for a
+history read of an explicit network. `AssetsService` and
 `TransactionService` use the provider only to pick Rholang terms by profile, via a
 `private get terms()`. The division of labour: the adapter shapes and sends the
 request, the service owns response interpretation and its own fallbacks.
@@ -1166,10 +1256,10 @@ request, the service owns response interpretation and its own fallbacks.
 Submits deploys and reads deploy status through the node API adapter.
 
 ```ts
-submitSignedDeploy(deploy: SignedResult): Promise<string | undefined> // returns extracted deployId
+submitSignedDeploy(signedDeploy: SignedResult): Promise<string>       // the acknowledged deployId
 exploreDeployData(rholangCode: string): Promise<any>                  // returns result.expr
 getDeploy(deployHash: string): Promise<any>
-isDeployFinalized(deploy: any): Promise<boolean>                      // faultTolerance >= SCALA_FAULT_TOLERANCE_THRESHOLD
+isDeployFinalized(deploy: IDeployInfo): Promise<boolean>              // NodeApiAdapter.isDeployFinalized of the active profile
 getDeployStatus(deployHash: string): Promise<IDeployStatusResult>
 ```
 
@@ -1179,23 +1269,44 @@ enum DeployStatus {
     INCLUDED_IN_BLOCK,
     FINALIZED,
     CHECK_ERROR,
+    REJECTED,
+    EXPIRED,
+    FAILED,
 }
 type IDeployStatusResult =
     | { status: DEPLOYING | INCLUDED_IN_BLOCK | FINALIZED }
-    | { status: CHECK_ERROR; errorMessage: string };
+    | { status: CHECK_ERROR; errorMessage: string }
+    | { status: REJECTED | EXPIRED | FAILED; detail?: string };
 ```
 
 `submitSignedDeploy` and `exploreDeployData` throw `ApiRequestError`
-(`source: ApiSource.NODE`) instead of a `DeployService.*: <message>` string, so a
-caller can tell a node failure from a validation failure without parsing text.
-`submitSignedDeploy` narrows one case further: when the node answered with a
-client-error status (`isRejectedByServer`, HTTP `4xx`), it throws
-`DeploySubmissionRejectedError` (a subclass of `ApiRequestError`, status `400`),
-which means the deploy was refused for good. A missing response, a timeout, or a
-`5xx` stays a plain `ApiRequestError`, because the deploy may still have been
-accepted.
+(`source: ApiSource.NODE`) or one of its subclasses instead of a
+`DeployService.*: <message>` string, so a caller can tell a node failure from a
+validation failure without parsing text.
+
+`submitSignedDeploy` returns the deploy id the node acknowledged, after checking
+it against the signature (case-insensitive); HTTP `409` `duplicate_deploy`
+returns the signature, because the node already has the deploy. It no longer
+resolves to `undefined`: a missing, non-string or different id in a successful
+answer throws `DeploySubmissionUnknownError`. A failed request is classified
+from the node's status and `error` code into `DeployAdmissionRefusedError`,
+`DeployQueueRefusedError` (with `retryAfterMs` from `Retry-After` and
+`queueCause` from the body), `DeployRefusedError`, a plain
+`DeploySubmissionRejectedError` for any other `4xx`, or
+`DeploySubmissionUnknownError` when the deploy may still have been accepted.
+The refusal `reason`, the plain `DeploySubmissionRejectedError` included, is the
+node's `message` when the body has one. The full
+order is under
+[CustomError](DOMAINS.md#customerror-srcdomainscustomerrorindexts). The service
+submits once and never resends.
 `NodeApiAdapter.getDeployStatus` fills `errorMessage` through `getErrorMessage`,
 so a `CHECK_ERROR` never carries `[object Object]` or an empty string.
+
+Finalization depends on the profile: `scala` compares `faultTolerance` with
+`SCALA_FAULT_TOLERANCE_THRESHOLD`, `rust` requires
+`finalizationState === "Finalized"`. On `rust`, `getDeployStatus` also asks the
+validator for its verdict and can return `REJECTED`, `EXPIRED` or `FAILED` (see
+[NodeApiAdapter](DOMAINS.md#nodeapiadapter-srcdomainsnodeapiadapterindexts-nodeapiadapterscala-nodeapiadapterrust)).
 
 ### BlockService (`src/services/BlockService/index.ts`)
 
@@ -1206,6 +1317,13 @@ getLatestBlockNumber(): Promise<number>               // INVALID_BLOCK_NUMBER on
 isValidatorActive(): Promise<boolean>
 ```
 
+`getLatestBlockNumber` delegates to `NodeApiAdapter.getLatestBlockNumber`, which
+knows where the number lives for the profile (flat `blockNumber` of
+`/api/blocks` on `scala`, `blockInfo.blockNumber` of `/api/blocks/1?view=summary`
+on `rust`). Any failure, a Rust validation error included, becomes
+`INVALID_BLOCK_NUMBER`, and signing refuses that value. `getLatestBlock` reads
+`/api/blocks` without a depth, as before; it is no longer on the signing path.
+
 ### AccountDataService (`src/services/AccountDataService/index.ts`)
 
 Reads and maps transaction history (transfers + deployments) from the indexer.
@@ -1215,17 +1333,26 @@ Recoverable network/CORS errors are swallowed and return an empty list.
 getTransactionHistory(address: string, publicKey: string, pagination?: Pagination, networkId?: NetworkId): Promise<Transaction[]>
 ```
 
+Without `networkId` the history is read through the injected `NodeApiProvider`
+and mapped to the current network id. With an explicit `networkId` it is read
+through `ApiClientManager.createNetworkContext(networkId)`, so the request goes
+to that network's indexer and the rows carry that network id, whichever network
+is selected. `Client.getTransactionsHistory` passes the network it merges
+pending rows for, so both halves of the history come from the same network.
+
 ### AssetsService (`src/services/AssetsService/index.ts`)
 
 Balance reads via an exploratory deploy.
 
 ```ts
-getBalance(address: Address, asset: Asset): Promise<IBalanceData> // { amount: bigint; asset }
+getNativeBalance(address: Address, options?: IReadOptions): Promise<IBalanceData>
+getBalance(address: Address, asset: Asset, options?: IReadOptions): Promise<IBalanceData> // { amount: bigint; asset }
 ```
 
-Validates the address first (throws on invalid). The balance term comes from
-`this.terms.createCheckBalanceDeploy(address)`, so the vault contract it addresses
-follows the active network's profile.
+Validates the address first. Both methods build the balance term using the
+service's `NodeApiProvider`. `getNativeBalance` also uses that provider's
+current network to construct the returned native asset with the correct
+precision.
 
 **The zero-balance fallback is gone.** A read that cannot be trusted now throws
 `BalanceUnavailableError` (status `502`) carrying the address and a reason, so
@@ -1236,13 +1363,18 @@ raise it:
   underlying message, read through `getErrorMessage` so a silent failure still
   names the node api rather than producing an empty string;
 - the node answers with `ExprString`, which is how the vault reports its own
-  error;
-- `ExprInt` carries something that is not a non-negative integer — validated
-  through `parseAtomicAmount`, so an overflowing or fractional value is rejected
-  instead of being coerced;
-- no expression comes back at all.
+  error; the reason is the vault's message when it is a non-empty string, and
+  "the vault returned an empty or malformed error" otherwise;
+- `ExprInt` or `ExprBigInt` carries an invalid amount. The service accepts a
+  non-negative safe integer number or a canonical decimal integer string in
+  `0 … MAX_UINT256`. It rejects negative zero and malformed values, including
+  fractional and exponent notation preserved by the exploratory response
+  parser;
+- no expression comes back at all, or the expression is `null`.
 
-Only a genuine `ExprInt` amount resolves. Callers that previously relied on a
+Only a genuine `ExprInt` or `ExprBigInt` amount resolves. The Rust node may
+return the balance as `ExprBigInt` and as a decimal string, even for small
+values; both forms are read exactly, without passing through `Number`. Callers that previously relied on a
 falsy balance to mean "empty account" have to handle the error explicitly.
 
 ### TransactionService (`src/services/TransactionService/index.ts`)
@@ -1267,7 +1399,7 @@ interface ITransferDetails {
     amount: bigint;
     asset: Asset;
     phloLimit?: number;
-    phloPrice?: number;
+    phloPrice?: PhloPrice; // number | string | bigint
     shardId?: string;
 }
 interface ITransferPayload {
@@ -1283,7 +1415,7 @@ interface IDeployPayload {
     signer: Signer;
     term: string;
     phloLimit?: number;
-    phloPrice?: number;
+    phloPrice?: PhloPrice; // number | string | bigint
     shardId?: string;
     passwordProvider?: SecretsProvider; // optional when a signing session is active
 }
@@ -1293,17 +1425,32 @@ interface IDeployPayload {
 `deploy` takes an arbitrary `term` from the caller.
 
 `signDeploy` is the shared core and is now **public**, because a caller that
-submits the deploy itself needs exactly this half: validate the payload through
-`validateDeployPayload` (`ensureValid` turns a rejection into a thrown error) →
-read the latest block number → build the appropriate `TSigningContext` (HD adds
-`index`) → assemble the `DeployData` → serialize + `blake2b-256` hash + sign, and
-return the `SignedResult`. Defaults `phloLimit`/`phloPrice` from config and
-`shardId` to `"root"`, and sets `validAfterBlockNumber` to the chain head minus
-one.
+submits the deploy itself needs exactly this half: resolve the node API adapter
+of the current network → resolve its signing shard and fee bounds
+(`nodeApiProvider.getNetworkSession().getSigningParameters(shardId)`) →
+validate the payload through `validateDeployPayload`
+with the adapter's price bound, that minimum and that maximum (`ensureValid` turns a rejection
+into a thrown error) → resolve the phlo values with `createDeployPhlo` (an overflowing
+`phloLimit * phloPrice` is refused here, before any request) → read the latest
+block number → build the appropriate `TSigningContext` (HD adds `index`) →
+assemble the `DeployData` with the price in the adapter's format
+(`toDeployPhloPrice`) → serialize with the adapter (`serializeDeployData`) +
+`blake2b-256` hash + sign, and return the `SignedResult`. Defaults
+`phloLimit` from config (or to the node maximum when it is lower), `phloPrice`
+to the node minimum and `shardId` to the resolved shard, and sets
+`validAfterBlockNumber` to the chain head minus one.
+
+The adapter is resolved once per call, so the bound, the price format and the
+signed bytes always belong to one profile. `TransactionService` itself does not
+pin the network: a direct `transfer` / `deploy` call (outside `Client`,
+`Wallet`, or `ReservationAdapter`, which run inside `runNetworkOperation`) must
+not let the current network change between signing and submission, because a
+deploy signed for one profile is refused by the node of the other.
 
 `deploy` is `signDeploy` followed by `submitSignedDeploy`, which pushes the
-signed envelope through `DeployService` and fails when the response carries no
-deploy id. `transfer` is the same split: `signTransfer` validates the recipient,
+signed envelope through `DeployService` and returns its result unchanged
+(`DeployService` already fails with `DeploySubmissionUnknownError` when the
+response carries no matching deploy id). `transfer` is the same split: `signTransfer` validates the recipient,
 builds the transfer term, and signs it through `signDeploy`. Because validation
 lives in `signDeploy`, every path that signs a deploy is validated the same way —
 the ad-hoc phlo checks that used to sit in `transfer` are gone, along with the
@@ -1311,38 +1458,120 @@ the ad-hoc phlo checks that used to sit in `transfer` are gone, along with the
 
 `signTransfer` and `submitSignedDeploy` are public so that `ReservationAdapter`
 can sign first, persist the reservation under the known deploy id, and submit
-afterwards. When the node answers a submission with a `4xx` status,
-`DeployService` raises `DeploySubmissionRejectedError` instead of the generic
-`ApiRequestError`, which is the signal the adapter uses to release the
-reservation.
+afterwards. A refusal (`DeploySubmissionRejectedError` and its
+`DeployRefusalError` subclasses) is the signal the adapter uses to release the
+reservation; `DeploySubmissionUnknownError` keeps it, and the adapter watches
+the locally signed deploy id.
 
 ### DeployStatusPoller (`src/services/DeployStatusPoller/index.ts`)
 
-Polls a deploy until finalized or timed out. Extends `ApiWorker`, so it is
+Polls a deploy until it is finalized, gets a verdict, or times out. Extends `ApiWorker`, so it is
 constructed with the `INetworkContext` of the network the deploy was submitted
 to and keeps polling that network even after the active one changes.
 
 ```ts
-new DeployStatusPoller(networkContext: INetworkContext)
+new DeployStatusPoller(networkContext: INetworkContextInput)
 
 watch(deployId, callbacks?: IDeployWatchCallbacks, options?: IDeployWatchOptions): IDeployWatchHandle
 waitFor(deployId, options?: IDeployWatchOptions): Promise<IDeployConfirmedResult>
 ```
 
+```ts
+interface IDeployWatchCallbacks {
+    onSnapshot?: (snapshot: IDeployMonitorSnapshot) => void; // Rust monitor
+    onConfirmed?: (result: IDeployConfirmedResult) => void;
+    onError?: (error: Error) => void;
+    onStatus?: (status: IDeployStatusResult, deployId: string) => void;
+    onVerdict?: (error: DeployVerdictError) => void;
+}
+
+interface IDeployWatchOptions {
+    startedAtMs?: number;
+    initialIntervalMs?: number;
+    intervalMs?: number; // @deprecated, use initialIntervalMs for adaptive polling
+    timeoutMs?: number;
+}
+```
+
 `IDeployWatchHandle = { cancel(): void; done: Promise<IDeployConfirmedResult> }`.
-Defaults: 5s interval, 180s timeout. Re-entrancy is guarded so ticks never overlap.
+Standalone watches default to a 5-second fixed interval and a 180-second
+timeout. An explicit `intervalMs` keeps a fixed cadence. A positive, finite
+`initialIntervalMs` sets the delay before the second primary check and enables
+adaptive polling, taking precedence over `intervalMs`. `startedAtMs` supplies
+the operation's creation timestamp for the adaptive schedule. Rust reservation
+watches use adaptive polling by default, take their age from the reservation's
+original timestamp, and use its remaining lifetime for their timeout.
+
+| Deploy age | Adaptive validator interval | Adaptive observer interval |
+| --- | ---: | ---: |
+| Under 30 seconds | 5 s | 15 s |
+| 30 to under 60 seconds | 10 s | 30 s |
+| 60 to under 180 seconds | 15 s | 30 s |
+| 180 seconds and later | 30 s | 60 s |
+
+Rust watches check the validator and observer independently, with at most one
+outstanding request per source. A new validator `Finalized` or `Failed` hint
+prompts an observer check. If the validator is unavailable, the observer can
+take over at the faster cadence. A final observer check for adaptive or
+reservation watches respects active rate-limit pauses and the watch deadline.
+Scala uses only the observer and follows the primary cadence when adaptive
+polling is enabled.
+
+The Rust monitor is shared across active subscriptions for the same deploy ID,
+network ID, and connection revision. `onSnapshot` receives the current snapshot
+and subsequent changes, with `deployId`, `networkId`, `result`, `source`
+(`observer`, `validator`, or `null`), and an optional `blockHash`. Each handle
+has its own callbacks and deadline. Cancelling one ends that subscription with
+`DeployWatchCancelledError` and leaves peer watches running. The monitor stops
+when its last subscriber leaves or a terminal result settles the active watches.
+
+The timeout is a timer of its own (`setLongTimeout`), so it fires on time even
+while a status request is still outstanding, and a timeout above
+`MAX_TIMER_DELAY_MS` (about 24.8 days, or `Infinity`) does not fire early.
 
 Deploy status comes from the node, which runs ahead of the indexer that serves
 transaction history: a deploy is confirmed here before the transaction shows up
 in `Client.getTransactionsHistory`.
 
-The two ways a watch ends badly are now distinct types. Exhausting the timeout
+A status `REJECTED`, `EXPIRED` or `FAILED` (on `rust`, from the observer or the
+validator, see
+[NodeApiAdapter](DOMAINS.md#nodeapiadapter-srcdomainsnodeapiadapterindexts-nodeapiadapterscala-nodeapiadapterrust))
+is a verdict: the watch stops, calls `onVerdict` and then `onError` with the same
+`DeployVerdictError`, and rejects `done` with it. The verdict releases the
+reservation (see `onReleased` above). A `Failed` deploy was executed and may
+have consumed phlo, so until the node reports the charge the available balance
+can exceed the on-chain balance by that fee.
+
+The other ways a watch ends badly are distinct types too. Exhausting the timeout
 raises `DeployTimeoutError` (`408`) carrying the `deployId` and `timeoutMs`, and
 its message says the deploy may still be processed — a timeout here means the
 poller stopped looking, not that the deploy failed. A poll that throws propagates
 the original error when it already carries a readable message, and is otherwise
-wrapped in `ApiRequestError` naming the deploy it was watching. Either way a
-reservation is not released on failure; see `onFailed` above.
+wrapped in `ApiRequestError` naming the deploy it was watching. In both cases the
+reservation is not released; see `onFailed` above.
+
+Every callback is called in isolation (`runProtected`, a failure goes to
+`console.error`), so a throwing or rejecting `onStatus`, `onVerdict`,
+`onConfirmed` or `onError` cannot leave the watch hanging: `done` always settles
+with the original result or error.
+
+### Rust node read rate limits
+
+`ReadRateLimiter` shares HTTP `429` pauses across Rust validator and observer
+requests by URL origin. Set `Client.create({ ..., readRateLimitKey })` with a
+`(url: URL) => string` grouping function when separate origins share one rate
+limit. The limiter uses a valid `Retry-After` header (seconds or an HTTP date)
+and applies increasing delays when the header is missing or invalid.
+
+Foreground reads return an error during an active pause. SDK background watches
+stagger their next requests and keep their existing deadlines. Consumers with
+their own loop can pass `{ background: true, schedule }` to `getBalance`,
+`getAvailableBalance`, or `exploreDeploy`, retaining the same schedule object for
+the life of the loop. `ApiRequestError` from an exploratory deploy and
+`BalanceUnavailableError` from a balance read can carry `retryAtMs` for the
+shared pause and `resumeAtMs` for the caller's next attempt. A Rust deploy
+submission that hits `429` also updates the pause for later reads. Submissions
+are sent immediately and any retry is the caller's responsibility.
 
 ### GraphqlParser (`src/services/GraphqlParser/`)
 
@@ -1368,6 +1597,15 @@ from `@utils/functions`, the same helper the reservation fabric uses to render a
 pending row, so an indexed transfer and its pending twin cannot disagree about
 direction. `queryOptions.ts` defines `Pagination` (`{ offset?, limit? }`),
 `Order`, and `QueryOptions`.
+
+Amounts (`amount_asi`, gas) are display strings in ASI and are passed on as the
+indexer returns them, without rounding: a string must be a decimal
+(`DECIMAL_REGEX`) and is kept verbatim, including trailing zeros (the Testnet
+indexer returns 77 fractional digits); a JSON number, which the DevNet indexer
+still returns, is turned into a string only when it is finite and within
+`Number.MAX_SAFE_INTEGER` (`TODO`: accept strings only once that indexer
+switches). Anything else maps to `undefined`. Trimming trailing zeros for display
+is left to the consumer.
 
 #### Known limitation: offset and limit are applied twice
 
@@ -1419,6 +1657,7 @@ applies to every node and indexer response.
 
 ```ts
 HttpResponseParser.parseWithBigIntegersAsStrings(data: unknown): unknown
+HttpResponseParser.parseExploratoryDeployResponse(data: unknown): unknown
 ```
 
 The problem it solves: balances and phlo amounts routinely exceed
@@ -1426,20 +1665,18 @@ The problem it solves: balances and phlo amounts routinely exceed
 representable double. By the time SDK code sees the value, the precision is
 already gone — `BigInt` conversion afterwards cannot recover it.
 
-The parser scans the raw response text and re-quotes any **integer literal that
-is not a safe integer**, turning it into a string before parsing. Non-integers
-(floats, exponent notation) are left alone, since they were never exact to begin
-with.
+Both methods quote integer literals outside the safe integer range before
+parsing. Scala and Rust exploratory deploy requests opt into the second method.
+It also quotes non-canonical tokens such as `1.0` and `1e2` if JSON parsing
+would convert them to a non-negative safe integer. That rule applies to
+`ExprInt.data` and `ExprBigInt.data` on direct entries of the top-level
+`expr` array. The resulting strings let `AssetsService` reject malformed
+balances and leave ordinary fields such as `ExprFloat.data` and
+`faultTolerance` subject to standard number parsing.
 
-The scan is done by `JsonTextScanner.replaceNumbersOutsideStrings(json,
-replaceNumber)` (`src/services/JsonTextScanner`). It finds the next quote or
-number with a simple regex and, on a quote, walks to the end of the string with a
-plain loop that skips escaped characters, so digits inside a quoted string are
-never touched. The earlier version matched whole string literals with one
-backtracking regex, which a crafted response of unterminated, escaped quotes
-could drive into quadratic time; the scanner is linear in the response length,
-and the response size is no longer capped. The parse result is the same as
-before.
+`JsonTextScanner.replaceNumbersOutsideStrings` scans the response in linear
+time, tracking the object and array path and skipping quoted strings, including
+escaped characters.
 
 It is deliberately total: a non-string input is returned unchanged, and a parse
 failure falls back to the raw data instead of throwing, so a malformed response
@@ -1622,11 +1859,32 @@ is `PRIVATE_KEY_LENGTH` (32 bytes).
 ### SignerService (`src/services/Signer/index.ts`)
 
 Serializes `DeployData` into the protobuf byte layout expected on-chain (used by
-`TransactionService` before hashing/signing).
+`TransactionService`, through `NodeApiAdapter.serializeDeployData`, before
+hashing/signing). There are two layouts, one per node contract:
 
 ```ts
-SignerService.deployDataProtobufSerialize(deployData: DeployData): Uint8Array
+SignerService.deployDataProtobufSerialize(deployData: DeployData): Uint8Array        // classic: scala
+SignerService.deployDataUint256ProtobufSerialize(deployData: DeployData): Uint8Array // uint256: rust
 ```
+
+| Field | Classic | uint256 |
+| --- | --- | --- |
+| 2 `term` | string | string |
+| 3 `timestamp` | int64 | int64 |
+| 7 `phloPrice` | int64 | not written (reserved by the node) |
+| 8 `phloLimit` | int64 | int64 |
+| 10 `validAfterBlockNumber` | int64 | int64 |
+| 11 `shardId` | string | string |
+| 15 `phloPrice` | not written | exactly 32 bytes, unsigned big-endian |
+
+The classic layout is unchanged byte for byte (pinned by reference bytes in the
+tests), except for a negative `validAfterBlockNumber`, which is now encoded
+correctly (see `BinaryWriter` in `DOMAINS.md`); it accepts a numeric string
+price and writes it as a number. The uint256 layout first checks the price with
+`isUint256` and throws `RangeError` ("Phlo price field must be an unsigned
+256-bit integer") for anything that is not a canonical integer in
+`0 … MAX_UINT256`, so a value that would not fit 32 bytes is never signed. Its
+bytes are pinned by test vectors taken from the Rust node.
 
 Also exports the signing result contracts:
 
@@ -1636,9 +1894,12 @@ interface SigningRequest {
     data: any;
 }
 interface SignedResult {
-    data: any;
+    data: any; // the signed DeployData; TODO(next-major): type it as DeployData
     deployer: string;
     signature: string;
     sigAlgorithm: string;
 }
 ```
+
+`SignedResult.data.phloPrice` is a number on `scala` and a decimal string on
+`rust`.

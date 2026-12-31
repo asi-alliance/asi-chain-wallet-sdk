@@ -1,6 +1,6 @@
 import { INetworkConfig, NetworkId, NetworkName } from "@domains/Network";
-import { ITableRecord } from "@domains/TableService";
-import { IStorageFabricOptions } from "@fabrics/storage";
+import { ITableRecord, ITableService } from "@domains/TableService";
+import { IStorageFabricOptions, runtimeStorageFabric } from "@fabrics/storage";
 import { BaseStorageRepository } from "@domains/BaseStorageRepository";
 
 const CUSTOM_NETWORKS_DATA_KEY: string = "CUSTOM_NETWORKS";
@@ -16,16 +16,21 @@ export interface ICustomNetworkStorageRecord extends ITableRecord {
 export class CustomNetworksStorageRepository extends BaseStorageRepository<ICustomNetworkStorageRecord> {
     private static instance: CustomNetworksStorageRepository;
 
-    public constructor(options?: IStorageFabricOptions) {
-        super(CUSTOM_NETWORKS_DATA_KEY, options);
+    public constructor(
+        options?: IStorageFabricOptions,
+        storage?: ITableService<ITableRecord>,
+    ) {
+        super(CUSTOM_NETWORKS_DATA_KEY, options, storage);
     }
 
     public static getInstance(
         options?: IStorageFabricOptions,
     ): CustomNetworksStorageRepository {
+        const storage = runtimeStorageFabric(options);
+
         if (!CustomNetworksStorageRepository.instance) {
             CustomNetworksStorageRepository.instance =
-                new CustomNetworksStorageRepository(options);
+                new CustomNetworksStorageRepository(undefined, storage);
         }
         return CustomNetworksStorageRepository.instance;
     }

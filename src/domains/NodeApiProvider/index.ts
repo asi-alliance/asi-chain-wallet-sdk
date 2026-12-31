@@ -1,6 +1,7 @@
 import ApiClientManager from "@domains/ApiClientManager";
 import NodeApiAdapter from "@domains/NodeApiAdapter";
-import { INetworkConfig } from "@domains/Network";
+import { INetworkRecord } from "@domains/Network";
+import NetworkSession from "@domains/NetworkSession";
 import { createNodeApiAdapter } from "@fabrics/nodeApiAdapter";
 
 export default class NodeApiProvider {
@@ -24,13 +25,21 @@ export default class NodeApiProvider {
         return NodeApiProvider.instance;
     }
 
+    public getCurrentNetwork(): INetworkRecord {
+        return this.apiClientManager.getCurrentNetwork();
+    }
+
     public getApi(): NodeApiAdapter {
-        const { config }: { config: INetworkConfig } =
-            this.apiClientManager.getCurrentNetwork();
+        const { config }: INetworkRecord = this.getCurrentNetwork();
 
         return createNodeApiAdapter(
             config.nodeApiProfile,
             this.apiClientManager.getClients(),
+            config.rustCanary,
         );
+    }
+
+    public getNetworkSession(): NetworkSession {
+        return this.apiClientManager.getNetworkSession();
     }
 }

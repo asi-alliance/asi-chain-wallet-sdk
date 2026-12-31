@@ -1,3 +1,4 @@
+import { ReadRateLimitError } from "@services/ReadRateLimiter";
 import { IBlockDto } from "@domains/ObserverClient";
 import NodeApiAdapter from "@domains/NodeApiAdapter";
 import NodeApiProvider from "@domains/NodeApiProvider";
@@ -35,17 +36,9 @@ export default class BlockService {
 
     public async getLatestBlockNumber(): Promise<number> {
         try {
-            const block: IBlockDto = await this.getLatestBlock();
-
-            // The cost-accounted node returns the block summary in `blockInfo`.
-            // return block.blockNumber ?? INVALID_BLOCK_NUMBER;
-            return (
-                block.blockNumber ??
-                (block.blockInfo as unknown as { blockNumber?: number })
-                    ?.blockNumber ??
-                INVALID_BLOCK_NUMBER
-            );
-        } catch {
+            return await this.api.getLatestBlockNumber();
+        } catch (error) {
+            if (error instanceof ReadRateLimitError) throw error;
             return INVALID_BLOCK_NUMBER;
         }
     }
@@ -55,7 +48,8 @@ export default class BlockService {
             await this.api.getValidatorStatus();
 
             return true;
-        } catch {
+        } catch (error) {
+            if (error instanceof ReadRateLimitError) throw error;
             return false;
         }
     }

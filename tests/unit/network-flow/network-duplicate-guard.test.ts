@@ -5,6 +5,12 @@ import ApiClientManager from "@domains/ApiClientManager";
 import { NodeApiProfile } from "@domains/NodeApiProfile";
 import { INetworkConfig, INetworkRecord } from "@domains/Network";
 import {
+    createNetworkConfigSnapshot,
+    createNetworkRecord,
+    createUpdatedNetworkRecord,
+} from "@fabrics/network";
+import { isNetworkConfigChanged } from "@utils/functions";
+import {
     CUSTOM_NETWORK_CONFIG,
     NETWORKS_CONFIG,
     RUST_NETWORK,
@@ -25,6 +31,10 @@ const SECOND_CUSTOM_NETWORK_CONFIG: INetworkConfig = {
 const SAME_CONFIG_ERROR: RegExp = /Network with the same config already exists/;
 
 const SAME_NAME_ERROR: RegExp = /Network with the same name already exists/;
+
+const BLANK_NAME_ERROR: RegExp = /Network name is required/;
+
+const BLANK_NETWORK_NAMES: string[] = ["", "   ", "\t\n"];
 
 const initApiClientManager = (): ApiClientManager => {
     const apiClientManager: ApiClientManager = ApiClientManager.getInstance();
@@ -101,6 +111,45 @@ test("adding a network with the same urls and another profile succeeds", () => {
     assert.equal(apiClientManager.getNetworks().length, 3);
 
     apiClientManager.close();
+});
+
+test("a signing shard pin does not make a duplicate network unique", (t) => {
+    const manager = initApiClientManager();
+    t.after(() => manager.close());
+
+    const second = manager.addNetwork(SECOND_CUSTOM_NETWORK, {
+        ...CUSTOM_NETWORK_CONFIG,
+        shardId: "second",
+    });
+    assert.throws(
+        () => manager.addNetwork(CUSTOM_NETWORK, CUSTOM_NETWORK_CONFIG),
+        SAME_CONFIG_ERROR,
+    );
+    assert.throws(
+        () => manager.addNetwork(CUSTOM_NETWORK, { ...CUSTOM_NETWORK_CONFIG, shardId: "first" }),
+        SAME_CONFIG_ERROR,
+    );
+    assert.equal(
+        isNetworkConfigChanged(second.config, { shardId: undefined }),
+        true,
+    );
+    manager.updateNetwork(second.id, { config: { shardId: undefined } });
+    assert.equal(manager.getNetwork(second.id).config.shardId, undefined);
+});
+
+test("network config rejects a blank signing shard on add and update", (t) => {
+    const manager = initApiClientManager();
+    t.after(() => manager.close());
+
+    assert.throws(
+        () => manager.addNetwork(CUSTOM_NETWORK, { ...CUSTOM_NETWORK_CONFIG, shardId: " " }),
+        /Network shard id must be a non-empty string/,
+    );
+    const record = manager.addNetwork(CUSTOM_NETWORK, CUSTOM_NETWORK_CONFIG);
+    assert.throws(
+        () => manager.updateNetwork(record.id, { config: { shardId: "" } }),
+        /Network shard id must be a non-empty string/,
+    );
 });
 
 test("adding a network with the name of a default network throws", () => {
@@ -197,7 +246,7 @@ test("updating a network to the config of another network throws", () => {
 
     assert.deepEqual(
         apiClientManager.getNetwork(record.id).config,
-        CUSTOM_NETWORK_CONFIG,
+        createNetworkConfigSnapshot(CUSTOM_NETWORK_CONFIG),
     );
 
     apiClientManager.close();
@@ -268,6 +317,57 @@ test("updating a network to the name of another network throws", () => {
     apiClientManager.close();
 });
 
+test("a blank network name is rejected on add and update", () => {
+    console.log("\n=== BLANK NETWORK NAME ===");
+
+    const apiClientManager: ApiClientManager = initApiClientManager();
+
+    const record: INetworkRecord = apiClientManager.addNetwork(
+        CUSTOM_NETWORK,
+        CUSTOM_NETWORK_CONFIG,
+    );
+
+    for (const name of BLANK_NETWORK_NAMES) {
+        assert.throws(
+            () =>
+                apiClientManager.addNetwork(name, SECOND_CUSTOM_NETWORK_CONFIG),
+            BLANK_NAME_ERROR,
+        );
+
+        assert.throws(
+            () => apiClientManager.updateNetwork(record.id, { name }),
+            BLANK_NAME_ERROR,
+        );
+
+        assert.throws(
+            () =>
+                createNetworkRecord({
+                    name,
+                    config: SECOND_CUSTOM_NETWORK_CONFIG,
+                    networks: apiClientManager.getNetworks(),
+                }),
+            BLANK_NAME_ERROR,
+        );
+
+        assert.throws(
+            () =>
+                createUpdatedNetworkRecord({
+                    record,
+                    update: { name },
+                    networks: apiClientManager.getNetworks(),
+                }),
+            BLANK_NAME_ERROR,
+        );
+    }
+
+    console.log("    Blank names rejected:", BLANK_NETWORK_NAMES.length);
+
+    assert.equal(apiClientManager.getNetworks().length, 3);
+    assert.equal(apiClientManager.getNetwork(record.id).name, CUSTOM_NETWORK);
+
+    apiClientManager.close();
+});
+
 test("updating a network with its own name and config succeeds", () => {
     console.log("\n=== UPDATE KEEPS OWN VALUES ===");
 
@@ -290,7 +390,10 @@ test("updating a network with its own name and config succeeds", () => {
     console.log("    Updated name:", updated.name);
 
     assert.equal(updated.name, SECOND_CUSTOM_NETWORK);
-    assert.deepEqual(updated.config, CUSTOM_NETWORK_CONFIG);
+    assert.deepEqual(
+        updated.config,
+        createNetworkConfigSnapshot(CUSTOM_NETWORK_CONFIG),
+    );
 
     apiClientManager.close();
 });

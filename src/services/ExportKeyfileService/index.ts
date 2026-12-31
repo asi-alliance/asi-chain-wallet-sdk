@@ -17,7 +17,11 @@ import KeyfileSerializer, {
     IKeyfileAccount,
     IKeyfileWallet,
 } from "@services/KeyfileSerializer";
-import { getErrorMessage } from "@utils/index";
+import WalletOperationGuardService from "@services/WalletOperationGuard";
+import {
+    getErrorMessage,
+    validateWalletKeyfileDerivationIndex,
+} from "@utils/index";
 
 export interface IKeyfileEnvelope {
     version: number;
@@ -33,6 +37,8 @@ export interface IWalletKeyfile extends IKeyfileEnvelope, IKeyfileWallet {}
 
 const JSON_REPLACER: Parameters<typeof JSON.stringify>[1] = null;
 const JSON_INDENT: Parameters<typeof JSON.stringify>[2] = 2;
+const CSV_FORMULA_PREFIX_REGEX: RegExp = /^[=+\-@\t\r]/;
+const CSV_TEXT_PREFIX: string = "'";
 
 export default class ExportKeyfileService {
     public static toJSON(data: unknown): string {
@@ -57,37 +63,61 @@ export default class ExportKeyfileService {
     public static async exportWalletKeyfile(
         wallet: Wallet,
         passwordProvider: SecretsProvider,
+        persistedNextDerivationIndex?: number,
     ): Promise<IWalletKeyfile> {
-        if (!(await wallet.isPasswordValid(passwordProvider))) {
-            throw new InvalidKeyfilePasswordError(
-                "Wallet keyfile cannot be exported with the provided password",
-            );
-        }
+        return WalletOperationGuardService.getInstance().runWalletExport(
+            wallet.getSigner().getId(),
+            async () => {
+                if (!(await wallet.isPasswordValid(passwordProvider))) {
+                    throw new InvalidKeyfilePasswordError(
+                        "Wallet keyfile cannot be exported with the provided password",
+                    );
+                }
 
-        let serializedWallet: IKeyfileWallet;
+                const { isValid, error } = validateWalletKeyfileDerivationIndex(
+                    persistedNextDerivationIndex,
+                    wallet.getType(),
+                );
 
-        try {
-            serializedWallet = await KeyfileSerializer.serializeWallet(
-                wallet,
-                passwordProvider,
-            );
-        } catch (error: unknown) {
-            throw new InvalidKeyfileError(
-                `Wallet keyfile cannot be created: ${getErrorMessage(
-                    error,
-                    UnknownErrorReason.CRYPTO,
-                )}`,
-            );
-        }
+                if (!isValid) {
+                    throw new InvalidKeyfileError(
+                        `Wallet keyfile cannot be created: ${error}`,
+                    );
+                }
 
-        return {
-            ...ExportKeyfileService.createKeyfileEnvelope(KeyfileTypes.WALLET),
-            ...serializedWallet,
-        };
+                let serializedWallet: IKeyfileWallet;
+
+                try {
+                    serializedWallet = await KeyfileSerializer.serializeWallet(
+                        wallet,
+                        passwordProvider,
+                        persistedNextDerivationIndex,
+                    );
+                } catch (error: unknown) {
+                    throw new InvalidKeyfileError(
+                        `Wallet keyfile cannot be created: ${getErrorMessage(
+                            error,
+                            UnknownErrorReason.CRYPTO,
+                        )}`,
+                    );
+                }
+
+                return {
+                    ...ExportKeyfileService.createKeyfileEnvelope(
+                        KeyfileTypes.WALLET,
+                    ),
+                    ...serializedWallet,
+                };
+            },
+        );
     }
 
     private static escapeCsvValue(value: string): string {
-        return `"${value.replace(/"/g, '""')}"`;
+        const safeValue: string = CSV_FORMULA_PREFIX_REGEX.test(value)
+            ? `${CSV_TEXT_PREFIX}${value}`
+            : value;
+
+        return `"${safeValue.replace(/"/g, '""')}"`;
     }
 
     public static transactionsToCsv(transactions: Transaction[]): string {
