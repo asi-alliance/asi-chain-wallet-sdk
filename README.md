@@ -125,6 +125,11 @@ const client = await Client.create({
 });
 ```
 
+To use a custom wallet database, pass `storageOptions: { browserStorageName }`
+in the browser or `storageOptions: { nodeStorageDir }` in Node.js. The first
+initialization binds the SDK runtime to that location. Later clients in the
+same runtime use the same location, even after the original client closes.
+
 `Client.create` also brings storage up to date. Persisted data carries a schema
 version, and startup refuses to touch anything it cannot safely handle: data
 written by a newer SDK build, a malformed migration chain, or a migration that a
@@ -276,11 +281,11 @@ the user choose. `source` accepts either the object or its JSON string.
 
 A keyfile is matched to a stored wallet by its secret and, for HD wallets, its
 root HD path, so accounts are never merged into a wallet that would derive other
-keys. The decrypted account list is validated before anything is derived: at
-most `MAX_KEYFILE_ACCOUNTS` (1000) accounts, non-blank names of at most
-`MAX_KEYFILE_ACCOUNT_NAME_LENGTH` (128) characters, and HD indexes within the
-BIP-32 range. The SDK does not apply these limits when an account is created or
-renamed, so keep account names within them if the wallet is meant to be exported.
+keys. Account creation, renaming, and keyfile import use the same name limit
+of 128 characters and require a non-blank name. An HD wallet can hold up to
+1000 accounts, including hidden accounts. HD keyfiles preserve the next
+derivation index so a restore can continue deriving without reusing the index
+of a removed account.
 
 Note that `getExportedAccountData` is a different thing: a public, passwordless
 descriptor of one account (name, address, index). It carries no key material and
@@ -299,9 +304,10 @@ transfers or signing. `removeAccount` still deletes an account and is deprecated
 ### Back Up and Restore SDK Storage
 
 Use a storage dump to back up all wallets and accounts, custom networks,
-transaction reservations, and any persisted cache. Keep the backup password
-and the original wallet passwords. The backup password protects the dump, and
-the wallet passwords still unlock their respective wallets after restore.
+transaction reservations, and any persisted cache in one database. Keep the
+backup password and the original wallet passwords. The backup password protects
+the dump, and the wallet passwords still unlock their respective wallets after
+restore.
 
 ```ts
 import {
@@ -327,11 +333,20 @@ const backupPasswordProvider = new SecretsProvider(() => ({ password: backupPass
 await ImportPersistedStorageService.importPersistedStorage(backupJson, backupPasswordProvider);
 ```
 
-Both services work without a running `Client`. The example uses the default
-storage location in each environment. Pass `{ nodeStorageDir }` as the storage
-options in Node.js when using a custom directory. Import rejects a destination
-that already contains records. For the dump format, validation, and recovery
-behavior, see [Persisted storage backups](docs/SERVICES.md#persisted-storage-backups).
+The backup services and `StorageBootstrap.clear` work without a running
+`Client`. With no storage location supplied, they use the wallet runtime's
+database, including after `client.close()`. Before the runtime has selected
+a database, the defaults are `AppDatabase` in the browser and `./storage`
+in Node.js.
+
+To select a database explicitly, pass `{ browserStorageName: "wallet-backup" }`
+in a browser or `{ nodeStorageDir: "./wallet-backup" }` in Node.js. Pass the
+options last to export and import, or as the argument to
+`StorageBootstrap.clear`. Import requires an empty destination. Close the
+client before clearing or restoring its database, then create a fresh client
+to load the restored state. See
+[Persisted storage backups](docs/SERVICES.md#persisted-storage-backups) for
+validation and recovery details.
 
 ### Subscribe to Events
 
@@ -734,6 +749,7 @@ asi-chain-wallet-sdk/
 Use Node.js 26 LTS and its bundled npm for SDK development and the Playground.
 If you use nvm, run `nvm install` and `nvm use` from the repository root.
 The CI gate and release build read the same version from [`.nvmrc`](.nvmrc).
+Rollup 4 packages the SDK's ESM and CommonJS builds.
 
 ### Setup
 
@@ -834,7 +850,7 @@ Rules:
 - `@deprecated` is for an old API kept next to its replacement;
   `TODO(next-major)` is for behavior inside an API that stays.
 
-The following markers are open as of `v2.4.0`.
+The following markers are open on `dev`.
 
 | Group | Where | Major release change |
 | --- | --- | --- |
@@ -846,6 +862,9 @@ The following markers are open as of `v2.4.0`.
 | Rust finalization threshold | `RUST_FAULT_TOLERANCE_THRESHOLD` | remove the deprecated threshold now that the Rust API reports `finalizationState` |
 | Signed deploy data | `SignedResult.data` | replace `any` with `DeployData` |
 | Hidden account metadata | `IWalletMetadata.hiddenAccounts` | make the hidden account list required |
+| Network removal result | `Client.removeNetwork`, `Client.removeNetworkWithResult` | remove the legacy wrapper and rename the result-returning method to `removeNetwork` |
+| Account balances | `Account.getBalance` | remove the deprecated method and legacy primary asset selection |
+| Legacy custom network names | `isPersistedNetworkRecord` | migrate legacy records and require non-blank names |
 
 ### Before a Major Release
 
@@ -902,7 +921,7 @@ the same address. See [docs/PLAYGROUND.md](docs/PLAYGROUND.md) for component det
 
 | Package                                                          | Version | Purpose                                   |
 | ---------------------------------------------------------------- | ------- | ----------------------------------------- |
-| [axios](https://github.com/axios/axios)                          | 1.13.2  | HTTP client for node communication        |
+| [axios](https://github.com/axios/axios)                          | 1.23.0  | HTTP client for node communication        |
 | [bip32](https://github.com/bitcoinjs/bip32)                      | 4.0.0   | BIP-32 hierarchical deterministic wallets |
 | [bip39](https://github.com/bitcoinjs/bip39)                      | 3.1.0   | BIP-39 mnemonic generation                |
 | [blakejs](https://github.com/dcposch/blakejs)                    | 1.2.1   | BLAKE2b hashing for addresses             |
@@ -911,6 +930,7 @@ the same address. See [docs/PLAYGROUND.md](docs/PLAYGROUND.md) for component det
 | [@noble/secp256k1](https://github.com/paulmillr/noble-secp256k1) | 1.7.0   | secp256k1 key generation and signing      |
 | [js-sha3](https://github.com/nicknisi/js-sha3)                   | 0.9.3   | keccak256 hashing                         |
 | [node-persist](https://github.com/simonlast/node-persist)        | 4.0.4   | Node.js storage backend                   |
+| [fs-native-extensions](https://www.npmjs.com/package/fs-native-extensions) | 1.5.3 | Cross-process Node.js storage locking |
 | [buffer](https://github.com/feross/buffer)                       | 6.0.3   | Browser Buffer compatibility              |
 
 **Playground** ([playground/package.json](playground/package.json)):

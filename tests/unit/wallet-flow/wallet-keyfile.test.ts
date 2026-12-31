@@ -178,6 +178,8 @@ const createKeyfileAccounts = async (
         signerId,
         payload.accounts,
         secretProvider,
+        undefined,
+        payload.nextDerivationIndex,
     );
 };
 
@@ -419,7 +421,7 @@ test("private key keyfile round trip restores the same address", async () => {
     assert.equal((await StorageManager.getAccounts()).length, 1);
 });
 
-test("legacy hd keyfile restores every account and keeps the index gap derivable", async () => {
+test("legacy hd keyfile restores every account and derives above the highest index", async () => {
     console.log("\n=== HD KEYFILE ROUND TRIP ===");
 
     const walletManager = new WalletManager();
@@ -450,7 +452,7 @@ test("legacy hd keyfile restores every account and keeps the index gap derivable
 
     const { account } = await walletManager.deriveAccount(
         imported.getId(),
-        "Filler",
+        "Next account",
         passwordProvider,
     );
 
@@ -459,7 +461,50 @@ test("legacy hd keyfile restores every account and keeps the index gap derivable
         address: account.getAddress(),
     });
 
-    assert.equal(account.getIndex(), 1);
+    assert.equal(account.getIndex(), 3);
+});
+
+test("legacy hd keyfile import skips the missing root index", async () => {
+    const client: Client = await createClient();
+    const wallet: Wallet = await Wallet.createHD(
+        {
+            pathOptions: { index: 9 },
+            accountOptions: { name: "Earlier account", index: 3 },
+        },
+        hdSecretProvider,
+    );
+    const keyfile: IWalletKeyfile = await exportKeyfile(wallet);
+    const legacyKeyfile: IWalletKeyfile = {
+        ...keyfile,
+        encryptedAccounts: await encryptKeyfileAccounts(
+            await readKeyfileAccounts(keyfile),
+        ),
+    };
+
+    const cases = [
+        { source: legacyKeyfile, expectedIndex: 10 },
+        { source: keyfile, expectedIndex: 9 },
+    ];
+
+    for (const { source, expectedIndex } of cases) {
+        const imported: Wallet = await client.importWalletKeyfile(
+            source,
+            PASSWORD,
+        );
+
+        assert.deepEqual(accountIndexes(imported.getAccounts()), [3]);
+        assert.equal(imported.getNextDerivationIndex(), expectedIndex);
+
+        const { account } = await client.deriveAccount(
+            imported.getId(),
+            "After import",
+            PASSWORD,
+        );
+
+        assert.equal(account.getIndex(), expectedIndex);
+
+        await client.removeWallet(imported.getId());
+    }
 });
 
 test("hd keyfile restores hidden addresses and resumes derivation after reopening", async () => {
@@ -516,6 +561,99 @@ test("hd keyfile restores hidden addresses and resumes derivation after reopenin
     const [reopenedHiddenAccount] = reopened.getHiddenAccounts();
 
     assert.equal(reopenedHiddenAccount.getAddress(), hiddenAccount.getAddress());
+});
+
+test("managed export uses the counter saved by another open wallet", async () => {
+    const firstManager = new WalletManager();
+    const secondManager = new WalletManager();
+    const firstWallet: Wallet = await firstManager.createHD(
+        { accountName: "Root" },
+        hdSecretProvider,
+    );
+    const signerId: string = firstWallet.getSigner().getId();
+    const secondWallet: Wallet = await secondManager.open(
+        signerId,
+        passwordProvider,
+    );
+
+    const { account: removed, accountId } = await firstManager.deriveAccount(
+        firstWallet.getId(),
+        "Removed account",
+        passwordProvider,
+    );
+    await firstManager.removeAccount(firstWallet.getId(), accountId);
+
+    assert.equal(secondWallet.getNextDerivationIndex(), 1);
+    assert.equal(
+        (await StorageManager.getSigner(signerId)).nextDerivationIndex,
+        2,
+    );
+
+    const keyfile: IWalletKeyfile = await secondManager.exportWalletKeyfile(
+        secondWallet.getId(),
+        passwordProvider,
+    );
+    const payload = await ImportKeyfileService.toImportPayload(
+        keyfile,
+        passwordProvider,
+    );
+
+    assert.equal(payload.nextDerivationIndex, 2);
+    assert.deepEqual(payload.accounts, [{ name: "Root", index: 0 }]);
+    assert.equal(secondWallet.getNextDerivationIndex(), 1);
+
+    const restored: Wallet = await Wallet.importKeyfile(
+        payload,
+        passwordProvider,
+    );
+    const { account } = await restored.deriveAccount(
+        { name: "After restore" },
+        passwordProvider,
+    );
+
+    assert.equal(account.getIndex(), 2);
+    assert.notEqual(account.getAddress(), removed.getAddress());
+});
+
+test("managed export checks the password and stored counter before serialization", async (t) => {
+    const walletManager = new WalletManager();
+    const wallet: Wallet = await walletManager.createHD(
+        { accountName: "Root" },
+        hdSecretProvider,
+    );
+    const signerId: string = wallet.getSigner().getId();
+    const wrongPasswordProvider = new SecretsProvider(() => ({
+        password: WRONG_PASSWORD,
+    }));
+
+    await StorageManager.updateSigner(signerId, { nextDerivationIndex: -1 });
+
+    const serializeWallet = t.mock.method(
+        KeyfileSerializer,
+        "serializeWallet",
+    );
+
+    await assert.rejects(
+        () =>
+            walletManager.exportWalletKeyfile(
+                wallet.getId(),
+                wrongPasswordProvider,
+            ),
+        InvalidKeyfilePasswordError,
+    );
+
+    await assert.rejects(
+        () =>
+            walletManager.exportWalletKeyfile(
+                wallet.getId(),
+                passwordProvider,
+            ),
+        (error: unknown) =>
+            error instanceof InvalidKeyfileError &&
+            error.message.includes("Invalid next derivation index"),
+    );
+
+    assert.equal(serializeWallet.mock.callCount(), 0);
 });
 
 test("keyfile exported as JSON can be imported back", async () => {
@@ -951,10 +1089,25 @@ test("keyfile accounts are imported into an open and into a closed wallet", asyn
 
     await client.deriveAccount(exportedWallet.getId(), "Second", PASSWORD);
     await client.deriveAccount(exportedWallet.getId(), "Third", PASSWORD);
-
-    const keyfile: string = ExportKeyfileService.toJSON(
-        await client.exportWalletKeyfile(exportedWallet.getId(), PASSWORD),
+    const { accountId: removedAccountId } = await client.deriveAccount(
+        exportedWallet.getId(),
+        "Removed",
+        PASSWORD,
     );
+    await client.removeAccount(exportedWallet.getId(), removedAccountId);
+
+    const exported: IWalletKeyfile = await client.exportWalletKeyfile(
+        exportedWallet.getId(),
+        PASSWORD,
+    );
+    const keyfile: string = ExportKeyfileService.toJSON(exported);
+    const legacyKeyfile: IWalletKeyfile = {
+        ...exported,
+        encryptedAccounts: await encryptKeyfileAccounts([
+            { name: "Second", index: 1 },
+            { name: "Hidden", index: 9, hidden: true },
+        ]),
+    };
 
     await client.clearPersistence();
 
@@ -991,6 +1144,11 @@ test("keyfile accounts are imported into an open and into a closed wallet", asyn
     assert.equal(openWalletImport.signerId, storedSignerId);
     assert.equal(openWalletImport.importedAccountIds.length, 1);
     assert.deepEqual(accountIndexes(storedWallet.getAccounts()), [0, 2]);
+    assert.equal(storedWallet.getNextDerivationIndex(), 4);
+    assert.equal(
+        (await StorageManager.getSigner(storedSignerId)).nextDerivationIndex,
+        4,
+    );
 
     client.closeWallet(storedWallet.getId());
 
@@ -1001,7 +1159,7 @@ test("keyfile accounts are imported into an open and into a closed wallet", asyn
     assert.equal(closedWalletPreview.isExistingWalletOpen, false);
 
     const closedWalletImport: IKeyfileAccountsImportResult =
-        await client.importKeyfileAccounts(keyfile, PASSWORD, {
+        await client.importKeyfileAccounts(legacyKeyfile, PASSWORD, {
             accountIndexes: [1],
         });
 
@@ -1015,6 +1173,10 @@ test("keyfile accounts are imported into an open and into a closed wallet", asyn
     assert.equal(client.getWalletManager().getBySignerId(storedSignerId), null);
     assert.equal((await StorageManager.getSigners()).length, 1);
     assert.equal((await StorageManager.getAccounts()).length, 3);
+    assert.equal(
+        (await StorageManager.getSigner(storedSignerId)).nextDerivationIndex,
+        10,
+    );
 
     const reopenedWallet: Wallet = await client.openWallet(
         storedSignerId,
@@ -1024,8 +1186,90 @@ test("keyfile accounts are imported into an open and into a closed wallet", asyn
     console.log("    Reopened accounts:", snapshotAccounts(reopenedWallet));
 
     assert.deepEqual(accountIndexes(reopenedWallet.getAccounts()), [0, 1, 2]);
+    assert.equal(reopenedWallet.getNextDerivationIndex(), 10);
+
+    const olderKeyfile: IWalletKeyfile = {
+        ...exported,
+        encryptedAccounts: await encryptKeyfileAccounts({
+            accounts: [{ name: "Historical account", index: 5 }],
+            nextDerivationIndex: 6,
+        }),
+    };
+
+    await client.importKeyfileAccounts(olderKeyfile, PASSWORD);
+
+    assert.deepEqual(
+        accountIndexes(reopenedWallet.getAccounts()),
+        [0, 1, 2, 5],
+    );
+    assert.equal(reopenedWallet.getNextDerivationIndex(), 10);
+    assert.equal(
+        (await StorageManager.getSigner(storedSignerId)).nextDerivationIndex,
+        10,
+    );
+
+    const { account: derived } = await client.deriveAccount(
+        reopenedWallet.getId(),
+        "Next account",
+        WRONG_PASSWORD,
+    );
+
+    assert.equal(derived.getIndex(), 10);
 
     client.lockWallet(reopenedWallet.getId());
+});
+
+test("failed keyfile imports preserve counter reservations and leave accounts unpublished", async (t) => {
+    const client: Client = await createClient();
+    const wallet: Wallet = await client.createHDWallet(
+        { mnemonic: MNEMONIC, accountName: "Main" },
+        PASSWORD,
+    );
+    const signerId: string = wallet.getSigner().getId();
+    const keyfile: IWalletKeyfile = {
+        ...(await client.exportWalletKeyfile(wallet.getId(), PASSWORD)),
+        encryptedAccounts: await encryptKeyfileAccounts({
+            accounts: [{ name: "Imported", index: 1 }],
+            nextDerivationIndex: 8,
+        }),
+    };
+    const cases = [
+        { method: "updateSigner", expectedNextIndex: 1 },
+        { method: "saveAccounts", expectedNextIndex: 8 },
+    ] as const;
+
+    for (const { method, expectedNextIndex } of cases) {
+        const error = new Error(`${method} rejected`);
+        t.mock.method(
+            StorageManager,
+            method,
+            async () => {
+                throw error;
+            },
+            { times: 1 },
+        );
+
+        await assert.rejects(
+            client.importKeyfileAccounts(keyfile, PASSWORD),
+            (reason: unknown) => reason === error,
+        );
+
+        assert.deepEqual(accountIndexes(wallet.getAccounts()), [0]);
+        assert.equal(
+            (await StorageManager.getAccountsBySignerId(signerId)).length,
+            1,
+        );
+        assert.equal(wallet.getNextDerivationIndex(), expectedNextIndex);
+        assert.equal(
+            (await StorageManager.getSigner(signerId)).nextDerivationIndex,
+            expectedNextIndex,
+        );
+    }
+
+    await client.importKeyfileAccounts(keyfile, PASSWORD);
+
+    assert.deepEqual(accountIndexes(wallet.getAccounts()), [0, 1]);
+    assert.equal(wallet.getNextDerivationIndex(), 8);
 });
 
 test("derivation and keyfile imports enforce the stored account limit", async () => {
@@ -1261,14 +1505,29 @@ test("a legacy account with an overlong name can still be opened and exported", 
     assert.equal(imported.getAccounts()[0].getName(), validName);
 });
 
-test("only selected accounts are imported for a wallet that is not stored yet", async () => {
+test("selected legacy keyfile accounts preserve the index of unselected accounts", async () => {
     console.log("\n=== SELECTED ACCOUNTS IMPORT ===");
 
     const walletManager = new WalletManager();
 
-    const wallet: Wallet = await createHDWalletWithIndexGap(walletManager);
+    const wallet: Wallet = await walletManager.createHD(
+        { accountName: "Main", index: 9 },
+        hdSecretProvider,
+    );
+    const { accountId } = await walletManager.deriveAccount(
+        wallet.getId(),
+        "Hidden account",
+        passwordProvider,
+    );
+    await walletManager.hideAccount(wallet.getId(), accountId);
 
-    const keyfile: IWalletKeyfile = await exportKeyfile(wallet);
+    const exported: IWalletKeyfile = await exportKeyfile(wallet);
+    const keyfile: IWalletKeyfile = {
+        ...exported,
+        encryptedAccounts: await encryptKeyfileAccounts(
+            await readKeyfileAccounts(exported),
+        ),
+    };
 
     await walletManager.delete(wallet.getId());
 
@@ -1276,13 +1535,23 @@ test("only selected accounts are imported for a wallet that is not stored yet", 
         walletManager,
         keyfile,
         PASSWORD,
-        { accountIndexes: [2] },
+        { accountIndexes: [9] },
     );
 
     console.log("    Imported accounts:", snapshotAccounts(imported));
 
-    assert.deepEqual(accountIndexes(imported.getAccounts()), [2]);
+    assert.deepEqual(accountIndexes(imported.getAccounts()), [9]);
+    assert.deepEqual(imported.getHiddenAccounts(), []);
+    assert.equal(imported.getNextDerivationIndex(), 11);
     assert.equal((await StorageManager.getAccounts()).length, 1);
+
+    const { account } = await walletManager.deriveAccount(
+        imported.getId(),
+        "Next account",
+        passwordProvider,
+    );
+
+    assert.equal(account.getIndex(), 11);
 });
 
 test("importing an already stored keyfile is rejected as a duplicate", async () => {
@@ -1827,6 +2096,7 @@ test("parallel wallet keyfile exports keep other wallets independent", async (t)
     );
     const walletId: string = wallet.getId();
     const accountId: string = wallet.getAccounts()[0].getId();
+    const bothChecksStarted = createDeferred();
     const firstCheck = createDeferred();
     const secondCheck = createDeferred();
     const isPasswordValid = wallet.isPasswordValid.bind(wallet);
@@ -1837,6 +2107,11 @@ test("parallel wallet keyfile exports keep other wallets independent", async (t)
         "isPasswordValid",
         async (provider: SecretsProvider) => {
             const check = checks++ === 0 ? firstCheck : secondCheck;
+
+            if (checks === 2) {
+                bothChecksStarted.resolve();
+            }
+
             await check.promise;
 
             return isPasswordValid(provider);
@@ -1846,9 +2121,18 @@ test("parallel wallet keyfile exports keep other wallets independent", async (t)
 
     const firstExport = client.exportWalletKeyfile(walletId, PASSWORD);
     const secondExport = client.exportWalletKeyfile(walletId, PASSWORD);
+    const exports = [firstExport, secondExport];
 
     try {
-        assert.equal(checks, 2);
+        await Promise.race([
+            bothChecksStarted.promise,
+            Promise.race(exports).then(() =>
+                assert.fail(
+                    "Export finished before both password checks started",
+                ),
+            ),
+        ]);
+
 
         const removing = client.removeWallet(walletId);
         const deriving = client.deriveAccount(
@@ -1867,7 +2151,7 @@ test("parallel wallet keyfile exports keep other wallets independent", async (t)
         await client.exportWalletKeyfile(otherWallet.getId(), PASSWORD);
 
         firstCheck.resolve();
-        await firstExport;
+        await Promise.race(exports);
 
         await assert.rejects(
             () => client.renameAccount(walletId, accountId, "Renamed"),
@@ -1876,10 +2160,10 @@ test("parallel wallet keyfile exports keep other wallets independent", async (t)
     } finally {
         firstCheck.resolve();
         secondCheck.resolve();
-        await Promise.allSettled([firstExport, secondExport]);
+        await Promise.allSettled(exports);
     }
 
-    await secondExport;
+    await Promise.all(exports);
     await client.renameAccount(walletId, accountId, "Renamed");
     assert.equal(wallet.getAccount(accountId).getName(), "Renamed");
 });
@@ -1932,6 +2216,10 @@ test("keyfile accounts import holds the wallet scope until publishing accounts",
         await assert.rejects(
             () => client.exportWalletKeyfile(walletId, PASSWORD),
             walletActionConflict(wallet, WalletAction.UPDATE_WALLET),
+        );
+        await assert.rejects(
+            () => wallet.deriveAccount({ name: "Concurrent" }, passwordProvider),
+            walletActionConflict(wallet, WalletAction.SAVE_ACCOUNTS),
         );
     } finally {
         releaseImport.resolve();

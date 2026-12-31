@@ -9,12 +9,16 @@ import {
     PersistedStorageImportError,
     PersistedStorageImportRejectedError,
     PersistedStorageImportRejection,
-    StorageOperation,
+    StorageBusyError,
     UnknownErrorReason,
     UnsupportedEncryptionVersionError,
 } from "@domains/CustomError";
 import SecretsProvider from "@domains/SecretsProvider";
-import { IStorageFabricOptions, persistedStorageFabric } from "@fabrics/storage";
+import {
+    IStorageFabricOptions,
+    persistedStorageFabric,
+    storageAccessFabric,
+} from "@fabrics/storage";
 import CryptoService from "@services/Crypto";
 import {
     IPersistedStorageDump,
@@ -27,6 +31,7 @@ import {
 } from "@services/StorageBootstrap";
 import SerialOperationQueue from "@services/SerialOperationQueue";
 import StorageAccessGuard from "@services/StorageAccessGuard";
+import StorageMetadataRepositoryRegistry from "@services/StorageMetadataRepositoryRegistry";
 import {
     getErrorMessage,
     TPersistedStorageDumpValidation,
@@ -35,8 +40,24 @@ import {
 } from "@utils/index";
 
 export default class ImportPersistedStorageService {
-    private static readonly importQueue: SerialOperationQueue =
-        new SerialOperationQueue();
+    private static readonly importQueues = new WeakMap<
+        ITableService<ITableRecord>,
+        SerialOperationQueue
+    >();
+
+    private static getImportQueue(
+        storage: ITableService<ITableRecord>,
+    ): SerialOperationQueue {
+        const queues = ImportPersistedStorageService.importQueues;
+        let queue = queues.get(storage);
+
+        if (!queue) {
+            queue = new SerialOperationQueue();
+            queues.set(storage, queue);
+        }
+
+        return queue;
+    }
 
     public static fromJSON(source: string): unknown {
         try {
@@ -247,6 +268,48 @@ export default class ImportPersistedStorageService {
         }
     }
 
+    private static async restoreStorage(
+        storage: ITableService<ITableRecord>,
+        metadataRepository: StorageMetadataStorageRepository,
+        tables: TPersistedStorageTables,
+        schemaVersion: number,
+    ): Promise<void> {
+        await ImportPersistedStorageService.runImportStep(
+            async () => {
+                await storage.init();
+
+                if (await metadataRepository.isImportInProgress()) {
+                    await clearPersistedStorageTables(storage);
+                }
+
+                await ImportPersistedStorageService.assertStorageIsEmpty(storage);
+            },
+            async () => [],
+        );
+
+        const writtenIdsByTable: Map<string, string[]> = new Map();
+
+        await ImportPersistedStorageService.runImportStep(
+            async () => {
+                await metadataRepository.markImportInProgress();
+
+                await ImportPersistedStorageService.writeTables(
+                    storage,
+                    tables,
+                    writtenIdsByTable,
+                );
+
+                await metadataRepository.restoreVersion(schemaVersion);
+            },
+            () =>
+                ImportPersistedStorageService.rollbackImport(
+                    storage,
+                    writtenIdsByTable,
+                    metadataRepository,
+                ),
+        );
+    }
+
     public static async importPersistedStorage(
         source: unknown,
         passwordProvider: SecretsProvider,
@@ -261,55 +324,39 @@ export default class ImportPersistedStorageService {
                 passwordProvider,
             );
 
-        const storage = persistedStorageFabric(
-            StorageOperation.OPEN_DATABASE,
-            options,
-        );
+        const storage = persistedStorageFabric(options);
 
-        const metadataRepository: StorageMetadataStorageRepository =
-            StorageMetadataStorageRepository.getInstance(options);
+        const metadataRepository =
+            StorageMetadataRepositoryRegistry.forStorage(storage);
 
-        await ImportPersistedStorageService.importQueue.run(() =>
-            StorageAccessGuard.runExclusive(async () => {
-                await ImportPersistedStorageService.runImportStep(
-                    async () => {
-                        await storage.init();
+        let restoreStarted: boolean = false;
 
-                        if (await metadataRepository.isImportInProgress()) {
-                            await clearPersistedStorageTables(storage);
-                        }
+        try {
+            await ImportPersistedStorageService.getImportQueue(storage).run(() =>
+                StorageAccessGuard.runExclusive(
+                    () => {
+                        restoreStarted = true;
 
-                        await ImportPersistedStorageService.assertStorageIsEmpty(
+                        return ImportPersistedStorageService.restoreStorage(
                             storage,
-                        );
-                    },
-                    async () => [],
-                );
-
-                const writtenIdsByTable: Map<string, string[]> = new Map();
-
-                await ImportPersistedStorageService.runImportStep(
-                    async () => {
-                        await metadataRepository.markImportInProgress();
-
-                        await ImportPersistedStorageService.writeTables(
-                            storage,
+                            metadataRepository,
                             tables,
-                            writtenIdsByTable,
-                        );
-
-                        await metadataRepository.restoreVersion(
                             dump.schemaVersion,
                         );
                     },
-                    () =>
-                        ImportPersistedStorageService.rollbackImport(
-                            storage,
-                            writtenIdsByTable,
-                            metadataRepository,
-                        ),
-                );
-            }),
-        );
+                    storageAccessFabric(storage),
+                ),
+            );
+        } catch (error: unknown) {
+            if (restoreStarted || error instanceof StorageBusyError) {
+                throw error;
+            }
+
+            throw new PersistedStorageImportError(
+                getErrorMessage(error, UnknownErrorReason.STORAGE),
+                error,
+                [],
+            );
+        }
     }
 }

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import StorageBootstrap from "@services/StorageBootstrap";
+import { INSENSITIVE_CACHE_TABLE_KEY } from "@domains/InsensitiveCacheStorageRepository";
 import { SIGNERS_DATA_KEY } from "@domains/SignersStorageRepository";
 import {
     STORAGE_METADATA_DATA_KEY,
@@ -59,12 +60,16 @@ test("a supported storage is initialized and stamped", async () => {
 
     await metadataRepository.saveVersion(CURRENT_STORAGE_VERSION);
 
-    await StorageBootstrap.init({ storageOptions: STORAGE_OPTIONS });
+    await StorageBootstrap.init({
+        storageOptions: STORAGE_OPTIONS,
+        withInsensitiveCacheStorage: true,
+    });
 
     console.log("    Tables after the init:", await storage.getTableNames());
     console.log("    Stored version:", await metadataRepository.getVersion());
 
     assert.equal(await storage.tableExists(SIGNERS_DATA_KEY), true);
+    assert.equal(await storage.tableExists(INSENSITIVE_CACHE_TABLE_KEY), true);
     assert.equal(
         await metadataRepository.getVersion(),
         CURRENT_STORAGE_VERSION,

@@ -17,6 +17,8 @@ export interface ICreatedAccountData {
     account: Account;
 }
 
+export type TBeforeAccountAdd = (created: ICreatedAccountData) => Promise<void>;
+
 export default class AccountManager extends ItemManager<Account> {
     private static orderAccounts(
         accounts: Map<string, Account>,
@@ -50,6 +52,7 @@ export default class AccountManager extends ItemManager<Account> {
     public async create(
         payload: TCreateAccountPayload,
         secretProvider: SecretsProvider,
+        beforeAdd?: TBeforeAccountAdd,
     ): Promise<ICreatedAccountData> {
         const accountId: string = generateRandomId();
         const account = await Account.create(
@@ -60,10 +63,17 @@ export default class AccountManager extends ItemManager<Account> {
         ensureValid(validateWalletAccountCount(this.items.size + 1), {
             context: "AccountManager.create",
         });
+
+        const created: ICreatedAccountData = { account, accountId };
+
+        if (beforeAdd) {
+            await beforeAdd(created);
+        }
+
         this.add(accountId, account);
         this.reorder();
 
-        return { account, accountId };
+        return created;
     }
 
     public ensureCanAddAccounts(accounts: Account[]): void {

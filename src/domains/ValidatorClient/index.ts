@@ -1,5 +1,6 @@
 import type { IReadOptions } from "@services/ReadRateLimiter";
 import BaseHttpClient from "@domains/BaseHttpClient";
+import HttpResponseParser from "@services/HttpResponseParser";
 import { DEPLOY_VERDICT_REQUEST_TIMEOUT } from "@config/index";
 
 export default class ValidatorClient extends BaseHttpClient {
@@ -7,8 +8,15 @@ export default class ValidatorClient extends BaseHttpClient {
         return this.post("/api/deploy", deploy);
     }
 
-    public submitExploratoryDeploy(body: unknown, options?: IReadOptions): Promise<any> {
-        return this.postRead("/api/explore-deploy", body, options);
+    public submitExploratoryDeploy(
+        body: unknown,
+        options?: IReadOptions,
+    ): Promise<any> {
+        return this.postRead("/api/explore-deploy", body, options, {
+            transformResponse: [
+                HttpResponseParser.parseExploratoryDeployResponse,
+            ],
+        });
     }
 
     // TODO: only the Rust node serves this endpoint; it becomes common to

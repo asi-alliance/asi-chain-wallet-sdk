@@ -65,9 +65,11 @@ This document defines the intended security guarantees for `asi-chain-wallet-sdk
 2. Restore must validate the dump format, authenticated schema fields, and
    decrypted table records before writing data. Only empty storage can receive
    a restore.
-3. Export, restore, and clear must exclude concurrent SDK storage writes. A
-   failed restore rolls back its own writes. Startup must refuse storage with
-   an unfinished restore marker.
+3. Export, restore, and clear must exclude concurrent SDK storage writes to the
+   selected database. A failed restore rolls back its own writes there. Startup
+   must refuse a database with an unfinished restore marker.
+4. An explicit backup location scopes all table and schema metadata access to
+   that database. It cannot change the database bound to the wallet runtime.
 
 ### 1b. Key Fingerprint Invariants
 

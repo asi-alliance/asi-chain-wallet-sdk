@@ -50,6 +50,7 @@ export default class KeyfileSerializer {
     public static serializeWallet = async (
         wallet: Wallet,
         passwordProvider: SecretsProvider,
+        persistedNextDerivationIndex?: number,
     ): Promise<IKeyfileWallet> => {
         return WalletOperationGuardService.getInstance().runWalletExport(
             wallet.getSigner().getId(),
@@ -67,7 +68,14 @@ export default class KeyfileSerializer {
                     | IKeyfileWalletAccounts =
                     nextDerivationIndex === null
                         ? accounts
-                        : { accounts, nextDerivationIndex };
+                        : {
+                              accounts,
+                              nextDerivationIndex: Math.max(
+                                  nextDerivationIndex,
+                                  persistedNextDerivationIndex ??
+                                      nextDerivationIndex,
+                              ),
+                          };
 
                 return {
                     walletType: wallet.getType(),
