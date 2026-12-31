@@ -7,6 +7,7 @@ export interface DeployData {
     validAfterBlockNumber: number;
     timestamp: number;
     shardId?: string;
+    expiration_timestamp?: number | null;
 }
 
 export interface IDeployInfo {

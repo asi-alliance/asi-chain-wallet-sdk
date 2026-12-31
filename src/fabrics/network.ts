@@ -9,6 +9,7 @@ import {
 import {
     ensureValid,
     generateRandomId,
+    isRustCanarySetting,
     validateNativeTokenDecimals,
     validateNetworkShardId,
     validateNetworkConfigUrls,
@@ -38,6 +39,10 @@ const otherNetworks = (
 export const createNetworkConfigSnapshot = (
     config: INetworkConfig,
 ): IResolvedNetworkConfig => {
+    if (!isRustCanarySetting(config.rustCanary, config.nodeApiProfile)) {
+        throw new Error("rustCanary must be a boolean and requires the Rust node profile when enabled");
+    }
+
     ensureValid(validateNetworkShardId(config.shardId), {
         context: "createNetworkConfigSnapshot",
     });

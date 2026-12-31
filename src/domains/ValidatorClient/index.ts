@@ -1,11 +1,15 @@
 import type { IReadOptions } from "@services/ReadRateLimiter";
 import BaseHttpClient from "@domains/BaseHttpClient";
+import SignerService from "@services/Signer";
 import HttpResponseParser from "@services/HttpResponseParser";
 import { DEPLOY_VERDICT_REQUEST_TIMEOUT } from "@config/index";
 
 export default class ValidatorClient extends BaseHttpClient {
     public submitDeploy(deploy: any) {
-        return this.post("/api/deploy", deploy);
+        const request = deploy?.deployId !== undefined || deploy?.deployDataProtoBase64 !== undefined
+            ? SignerService.canaryDeployRequest(deploy)
+            : deploy;
+        return this.post("/api/deploy", request);
     }
 
     public submitExploratoryDeploy(

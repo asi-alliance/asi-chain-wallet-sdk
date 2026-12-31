@@ -103,9 +103,12 @@ interface IFundedWallet {
 
 let fakeNode: IFakeNode;
 
-const createFundedWallet = async (): Promise<IFundedWallet> => {
+const createFundedWallet = async (includeCanary = false): Promise<IFundedWallet> => {
     const client: Client = await Client.create({
-        networksConfig: fakeNode.networksConfig,
+        networksConfig: includeCanary ? {
+            ...fakeNode.networksConfig,
+            Canary: { ...fakeNode.networksConfig[FAKE_NETWORK], rustCanary: true },
+        } : fakeNode.networksConfig,
         readRateLimitKey: (url) => url.origin,
         defaultNetwork: FAKE_NETWORK,
         storageOptions: STORAGE_OPTIONS,
@@ -286,6 +289,58 @@ test("the deploy id is the local signature, known before the node answers", asyn
 
     await funded.client.close();
 });
+
+test("selecting a canary network switches native transfers, signing and reserved gas together", async () => {
+    const { client, walletId, accountId, transfer } = await createFundedWallet(true);
+    try {
+        assert.equal(client.getTransferGasReserve(), MAX_PHLO_CHARGE);
+        const ordinary = await client.signDeploy({ walletId, accountId, term: "Nil" });
+        assert.equal(ordinary.data.phloLimit, DEFAULT_PHLO_LIMIT);
+        assert.equal(ordinary.deployDataProtoBase64, undefined);
+
+        client.setNetwork("Canary");
+        assert.equal(client.getTransferGasReserve(), 765_000n);
+        const signed = await client.signDeploy({ walletId, accountId, term: "Nil" });
+        assert.equal(signed.deployId, signed.signature);
+        assert.ok(signed.deployDataProtoBase64);
+
+        const required = TRANSFER_AMOUNT + 765_000n;
+        const before = fakeNode.getSubmittedDeploys().length;
+        fakeNode.setBalance(required - 1n);
+        await assert.rejects(transfer(), /Insufficient balance/);
+        assert.equal(fakeNode.getSubmittedDeploys().length, before);
+        fakeNode.setBalance(required);
+        const result = await transfer();
+        const submitted = fakeNode.getSubmittedDeploys()[before];
+        assert.equal(result.deployId, submitted.signature);
+        assert.equal(submitted.deployDataProtoBase64, undefined);
+        assert.equal(submitted.deployId, undefined);
+        assert.equal(submitted.data.phloLimit, 765_000);
+        assert.equal(submitted.data.phloPrice, "1");
+        assert.match(submitted.data.term, /rho:rev:wallet/);
+        assert.equal(await client.getAvailableBalance(walletId, accountId), 0n);
+    } finally {
+        await client.close();
+    }
+});
+
+for (const limit of [undefined, 900_000]) {
+    test(`canary deploy reserves its ${limit ?? "default"} execution ceiling`, async () => {
+        const { client, walletId, accountId } = await createFundedWallet(true);
+        try {
+            client.setNetwork("Canary");
+            const ceiling = BigInt(limit ?? 765_000);
+            const deploy = () => client.deploy({ walletId, accountId, term: "Nil", phloLimit: limit });
+            fakeNode.setBalance(ceiling - 1n);
+            await assert.rejects(deploy(), /Insufficient balance/);
+            fakeNode.setBalance(ceiling);
+            await deploy();
+            assert.equal(await client.getAvailableBalance(walletId, accountId), 0n);
+        } finally {
+            await client.close();
+        }
+    });
+}
 
 test("a successful submit keeps the reservation live and holds the funds", async () => {
     console.log("\n=== SUCCESSFUL SUBMIT HOLDS THE FUNDS ===");

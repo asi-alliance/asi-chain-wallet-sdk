@@ -20,6 +20,8 @@ export interface INetworkServiceUrls {
 
 export interface INetworkConfig extends INetworkEndpoints, INetworkServiceUrls {
     nodeApiProfile: NodeApiProfile;
+    /** Use the Protocol 7 canary native wallet and execution receipts. */
+    rustCanary?: boolean;
     /** Optional expected signing shard. Defaults to the validator's advertised shard. */
     shardId?: string;
     // TODO(next-major): make nativeTokenDecimals required like nodeApiProfile
@@ -103,6 +105,7 @@ export const NETWORK_SERVICE_URL_FIELDS: (keyof INetworkServiceUrls)[] =
 export const NETWORK_CONNECTION_FIELDS: (keyof INetworkConfig)[] = [
     ...NETWORK_URL_FIELDS,
     "nodeApiProfile",
+    "rustCanary",
 ];
 
 export const NETWORK_CONFIG_FIELDS: (keyof INetworkConfig)[] = [

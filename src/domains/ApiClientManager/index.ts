@@ -137,7 +137,7 @@ export default class ApiClientManager {
                 validator,
                 observer,
                 indexer,
-            }),
+            }, config.rustCanary),
             config.shardId,
         );
 
@@ -239,7 +239,7 @@ export default class ApiClientManager {
             name,
             config,
             clients,
-            api: createNodeApiAdapter(config.nodeApiProfile, clients),
+            api: createNodeApiAdapter(config.nodeApiProfile, clients, config.rustCanary),
         };
     }
 

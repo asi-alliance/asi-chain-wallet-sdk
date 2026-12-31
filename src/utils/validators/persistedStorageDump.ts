@@ -19,6 +19,7 @@ import {
     isFiniteNumber,
     isNativeTokenDecimals,
     isNodeApiProfile,
+    isRustCanarySetting,
     isNonEmptyString,
     isRecord,
     isValidNextDerivationIndex,
@@ -492,6 +493,7 @@ const readDumpNetworkConfig = (config: unknown): INetworkConfig | null => {
         ReadOnlyURL,
         IndexerURL,
         nodeApiProfile,
+        rustCanary,
         nativeTokenDecimals,
         shardId,
     } = config;
@@ -501,6 +503,7 @@ const readDumpNetworkConfig = (config: unknown): INetworkConfig | null => {
         typeof ReadOnlyURL !== "string" ||
         typeof IndexerURL !== "string" ||
         !isNodeApiProfile(nodeApiProfile) ||
+        !isRustCanarySetting(rustCanary, nodeApiProfile) ||
         !validateNetworkShardId(shardId).isValid
     ) {
         return null;
@@ -518,6 +521,7 @@ const readDumpNetworkConfig = (config: unknown): INetworkConfig | null => {
         ReadOnlyURL,
         IndexerURL,
         nodeApiProfile,
+        rustCanary,
         nativeTokenDecimals: nativeTokenDecimals ?? NATIVE_TOKEN_DECIMALS_AMOUNT,
     };
 };

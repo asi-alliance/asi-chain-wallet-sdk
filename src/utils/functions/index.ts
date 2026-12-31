@@ -405,7 +405,7 @@ const isNetworkFieldChanged = (
         (field: keyof INetworkConfig) =>
             update[field] !== current[field] &&
             (update[field] !== undefined ||
-                (field === "shardId" &&
+                ((field === "shardId" || field === "rustCanary") &&
                     Object.prototype.hasOwnProperty.call(update, field))),
     );
 };
@@ -438,7 +438,9 @@ export const isSameNetworkConfig = (
     second: INetworkConfig,
 ): boolean =>
     NETWORK_CONNECTION_FIELDS.every(
-        (field: keyof INetworkConfig) => first[field] === second[field],
+        (field: keyof INetworkConfig) => field === "rustCanary"
+            ? (first.rustCanary ?? false) === (second.rustCanary ?? false)
+            : first[field] === second[field],
     ) && first.nativeTokenDecimals === second.nativeTokenDecimals;
 
 export const withSchemaVersion = <T extends ITableRecord>(record: T): T => ({

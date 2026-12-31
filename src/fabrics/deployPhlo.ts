@@ -1,4 +1,4 @@
-import { DEFAULT_PHLO_LIMIT } from "@config/index";
+import { DEFAULT_PHLO_LIMIT, RUST_CANARY_PHLO_LIMIT } from "@config/index";
 import type { TDeployDetails } from "@services/TransactionService";
 import { isUint256 } from "@utils/index";
 
@@ -8,18 +8,21 @@ export interface IDeployPhlo {
     maxPhloCharge: bigint;
 }
 
-const getDefaultPhloLimit = (maxPhloLimit: bigint | null): number =>
-    maxPhloLimit !== null && maxPhloLimit < BigInt(DEFAULT_PHLO_LIMIT)
+const getDefaultPhloLimit = (maxPhloLimit: bigint | null, rustCanary: boolean): number => {
+    const limit = rustCanary ? RUST_CANARY_PHLO_LIMIT : DEFAULT_PHLO_LIMIT;
+    return maxPhloLimit !== null && maxPhloLimit < BigInt(limit)
         ? Number(maxPhloLimit)
-        : DEFAULT_PHLO_LIMIT;
+        : limit;
+};
 
 export const createDeployPhlo = (
     details: Pick<TDeployDetails, "phloLimit" | "phloPrice">,
     defaultPhloPrice: bigint,
     maxPhloLimit: bigint | null = null,
+    rustCanary = false,
 ): IDeployPhlo => {
     const phloLimit: number =
-        details.phloLimit ?? getDefaultPhloLimit(maxPhloLimit);
+        details.phloLimit ?? getDefaultPhloLimit(maxPhloLimit, rustCanary);
     const phloPrice: bigint = BigInt(details.phloPrice ?? defaultPhloPrice);
     const maxPhloCharge: bigint = BigInt(phloLimit) * phloPrice;
 

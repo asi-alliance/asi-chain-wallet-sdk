@@ -35,6 +35,7 @@ export default class NodeApiProvider {
         return createNodeApiAdapter(
             config.nodeApiProfile,
             this.apiClientManager.getClients(),
+            config.rustCanary,
         );
     }
 

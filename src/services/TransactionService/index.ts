@@ -14,7 +14,7 @@ import {
     validateDeployPayload,
 } from "@utils/index";
 import { createDeployTermFactory } from "@fabrics/deployTermFactory";
-import { SignedResult } from "@services/Signer";
+import SignerService, { SignedResult } from "@services/Signer";
 import Account from "@domains/Account";
 import Signer, { TSigningContext, WalletTypes } from "@domains/Signer";
 import DeployService from "@services/DeployService";
@@ -76,9 +76,8 @@ export default class TransactionService {
     }
 
     private get terms(): IDeployTermFactory {
-        return createDeployTermFactory(
-            this.nodeApiProvider.getApi().getProfile(),
-        );
+        const api = this.nodeApiProvider.getApi();
+        return createDeployTermFactory(api.getProfile(), api.rustCanary);
     }
 
     public async signDeploy(
@@ -114,6 +113,7 @@ export default class TransactionService {
             { phloLimit, phloPrice },
             minPhloPrice,
             maxPhloLimit,
+            api.rustCanary,
         );
 
         if (beforeSigning) {
@@ -141,7 +141,9 @@ export default class TransactionService {
             term,
             phloLimit: deployPhlo.phloLimit,
             phloPrice: api.toDeployPhloPrice(deployPhlo.phloPrice),
-            validAfterBlockNumber: latestBlockNumber - 1,
+            validAfterBlockNumber: api.rustCanary
+                ? Math.max(latestBlockNumber - 1, 0)
+                : latestBlockNumber - 1,
             timestamp: Date.now(),
             shardId: signingShard,
         };
@@ -151,6 +153,10 @@ export default class TransactionService {
         const hash: string = blake2bHex(serialized, undefined, 32);
 
         const signed = await signer.sign(hash, signingContext);
+
+        if (api.rustCanary) {
+            return SignerService.finishDeploy(deployData, signed.publicKey, signed.signature);
+        }
 
         return {
             data: deployData,

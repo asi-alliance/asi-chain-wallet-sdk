@@ -35,6 +35,7 @@ export type ValidatorProbe =
     | { verdict?: never; state: "Pending" | "Finalized" | "Failed" };
 
 export default abstract class NodeApiAdapter {
+    public readonly rustCanary: boolean = false;
     protected readonly clients: IApiClients;
 
     constructor(clients: IApiClients) {

@@ -37,6 +37,28 @@ _Uniting Fetch.ai, SingularityNET, and CUDOS_
 
 ASI Chain Wallet SDK is a modular TypeScript library designed to simplify wallet integration and key management for [ASI Chain](https://github.com/asi-alliance/asi-chain) applications. It is organized around a high-level [`Client`](docs/DOMAINS.md) facade that manages multi-account HD wallets, secure encrypted storage, multi-network access, and reservation-aware transfers, while keeping secret material behind a strict signing boundary.
 
+### Protocol 7 canary
+
+For a compatible Protocol 7 network, set `nodeApiProfile: NodeApiProfile.RUST`
+and `rustCanary: true` together in its network config. Other Rust networks keep
+the standard vault, fee defaults and deploy status checks. The canary terms
+target [the Protocol 7 canary node](https://github.com/F1R3FLY-io/f1r3node-rust/commit/9593b72777031d86d6d9a182da346dc136c5c389).
+
+Canary balances and transfers use `rho:rev:wallet`. The transfer amount must
+be between 1 and `i64::MAX` atomic units. The default phlo limit is
+`RUST_CANARY_PHLO_LIMIT` (765000), capped at the validator maximum. The SDK
+reserves the amount plus `phloLimit * phloPrice`. The signed price is an exact
+decimal string. The signature is the deploy ID.
+
+For detached submission, pass the result of `client.signDeploy` to
+`SignerService.canaryDeployRequest(signed)` before posting its return value to
+`/api/deploy`. This verifies the signature, deploy ID and encoded bytes and
+omits local verification fields from the request. The watcher only confirms
+a deploy with a completed execution receipt for the same deploy ID and the
+canonically finalized block. A finalized deploy does not establish that the
+application accepted a transfer. The legacy `OwnerOffer` codec remains
+available separately. Parameterized deploys are unsupported.
+
 ---
 
 ## Key Features

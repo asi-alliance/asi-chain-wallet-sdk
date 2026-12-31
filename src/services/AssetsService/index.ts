@@ -45,9 +45,8 @@ export default class AssetsService {
     }
 
     private get terms(): IDeployTermFactory {
-        return createDeployTermFactory(
-            this.nodeApiProvider.getApi().getProfile(),
-        );
+        const api = this.nodeApiProvider.getApi();
+        return createDeployTermFactory(api.getProfile(), api.rustCanary);
     }
 
     public async getBalance(

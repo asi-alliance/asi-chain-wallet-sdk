@@ -10,6 +10,8 @@ import BinaryWriter from "@domains/BinaryWriter";
 import { DeployData } from "@domains/Deploy";
 import NodeApiAdapter from "@domains/NodeApiAdapter";
 import RustNodeApiAdapter from "@domains/NodeApiAdapter/Rust";
+import CanaryNodeApiAdapter from "@domains/NodeApiAdapter/Rust/Canary";
+import { ascii, hex, only, readProto } from "./offered-deploy-reader";
 import ScalaNodeApiAdapter from "@domains/NodeApiAdapter/Scala";
 import NetworkSession from "@domains/NetworkSession";
 import NodeApiProvider from "@domains/NodeApiProvider";
@@ -223,6 +225,39 @@ const hashSignedData = (signed: SignedResult): string =>
         undefined,
         DEPLOY_HASH_LENGTH,
     );
+
+test("canary signing clamps the genesis block and preserves the verified wire envelope", async () => {
+    const { account, signer } = await createPrivateKeyContext();
+    const api = new CanaryNodeApiAdapter({
+        observer: { getBlocks: async () => [{ blockInfo: { blockNumber: "0" } }] },
+    } as unknown as IApiClients);
+    const provider = createNodeApiProvider(api);
+    const signed = await new TransactionService(
+        new SpyDeployService(),
+        new BlockService(provider),
+        provider,
+    ).signDeploy({
+        walletType: WalletTypes.PRIVATE_KEY,
+        account,
+        signer,
+        term: TERM,
+        phloPrice: "9007199254740993",
+        passwordProvider: createPasswordProvider(),
+    });
+
+    assert.equal(signed.deployId, signed.signature);
+    assert.equal(signed.data.validAfterBlockNumber, 0);
+    assert.equal(signed.data.phloLimit, 765_000);
+    assert.ok(signed.deployDataProtoBase64);
+    const fields = readProto(Buffer.from(signed.deployDataProtoBase64, "base64"));
+    assert.equal(hex(only(fields, 1).bytes!), signed.deployer);
+    assert.equal(ascii(only(fields, 2).bytes!), TERM);
+    assert.equal(hex(only(fields, 4).bytes!), signed.signature);
+    assert.equal(only(fields, 8).varint, 765_000n);
+    assert.equal(ascii(only(fields, 11).bytes!), DEFAULT_SHARD_ID);
+    assert.equal(BigInt("0x" + hex(only(fields, 15).bytes!)), 9007199254740993n);
+    assert.ok(!fields.some(({ field }) => [7, 10, 19, 20].includes(field)));
+});
 
 test("signDeploy signs exactly the deploy data it reports", async () => {
     console.log("\n=== SIGNATURE COVERS THE RETURNED DATA ===");

@@ -700,7 +700,7 @@ export default class ReservationAdapter {
             { context },
         );
 
-        return createDeployPhlo(phlo, minPhloPrice, maxPhloLimit);
+        return createDeployPhlo(phlo, minPhloPrice, maxPhloLimit, api.rustCanary);
     }
 
     public static getTransferGasReserve(

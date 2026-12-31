@@ -112,6 +112,13 @@ export const isNativeTokenDecimals = (value: unknown): value is number => {
 const isStoredNetworkUrl = (value: unknown): boolean =>
     typeof value === "string" && validateUrl(value).isValid;
 
+export const isRustCanarySetting = (
+    value: unknown,
+    profile: NodeApiProfile,
+): value is boolean | undefined =>
+    value === undefined || value === false ||
+    (value === true && profile === NodeApiProfile.RUST);
+
 export const isPersistedNetworkRecord = (
     value: unknown,
 ): value is IPersistedNetworkRecord => {
@@ -129,6 +136,7 @@ export const isPersistedNetworkRecord = (
 
     return (
         isNodeApiProfile(config.nodeApiProfile) &&
+        isRustCanarySetting(config.rustCanary, config.nodeApiProfile) &&
         (config.nativeTokenDecimals === undefined ||
             isNativeTokenDecimals(config.nativeTokenDecimals)) &&
         (config.shardId === undefined || isNonEmptyString(config.shardId)) &&
